@@ -1361,11 +1361,17 @@ def test_official_lock_freezes_brtI_alignment_at_prediction_time(
     )
 
     orchestrator.evaluate_once(now=now, record_to_db=True)
-    orchestrator.evaluate_once(now=now + 1.0, record_to_db=True)
+    snapshot = orchestrator.evaluate_once(now=now + 1.0, record_to_db=True)
 
     rows = ledger.get_recent_predictions()
-    if brti_mode == "unavailable":
+    if brti_mode in ("unavailable", "disagree"):
+        # Missing or contradictory official benchmark data cannot authorize
+        # an official directional lock, even if a downstream test double says UP.
         assert rows == []
+        assert snapshot is not None
+        if brti_mode == "disagree":
+            assert snapshot.evidence.brti_conflict is True
+            assert snapshot.final.signal == Signal.WAIT
         return
     assert len(rows) == 1
     assert rows[0].brti_cohort == expected_cohort
