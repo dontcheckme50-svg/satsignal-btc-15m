@@ -503,11 +503,12 @@ def test_engine_f_auto_lock_does_not_persist_during_observation_only_evaluation(
 def test_kalshi_market_midpoint_is_saved_only_from_fresh_valid_two_sided_quotes():
     now = 1_800_000_000.0
     orchestrator = object.__new__(PredictorOrchestrator)
-    orchestrator.hub = SimpleNamespace(last_kalshi_ts=now)
-    yes_contract = contract().model_copy(update={
+    base_contract = contract()
+    orchestrator.hub = SimpleNamespace(last_kalshi_ts=now, kalshi_contract=base_contract)
+    yes_contract = base_contract.model_copy(update={
         "yes_bid_dollars": 0.60, "yes_ask_dollars": 0.80,
     })
-    no_contract = contract().model_copy(update={
+    no_contract = base_contract.model_copy(update={
         "no_bid_dollars": 0.20, "no_ask_dollars": 0.40,
     })
 
