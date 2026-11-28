@@ -294,13 +294,16 @@ class ForecastEngine:
         contract: ContractInfo,
         inputs_fresh: bool = False,
         calibration: Optional[dict] = None,
-        research_inputs_fresh: bool = False,
+        research_inputs_fresh: Optional[bool] = None,
     ) -> ForecastReport:
         z = (
             float(ev.strike_z_score)
             if ev.strike_z_score is not None and math.isfinite(float(ev.strike_z_score))
             else None
         )
+        if research_inputs_fresh is None:
+            research_inputs_fresh = inputs_fresh
+        calibration_samples = 0
         model_signal = Signal.WAIT
         up = down = 0.5
         confidence = 50.0
@@ -342,8 +345,9 @@ class ForecastEngine:
             probability_logit = math.log(clipped_up / (1.0 - clipped_up))
             calibrated_logit = intercept + slope * probability_logit
             up = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
+            calibration_samples = int(calibration.get("calibration_samples", 0))
             rationale_prefix = "Engine F model vote"
-        else:
+        elif not brti_valid:
             # No BRTI: use only observed tape/microstructure for research.
             # Do not apply BRTI-trained calibration to this different model.
             flow_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
@@ -359,6 +363,8 @@ class ForecastEngine:
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 160.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
             rationale_prefix = "Engine F tape-only research vote (NOT ACTIONABLE: official BRTI unavailable)"
+        else:
+            rationale = "WAIT: Engine F has degraded or stale official market inputs."
 
         down = round(1.0 - up, 4)
         confidence = round(max(up, down) * 100.0, 1)
@@ -382,7 +388,7 @@ class ForecastEngine:
             up_probability=up,
             down_probability=down,
             rationale=rationale,
-            calibration_samples=int((calibration or {}).get("calibration_samples", 0)),
+            calibration_samples=calibration_samples,
         )
 
 
