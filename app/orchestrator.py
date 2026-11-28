@@ -126,14 +126,14 @@ class PredictorOrchestrator:
 
     def _resolve_active_contract(self, now: float, live_price: float) -> ContractInfo:
         kc = self.hub.kalshi_contract
-        kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, now)
+        # Keep the known official contract identity/strike available for research
+        # while the market refresh is stale. Actionability remains separately
+        # blocked by official_contract_fresh in evaluate_once().
         if (
             kc is not None
             and kc.is_official_kalshi
             and kc.strike_source == "KALSHI_OFFICIAL"
             and kc.open_timestamp <= now < kc.close_timestamp
-            and kalshi_age is not None
-            and 0.0 <= kalshi_age <= 12.0
         ):
             rem = max(0.0, kc.close_timestamp - now)
             cp_rem = rem % settings.checkpoint_interval_sec
@@ -237,13 +237,20 @@ class PredictorOrchestrator:
         # fresh spot, matching live book, fresh official Kalshi market, and
         # fresh official CF Benchmarks BRTI. Binance/synthetic venues cannot
         # substitute for missing official benchmark data.
+        # Research may continue from fresh spot/tape and a still-active,
+        # previously verified official contract identity. A stale Kalshi quote
+        # refresh or missing matching depth must not erase Engine F's independent
+        # research vote. Those feeds remain mandatory for actionable decisions.
         research_inputs_fresh = bool(
             spot_age is not None
             and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
-            and book_fresh
-            and official_contract_fresh
+            and new_contract.is_official_kalshi
+            and new_contract.strike_source == "KALSHI_OFFICIAL"
+            and new_contract.open_timestamp <= ts < new_contract.close_timestamp
         )
-        engine_inputs_fresh = bool(research_inputs_fresh and brti_is_fresh)
+        engine_inputs_fresh = bool(
+            research_inputs_fresh and book_fresh and official_contract_fresh and brti_is_fresh
+        )
         evidence_bids = list(self.hub.bids) if book_fresh else []
         evidence_asks = list(self.hub.asks) if book_fresh else []
         multi_reference = self.hub.get_multi_exchange_snapshot()
