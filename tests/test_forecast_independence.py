@@ -156,6 +156,8 @@ def test_engine_f_forecast_is_independent_directional_and_symmetric():
     assert down.signal == Signal.DOWN
     assert up.up_probability > down.up_probability
     assert up.up_probability + up.down_probability == pytest.approx(1.0)
+    assert up.research_mode == "OFFICIAL_BRTI"
+    assert up.research_eligible is True
 
 
 def test_engine_f_waits_when_forecast_inputs_are_degraded():
@@ -261,6 +263,32 @@ def test_engine_f_lock_is_persisted_and_immutable_in_supabase():
     assert second["signal"] == "UP"
     assert second["confidence"] == 72.0
     assert ledger.get_forecast_lock(ticker)["signal"] == "UP"
+
+
+def test_tape_only_research_locks_do_not_contaminate_official_brti_calibration():
+    ledger = PredictionLedger()
+    for index in range(30):
+        ticker = f"KXBTC15M-TAPE-CAL-{uuid.uuid4().hex[:10]}"
+        outcome = "UP" if index % 2 == 0 else "DOWN"
+        up_prob = 0.70 if outcome == "UP" else 0.30
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": "2026-11-28 12:00:00 UTC",
+            "epoch_ts": 1795867200.0 + index,
+            "signal": outcome,
+            "forecast_mode": "TAPE_ONLY",
+            "confidence": 70.0,
+            "up_prob": up_prob,
+            "down_prob": 1.0 - up_prob,
+            "strike_price": 100000.0,
+            "btc_price_at_lock": 100010.0,
+        })
+        ledger.settle_contract(
+            ticker, settlement_price=None, official_result=outcome,
+            settlement_source="KALSHI_VERIFIED",
+        )
+
+    assert ledger.get_forecast_calibration()["calibration_samples"] == 0
 
 
 def test_engine_f_rejects_wait_locks():
