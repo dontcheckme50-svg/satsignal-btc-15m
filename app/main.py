@@ -540,11 +540,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("eng-e").innerHTML = `${sigBadge(d.final.signal)} ${d.final.confidence}% · ${d.engines.engine_e_final.status}`;
     const forecast = d.forecast || {};
     const forecastSignal = forecast.signal || "WAIT";
-    document.getElementById("eng-f").innerHTML = `${sigBadge(forecastSignal)} ${Number(forecast.confidence || 0).toFixed(1)}% · ${d.engines.engine_f_forecast?.status || "UNKNOWN"}`;
+    const forecastModelSignal = forecast.model_signal || "WAIT";
+    document.getElementById("eng-f").innerHTML = `${sigBadge(forecastModelSignal)} ${Number(forecast.confidence || 0).toFixed(1)}% · ${d.engines.engine_f_forecast?.status || "UNKNOWN"}`;
     const forecastBadge = document.getElementById("forecast-badge");
     forecastBadge.textContent = forecastSignal;
     forecastBadge.className = `badge sig-${forecastSignal}`;
-    const forecastModelSignal = forecast.model_signal || "WAIT";
     document.getElementById("forecast-model-vote").textContent = `${forecastModelSignal} · ${forecast.research_mode || "UNAVAILABLE"}`;
     document.getElementById("forecast-research-status").textContent = forecast.research_eligible === true
       ? "QUALIFIED — INDEPENDENT RESEARCH LOCK"
