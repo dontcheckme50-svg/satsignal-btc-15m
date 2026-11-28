@@ -2143,3 +2143,56 @@ def test_verified_kalshi_outcome_survives_missing_or_malformed_expiration_value(
     assert MarketDataHub._parse_verified_kalshi_settlement(
         {"market": {**base["market"], "ticker": "KXBTC15M-WRONG"}}, ticker
     ) is None
+
+
+
+def test_contract_cvd_history_is_complete_only_for_continuous_stream_from_contract_open():
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is True
+
+    hub.mark_trade_stream_disconnected("BINANCE_SPOT")
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 10.0)
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+def test_contract_cvd_history_rejects_source_mismatch_stale_feed_and_evicted_contract_history():
+    from collections import deque
+
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+
+    hub.active_spot_source = "COINBASE_FALLBACK"
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    hub.active_spot_source = "BINANCE_SPOT"
+    hub.last_spot_ts = now - settings.stale_feed_threshold_sec - 1.0
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    hub.last_spot_ts = now - 1.0
+    hub.trades = deque(
+        [(opened + 1.0, 90000.0, 0.01, False)] * 3,
+        maxlen=3,
+    )
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+def test_evidence_engine_does_not_claim_cvd_history_complete_by_default():
+    now = time.time()
+    contract = _contract(open_timestamp=now - 60.0, close_timestamp=now + 840.0)
+    hub = MarketDataHub()
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    ev = EvidenceEngine().analyze(
+        now, 90000.0, contract, list(hub.trades), [], [(89999.0, 1.0)],
+        [(90001.0, 1.0)],
+    )
+    assert ev.cvd_contract_complete is False
