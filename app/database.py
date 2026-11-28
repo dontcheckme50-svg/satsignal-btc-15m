@@ -94,6 +94,7 @@ class PredictionLedger:
                     confidence DOUBLE PRECISION NOT NULL,
                     up_prob DOUBLE PRECISION NOT NULL,
                     down_prob DOUBLE PRECISION NOT NULL,
+                    forecast_mode TEXT NOT NULL DEFAULT 'OFFICIAL_BRTI',
                     strike_price DOUBLE PRECISION NOT NULL,
                     btc_price_at_lock DOUBLE PRECISION NOT NULL,
                     settled INTEGER NOT NULL DEFAULT 0,
@@ -191,6 +192,8 @@ class PredictionLedger:
                 conn.execute("ALTER TABLE forecast_locks ADD COLUMN actual_outcome TEXT")
             if "won" not in forecast_columns:
                 conn.execute("ALTER TABLE forecast_locks ADD COLUMN won INTEGER")
+            if "forecast_mode" not in forecast_columns:
+                conn.execute("ALTER TABLE forecast_locks ADD COLUMN forecast_mode TEXT NOT NULL DEFAULT 'OFFICIAL_BRTI'")
             reference_columns = {row["name"] for row in conn.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", ("multi_exchange_reference",)).fetchall()}
             if "primary_spot_age_seconds" not in reference_columns:
                 conn.execute("ALTER TABLE multi_exchange_reference ADD COLUMN primary_spot_age_seconds DOUBLE PRECISION")
@@ -281,7 +284,7 @@ class PredictionLedger:
         return result
 
     def record_forecast_lock(self, lock: dict) -> dict:
-        """Create one immutable manual Engine F lock per official contract."""
+        """Create one immutable Engine F research lock per official contract."""
         signal = str(lock.get("signal", "WAIT"))
         if signal not in ("UP", "DOWN"):
             raise ValueError("Only directional Engine F forecasts can be locked")
@@ -289,12 +292,13 @@ class PredictionLedger:
             conn.execute(
                 """INSERT INTO forecast_locks (
                     contract_ticker, timestamp_iso, epoch_ts, signal, confidence,
-                    up_prob, down_prob, strike_price, btc_price_at_lock
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    up_prob, down_prob, forecast_mode, strike_price, btc_price_at_lock
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (contract_ticker) DO NOTHING""",
                 (
                     lock["contract_ticker"], lock["timestamp_iso"], lock["epoch_ts"],
                     signal, lock["confidence"], lock["up_prob"], lock["down_prob"],
+                    lock.get("forecast_mode", "OFFICIAL_BRTI"),
                     lock["strike_price"], lock["btc_price_at_lock"],
                 ),
             )
@@ -666,9 +670,9 @@ class PredictionLedger:
     def get_forecast_calibration(self) -> Dict[str, float]:
         """Calibrate Engine F only from its own settled, immutable forecast locks.
 
-        F uses an identity calibrator until at least 30 official settlements
-        exist. This avoids pretending a small or unrelated Engine E sample
-        validates the separate forecast model.
+        F uses an identity calibrator until at least 30 settled official-BRTI
+        research locks exist. Tape-only research locks are scored separately
+        and never contaminate the official-BRTI probability calibrator.
         """
         now = time.monotonic()
         if (
@@ -686,7 +690,7 @@ class PredictionLedger:
             rows = conn.execute(
                 """SELECT up_prob, actual_outcome FROM forecast_locks
                    WHERE settled = 1 AND actual_outcome IN ('UP', 'DOWN')
-                     AND won IS NOT NULL
+                     AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
                    ORDER BY epoch_ts DESC LIMIT 500"""
             ).fetchall()
 
