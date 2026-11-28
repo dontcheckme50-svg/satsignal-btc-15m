@@ -416,10 +416,10 @@ class ForecastEngine:
             and contract.seconds_remaining > settings.final_lockout_seconds
         )
 
-        # Keep Engine F's research calculation alive when only official BRTI is
-        # unavailable. This is a tape-only diagnostic vote, never an actionable
-        # replacement for the official benchmark. The central arbiter still
-        # requires the complete official input contract before UP/DOWN can pass.
+        # Keep Engine F's independent research calculation alive when the
+        # official BRTI probability cannot be estimated. A tape-only vote can be
+        # locked and scored as a separate research cohort, but is never an
+        # actionable replacement for the official benchmark.
         if not research_inputs_fresh or not contract_valid:
             rationale = "WAIT: Engine F research inputs or official contract are not fresh."
         elif brti_probability_valid and research_inputs_fresh:
