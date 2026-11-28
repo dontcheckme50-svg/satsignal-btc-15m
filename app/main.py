@@ -317,7 +317,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Live BTC Price</span><span id="live-price">--</span></div>
       <div class="kv"><span>Official Strike Price</span><span id="strike-price">--</span></div>
       <div class="kv"><span>Strike Source</span><span id="strike-src">--</span></div>
-      <div class="kv"><span>Distance vs Strike</span><span id="strike-dist">--</span></div>
+      <div class="kv"><span>Spot distance vs strike</span><span id="strike-dist">--</span></div>
+      <div class="kv"><span>Official BRTI distance vs strike</span><span id="brti-strike-dist">UNAVAILABLE</span></div>
       <div class="kv"><span>Market Regime</span><span id="regime-val">--</span></div>
       <div class="kv"><span>Engine Agreement</span><span id="agreement-val">--</span></div>
     </div>
@@ -332,13 +333,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="engine-notes"></div>
     </div>
     <div class="card" id="engine-f-card">
-      <h3>Engine F — Independent Forecast</h3>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-        <span id="forecast-badge" class="badge sig-WAIT">WAIT</span>
-        <span id="forecast-conf" class="big-val">50.0%</span>
-      </div>
-      <div class="kv"><span>UP probability</span><span id="forecast-up">50.0%</span></div>
-      <div class="kv"><span>DOWN probability</span><span id="forecast-down">50.0%</span></div>
+      <h3>Engine F — Separate Forecast Model</h3>
+      <div class="kv"><span>Unified actionable verdict</span><span id="forecast-badge" class="badge sig-WAIT">WAIT</span></div>
+      <div class="kv"><span>Raw Engine F vote (diagnostic only)</span><span id="forecast-model-vote">WAIT</span></div>
+      <div class="kv"><span>Model confidence</span><span id="forecast-conf" class="big-val">50.0%</span></div>
+      <div class="kv"><span>Model UP probability</span><span id="forecast-up">50.0%</span></div>
+      <div class="kv"><span>Model DOWN probability</span><span id="forecast-down">50.0%</span></div>
+      <div class="kv"><span>Settled F calibration</span><span id="forecast-calibration">0 / 30 locks</span></div>
       <div class="rationale" id="forecast-rationale">Waiting for live inputs.</div>
       <div class="kv"><span>Forecast lock</span><span id="forecast-lock-status">NOT LOCKED</span></div>
       <button id="forecast-lock-button" type="button" disabled style="width:100%;margin-top:12px;padding:11px;border:1px solid #38bdf8;border-radius:8px;background:#0c4a6e;color:#e0f2fe;font-weight:800;cursor:pointer;">Lock Engine F Forecast</button>
@@ -348,7 +349,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <h3>Order Flow & Microstructure</h3>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--up)">Buying Pressure</span><span id="buy-pct">50%</span></div><div class="bar-track"><div id="buy-bar" class="bar-fill-up" style="width:50%"></div></div></div>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">Selling Pressure</span><span id="sell-pct">50%</span></div><div class="bar-track"><div id="sell-bar" class="bar-fill-down" style="width:50%"></div></div></div>
+      <div class="kv"><span>Trade Sample Quality (60s)</span><span id="flow-sample">--</span></div>
+      <div class="kv"><span>Trade Flow Integrity (60s)</span><span id="flow-integrity">WARMING / UNVERIFIED</span></div>
       <div class="kv"><span>60s Delta / Contract CVD</span><span id="delta-cvd">--</span></div>
+      <div class="kv"><span>Contract CVD History</span><span id="cvd-history-status">PARTIAL / WARMING</span></div>
       <div class="kv"><span>Order-Book Imbalance</span><span id="obi-val">--</span></div>
       <div class="kv"><span>Momentum / RSI(14)</span><span id="mom-rsi">--</span></div>
       <div class="kv"><span>Annualized Volatility</span><span id="vol-val">--</span></div>
@@ -480,6 +484,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);
     document.getElementById("strike-src").textContent = d.contract.strike_source;
     document.getElementById("strike-dist").textContent = `${d.evidence.distance_from_strike>=0?"+":""}${d.evidence.distance_from_strike.toFixed(2)} (${d.evidence.distance_pct.toFixed(3)}%)`;
+    const brtiDistance = d.evidence.brti_distance_from_strike;
+    document.getElementById("brti-strike-dist").textContent = brtiDistance !== null && brtiDistance !== undefined && Number.isFinite(Number(brtiDistance))
+      ? `${Number(brtiDistance)>=0?"+":""}${Number(brtiDistance).toFixed(2)}`
+      : "UNAVAILABLE — no substitute";
     document.getElementById("regime-val").textContent = d.regime.regime;
     document.getElementById("agreement-val").textContent = d.final.agreement_status;
     document.getElementById("eng-a").innerHTML = `${sigBadge(d.evidence.signal)} Score ${d.evidence.raw_score} · ${d.engines.engine_a_evidence.status}`;
@@ -494,9 +502,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const forecastBadge = document.getElementById("forecast-badge");
     forecastBadge.textContent = forecastSignal;
     forecastBadge.className = `badge sig-${forecastSignal}`;
+    const forecastModelSignal = forecast.model_signal || "WAIT";
+    document.getElementById("forecast-model-vote").textContent = `${forecastModelSignal} · DIAGNOSTIC ONLY`;
     document.getElementById("forecast-conf").textContent = `${Number(forecast.confidence || 0).toFixed(1)}%`;
     document.getElementById("forecast-up").textContent = `${(Number(forecast.up_probability ?? 0.5)*100).toFixed(1)}%`;
     document.getElementById("forecast-down").textContent = `${(Number(forecast.down_probability ?? 0.5)*100).toFixed(1)}%`;
+    document.getElementById("forecast-calibration").textContent = `${Number(forecast.calibration_samples || 0)} / 30 settled locks`;
     document.getElementById("forecast-rationale").textContent = forecast.rationale || "Forecast warming up.";
     document.getElementById("forecast-lock-status").textContent = forecast.locked
       ? `LOCKED ${forecast.locked_signal || ""} · ${forecast.locked_at_iso || ""}`
@@ -511,10 +522,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("engine-notes").textContent = d.final.agreement_details.join(" • ");
     document.getElementById("buy-pct").textContent = `${d.evidence.buying_pressure_pct}%`; document.getElementById("sell-pct").textContent = `${d.evidence.selling_pressure_pct}%`;
     document.getElementById("buy-bar").style.width = `${d.evidence.buying_pressure_pct}%`; document.getElementById("sell-bar").style.width = `${d.evidence.selling_pressure_pct}%`;
+    document.getElementById("flow-sample").textContent = `${d.evidence.trade_count_60s} trades · ${Number(d.evidence.trade_volume_60s || 0).toFixed(4)} BTC · ${Math.round(Number(d.evidence.flow_sample_quality || 0)*100)}% quality`;
+    document.getElementById("flow-integrity").textContent = d.evidence.trade_flow_history_complete === true
+      ? "VERIFIED CONTIGUOUS BINANCE WINDOW"
+      : "PARTIAL / UNVERIFIED — diagnostic only";
     document.getElementById("delta-cvd").textContent = `${d.evidence.trade_delta_60s>=0?"+":""}${d.evidence.trade_delta_60s} / ${d.evidence.cvd_contract>=0?"+":""}${d.evidence.cvd_contract} BTC`;
+    document.getElementById("cvd-history-status").textContent = d.evidence.cvd_contract_complete === true
+      ? "COMPLETE"
+      : "PARTIAL — NOT FULL CONTRACT HISTORY";
     document.getElementById("obi-val").textContent = d.evidence.orderbook_imbalance.toFixed(3);
-    document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_14}`;
-    document.getElementById("vol-val").textContent = `${(d.evidence.volatility_annualized*100).toFixed(1)}%`;
+    document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
+    document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
+      ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
+      : "N/A — history building";
     document.getElementById("sb-mode").textContent = d.scoreboard.trading_mode.toUpperCase();
     const pnlSign = d.scoreboard.realized_pnl_usd >= 0 ? "+" : "";
     document.getElementById("sb-pnl").textContent = `${fmtUSD(d.scoreboard.bankroll_usd)} (${pnlSign}${fmtUSD(d.scoreboard.realized_pnl_usd)})`;

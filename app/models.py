@@ -41,15 +41,29 @@ class EvidenceMetrics(BaseModel):
     selling_pressure_pct: float
     trade_delta_60s: float
     cvd_contract: float
+    cvd_contract_complete: bool = False
+    rsi_history_sufficient: bool = False
+    volatility_history_sufficient: bool = False
+    volatility_observed_bars: int = 0
+    volatility_observed_span_seconds: float = 0.0
+    momentum_30s_available: bool = False
+    momentum_120s_available: bool = False
+    structure_history_sufficient: bool = False
     volume_ratio: float
     momentum_score: float
-    rsi_14: float
+    rsi_14: Optional[float] = None
     volatility_annualized: float
     orderbook_imbalance: float
     large_order_bias: float
     structure_bias: str
     raw_score: float
     signal: Signal
+    # Quality of the 60-second aggressive trade sample; 0..1. This prevents
+    # small-sample buy/sell percentages from being treated as decisive flow.
+    trade_count_60s: int = 0
+    trade_volume_60s: float = 0.0
+    flow_sample_quality: float = 0.0
+    trade_flow_history_complete: bool = False
     official_brti_price: Optional[float] = None
     official_brti_age_seconds: Optional[float] = None
     brti_distance_from_strike: Optional[float] = None
@@ -95,11 +109,15 @@ class FinalDecisionReport(BaseModel):
     rationale: str
 
 class ForecastReport(BaseModel):
+    # signal is the externally actionable, arbitrated verdict; model_signal
+    # preserves Engine F's unfiltered research vote for diagnostics.
     signal: Signal = Signal.WAIT
+    model_signal: Optional[Signal] = None
     confidence: float = 0.0
     up_probability: float = 0.5
     down_probability: float = 0.5
     rationale: str = "Forecast engine warming up"
+    calibration_samples: int = 0
     locked: bool = False
     locked_signal: Optional[Signal] = None
     locked_at_iso: Optional[str] = None

@@ -8,7 +8,7 @@ from pathlib import Path
 from app.config import settings
 from app.database import PredictionLedger
 from app.execution import ExecutionManager
-from app.engines import EarlyPredictionEngine, EvidenceEngine, WeaknessEngine
+from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine, RegimeEngine, WeaknessEngine
 from app.feeds import MarketDataHub
 from fastapi.testclient import TestClient
 from app.main import app
@@ -17,6 +17,17 @@ from app.models import (
     RegimeReport, Signal, TradeRecord,
 )
 
+
+
+
+
+def _observed_price_bars(now, base_price=90000.0):
+    # Deterministic observed history with non-zero return variance.
+    import math
+    return [
+        (int(now - 60 + i), base_price + math.sin(i / 3.0) * 3.0 + i * 0.04, 1.0)
+        for i in range(60)
+    ]
 
 def _contract(**overrides):
     values = dict(
@@ -56,6 +67,9 @@ def _fresh_execution_hub(contract):
     hub.ingest_book(now, [(90009.0, 2.0)], [(90011.0, 2.0)], source="TEST_LIVE")
     hub.last_kalshi_ts = now
     hub.kalshi_contract = contract
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     return hub
 
 
@@ -342,7 +356,7 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
     evidence = EvidenceEngine().analyze(
-        now, 90010.0, contract, [], [], [], [],
+        now, 90010.0, contract, [], _observed_price_bars(now, 90010.0), [], [],
         official_brti_price=90030.0, official_brti_age_sec=0.5,
     )
     spot_z = EvidenceEngine._strike_z_score(
@@ -353,8 +367,10 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
         90030.0, contract.strike_price,
         contract.seconds_remaining, evidence.volatility_annualized,
     )
-    expected_blended_z = 0.65 * spot_z + 0.35 * brti_z
-    assert evidence.strike_z_score == pytest.approx(expected_blended_z, abs=1e-6)
+    # The EvidenceMetrics contract stores the benchmark z-score rounded
+    # to six decimals; final arbitration must use that exact stored value.
+    expected_official_z = round(brti_z, 6)
+    assert evidence.strike_z_score == pytest.approx(expected_official_z, abs=1e-6)
 
     weakness = WeaknessReport(weakness_score=0.0)
     regime = RegimeReport(
@@ -368,12 +384,17 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
         active_window=False, signal=Signal.WAIT, confidence=50.0,
         up_prob=0.5, down_prob=0.5, rationale="test",
     )
+    forecast = ForecastEngine().forecast(
+        evidence, weakness, contract, inputs_fresh=True
+    )
     final = FinalDecisionEngine().decide(
         evidence, weakness, regime, early, contract,
         {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
     )
     micro_drift_z = (evidence.raw_score / 100.0) * 0.40
-    expected_probability = round(float(norm.cdf(expected_blended_z + micro_drift_z)), 4)
+    expected_probability = round(float(norm.cdf(expected_official_z + micro_drift_z)), 4)
 
     assert final.up_probability == expected_probability
 
@@ -467,10 +488,21 @@ def test_sparse_trade_bars_are_resampled_by_elapsed_time_not_observation_count()
     sparse = engine.analyze(now, 90024.0, contract, [], sparse_bars, [], [])
     dense = engine.analyze(now, 90024.0, contract, [], dense_bars, [], [])
 
-    assert sparse.momentum_score == dense.momentum_score
-    assert sparse.rsi_14 == dense.rsi_14
-    assert sparse.volatility_annualized == dense.volatility_annualized
-    assert sparse.structure_bias == dense.structure_bias
+    # Six isolated observations across a minute do not justify 30s
+    # momentum, RSI, volatility, or structure claims. Dense observed history
+    # may calculate them; sparse history must be explicitly unavailable.
+    assert sparse.momentum_30s_available is False
+    assert sparse.rsi_history_sufficient is False
+    assert sparse.volatility_history_sufficient is False
+    assert sparse.structure_history_sufficient is False
+    assert sparse.rsi_14 is None
+    assert sparse.volatility_annualized == 0.0
+    assert sparse.structure_bias == "INSUFFICIENT_HISTORY"
+
+    assert dense.momentum_30s_available is True
+    assert dense.rsi_history_sufficient is True
+    assert dense.volatility_history_sufficient is True
+    assert dense.structure_history_sufficient is True
 
 
 def test_evidence_engine_excludes_future_and_pre_contract_trades_and_bars():
@@ -967,15 +999,17 @@ def test_execution_does_not_reenter_contract_after_paper_trade_settlement(tmp_pa
 
 
 
-@pytest.mark.parametrize("stale_feed", ["spot", "kalshi"])
+@pytest.mark.parametrize("stale_feed", ["spot", "kalshi", "brti"])
 def test_execution_refuses_stale_feed_independent_of_prediction(tmp_path, stale_feed):
     ledger = PredictionLedger()
     contract = _contract()
     hub = _fresh_execution_hub(contract)
     if stale_feed == "spot":
         hub.last_spot_ts = time.time() - 30.0
-    else:
+    elif stale_feed == "kalshi":
         hub.last_kalshi_ts = time.time() - 20.0
+    else:
+        hub.last_brti_ts = time.time() - settings.stale_feed_threshold_sec - 1.0
     manager = ExecutionManager(hub, ledger)
 
     import asyncio
@@ -1049,6 +1083,9 @@ def test_stale_spot_feed_degrades_prediction_and_recovers_on_fresh_trade(tmp_pat
         seconds_remaining=800.0,
     )
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     orchestrator = PredictorOrchestrator(
         hub, PredictionLedger()
     )
@@ -1061,6 +1098,9 @@ def test_stale_spot_feed_degrades_prediction_and_recovers_on_fresh_trade(tmp_pat
 
     recovered_at = time.time()
     hub.ingest_trade(recovered_at, 90012.0, 0.2, False, "BINANCE_SPOT")
+    hub.last_brti_ts = recovered_at
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90012.0
     recovered = orchestrator.evaluate_once(now=recovered_at, record_to_db=False)
 
     assert recovered is not None
@@ -1149,6 +1189,9 @@ def test_contract_rollover_clears_previous_directional_confirmation_candidate(tm
     )
     hub.kalshi_contract = new_contract
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
 
     orchestrator = PredictorOrchestrator(
         hub, PredictionLedger()
@@ -1161,7 +1204,11 @@ def test_contract_rollover_clears_previous_directional_confirmation_candidate(tm
     orchestrator._directional_lock_candidate_ticker = "KXBTC15M-ROLLOVER-OLD"
     orchestrator._directional_lock_candidate = Signal.UP
     orchestrator._directional_lock_candidate_count = 1
+    orchestrator._engine_f_lock_candidate_ticker = "KXBTC15M-ROLLOVER-OLD"
+    orchestrator._engine_f_lock_candidate = Signal.UP
+    orchestrator._engine_f_lock_candidate_count = 2
     orchestrator.last_logged_ts = now - 5.0
+    orchestrator.last_multi_exchange_logged_ts = now - 3.0
 
     snapshot = orchestrator.evaluate_once(now=now, record_to_db=False)
 
@@ -1170,7 +1217,11 @@ def test_contract_rollover_clears_previous_directional_confirmation_candidate(tm
     assert orchestrator._directional_lock_candidate_ticker is None
     assert orchestrator._directional_lock_candidate == Signal.WAIT
     assert orchestrator._directional_lock_candidate_count == 0
+    assert orchestrator._engine_f_lock_candidate_ticker is None
+    assert orchestrator._engine_f_lock_candidate == Signal.WAIT
+    assert orchestrator._engine_f_lock_candidate_count == 0
     assert orchestrator.last_logged_ts == 0.0
+    assert orchestrator.last_multi_exchange_logged_ts == 0.0
 
 def test_directional_lock_requires_two_consecutive_matching_votes(monkeypatch, tmp_path):
     from app.orchestrator import PredictorOrchestrator
@@ -1182,6 +1233,9 @@ def test_directional_lock_requires_two_consecutive_matching_votes(monkeypatch, t
     hub.ingest_book(now, [(90009.0, 2.0)], [(90011.0, 2.0)])
     hub.kalshi_contract = contract
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     ledger = PredictionLedger()
     orchestrator = PredictorOrchestrator(hub, ledger)
     monkeypatch.setattr(orchestrator.final_engine, "decide", lambda *a, **k: _decision(Signal.UP))
@@ -1217,6 +1271,9 @@ def test_wait_or_reversal_resets_directional_confirmation(monkeypatch, tmp_path,
     hub.ingest_book(now, [(90009.0, 2.0)], [(90011.0, 2.0)])
     hub.kalshi_contract = contract
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     ledger = PredictionLedger()
     orchestrator = PredictorOrchestrator(hub, ledger)
     sequence = iter(votes)
@@ -1328,9 +1385,18 @@ def test_official_lock_freezes_brtI_alignment_at_prediction_time(
     )
 
     orchestrator.evaluate_once(now=now, record_to_db=True)
-    orchestrator.evaluate_once(now=now + 1.0, record_to_db=True)
+    snapshot = orchestrator.evaluate_once(now=now + 1.0, record_to_db=True)
 
     rows = ledger.get_recent_predictions()
+    if brti_mode in ("unavailable", "disagree"):
+        # Missing or contradictory official benchmark data cannot authorize
+        # an official directional lock, even if a downstream test double says UP.
+        assert rows == []
+        assert snapshot is not None
+        if brti_mode == "disagree":
+            assert snapshot.evidence.brti_conflict is True
+            assert snapshot.final.signal == Signal.WAIT
+        return
     assert len(rows) == 1
     assert rows[0].brti_cohort == expected_cohort
     assert rows[0].spot_side_at_lock == "UP"
@@ -1493,6 +1559,9 @@ def test_order_book_source_mismatch_degrades_and_recovers_prediction(tmp_path):
         seconds_remaining=800.0,
     )
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
 
     # Spot switches to Coinbase while the last fresh book still belongs to Binance.
     hub.ingest_trade(now, 90012.0, 0.2, False, "COINBASE_FALLBACK")
@@ -1573,6 +1642,9 @@ def test_all_prediction_engines_disclose_stale_cached_spot_and_recover(tmp_path)
         seconds_remaining=800.0,
     )
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     # The cached price remains populated, but its source timestamp is stale.
     hub.last_spot_ts = now - settings.stale_feed_threshold_sec - 1.0
 
@@ -1601,6 +1673,9 @@ def test_all_prediction_engines_disclose_stale_cached_spot_and_recover(tmp_path)
         source="BINANCE_SPOT",
     )
     hub.last_kalshi_ts = recovered_at
+    hub.last_brti_ts = recovered_at
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90012.0
     recovered = orchestrator.evaluate_once(now=recovered_at, record_to_db=False)
 
     assert recovered is not None
@@ -1922,3 +1997,446 @@ def test_feed_status_reports_worker_uptime_and_cached_brti_age():
     assert "cached official BRTI value=90123.45" in brti.detail
     assert "last tick age=37." in brti.detail
     assert "(not a new tick)" in brti.detail
+
+
+def test_arbitrated_engine_f_never_displays_a_conflicting_actionable_verdict():
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    hub.ingest_trade(now, 90010.0, 0.2, False, "BINANCE_SPOT")
+    hub.ingest_trade(now, 90010.0, 0.2, True, "BINANCE_SPOT")
+    hub.ingest_book(
+        now, [(90009.0, 2.0)], [(90011.0, 2.0)], source="BINANCE_SPOT"
+    )
+    hub.kalshi_contract = _contract(
+        ticker="KXBTC15M-ARBITRATION",
+        open_timestamp=now - 100.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+    )
+    # This fixture represents one full minute of real observed trade bars,
+    # so Engine F can estimate volatility and produce a research vote.
+    hub.bars_1s.extend(_observed_price_bars(now, 90010.0))
+    hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90200.0
+    hub.last_brti_ts = now
+
+    snapshot = PredictorOrchestrator(
+        hub, PredictionLedger()
+    ).evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert snapshot.evidence.signal == Signal.WAIT
+    assert snapshot.forecast.model_signal == Signal.UP
+    assert snapshot.final.signal == Signal.WAIT
+    assert snapshot.forecast.signal == Signal.WAIT
+    assert snapshot.engines.engine_f_forecast["signal"] == "WAIT"
+    assert snapshot.engines.engine_f_forecast["model_signal"] == "UP"
+    assert snapshot.engines.engine_f_forecast["status"] == "WAIT_ARBITRATED"
+
+
+def test_single_small_trade_cannot_create_a_strong_buy_pressure_signal():
+    now = time.time()
+    contract = _contract(
+        open_timestamp=now - 5.0,
+        close_timestamp=now + 895.0,
+        seconds_remaining=895.0,
+    )
+    evidence = EvidenceEngine().analyze(
+        now,
+        90010.0,
+        contract,
+        [(now, 90010.0, 0.001, False)],
+        [],
+        [],
+        [],
+    )
+
+    assert evidence.buying_pressure_pct == 100.0
+    assert evidence.trade_count_60s == 1
+    assert evidence.trade_volume_60s == pytest.approx(0.001)
+    assert evidence.flow_sample_quality < 0.01
+    assert evidence.raw_score < 18.0
+    assert evidence.signal == Signal.WAIT
+
+
+def test_repeated_meaningful_trade_flow_can_support_a_direction():
+    now = time.time()
+    contract = _contract(
+        open_timestamp=now - 10.0,
+        close_timestamp=now + 890.0,
+        seconds_remaining=890.0,
+    )
+    trades = [(now - offset, 90010.0, 0.01, False) for offset in range(5)]
+    evidence = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], []
+    )
+
+    assert evidence.trade_count_60s == 5
+    assert evidence.trade_volume_60s == pytest.approx(0.05)
+    assert evidence.flow_sample_quality == 1.0
+    assert evidence.signal == Signal.UP
+
+
+def test_regime_engine_does_not_call_short_price_history_stable():
+    now = time.time()
+    contract = _contract(
+        open_timestamp=now - 3.0,
+        close_timestamp=now + 897.0,
+        seconds_remaining=897.0,
+    )
+    evidence = EvidenceEngine().analyze(
+        now, 90010.0, contract, [], [], [], []
+    )
+    weakness = WeaknessEngine().analyze(
+        evidence, spot_age_sec=0.0, book_age_sec=0.0,
+        require_official_brti=True,
+    )
+    regime = RegimeEngine().analyze(evidence, weakness, [])
+
+    assert regime.regime == MarketRegime.SHAKY
+    assert regime.min_confidence_required == 59.0
+    assert "insufficient" in regime.explanation.lower()
+
+
+
+def test_coinbase_match_parser_rejects_unknown_side_and_preserves_maker_side():
+    hub = MarketDataHub()
+    now = time.time()
+    base = {"type": "match", "price": "90000", "size": "0.01", "time": datetime.now(timezone.utc).isoformat()}
+
+    buy_maker = hub._parse_coinbase_match({**base, "side": "buy"}, now=now)
+    sell_maker = hub._parse_coinbase_match({**base, "side": "sell"}, now=now)
+
+    assert buy_maker is not None and buy_maker[3] is True
+    assert sell_maker is not None and sell_maker[3] is False
+    assert hub._parse_coinbase_match({**base, "side": "unknown"}, now=now) is None
+    assert hub._parse_coinbase_match(base, now=now) is None
+
+
+def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
+    hub = MarketDataHub()
+    now = time.time()
+    base = {"a": 100, "p": "90000", "q": "0.01", "T": int(now * 1000)}
+
+    assert hub._parse_binance_agg_trade({**base, "m": True}, now=now)[3] is True
+    assert hub._parse_binance_agg_trade({**base, "m": False}, now=now)[3] is False
+    assert hub._parse_binance_agg_trade(base, now=now) is None
+    assert hub._parse_binance_agg_trade({**base, "m": "false"}, now=now) is None
+    assert hub._parse_binance_agg_trade({k: v for k, v in base.items() if k != "T"}, now=now) is None
+    assert hub._parse_binance_agg_trade(
+        {**{k: v for k, v in base.items() if k != "T"}, "E": int(now * 1000), "m": True},
+        now=now,
+    ) is None
+    assert hub._parse_binance_agg_trade({k: v for k, v in base.items() if k != "a"}, now=now) is None
+
+
+
+def test_structure_detector_requires_progressive_higher_highs_and_higher_lows():
+    p1 = [100, 105, 110, 102, 90, 95, 98, 104, 108, 106]
+    p2 = [100, 110, 120, 105, 95, 100, 104, 115, 118, 116]
+    p3 = [105, 120, 130, 110, 92, 98, 105, 125, 128, 126]
+    assert EvidenceEngine._detect_structure(p1 + p2 + p3) == "COMPRESSION"
+
+    valid_bullish = [100, 105, 110, 102, 90, 95, 98, 104, 108, 106] + [
+        105, 110, 120, 108, 95, 100, 104, 115, 118, 116
+    ] + [115, 120, 130, 118, 100, 105, 110, 125, 128, 126]
+    assert EvidenceEngine._detect_structure(valid_bullish) == "BULLISH_HH_HL"
+
+
+def test_structure_detector_requires_progressive_lower_highs_and_lower_lows():
+    p1 = [110, 115, 120, 112, 100, 105, 108, 114, 118, 116]
+    p2 = [105, 110, 115, 107, 95, 100, 104, 112, 113, 111]
+    p3 = [108, 112, 118, 109, 90, 95, 100, 110, 115, 113]
+    assert EvidenceEngine._detect_structure(p1 + p2 + p3) == "COMPRESSION"
+
+    valid_bearish = [110, 115, 120, 112, 100, 105, 108, 114, 118, 116] + [
+        105, 110, 115, 107, 95, 100, 104, 112, 113, 111
+    ] + [100, 105, 110, 102, 90, 95, 98, 104, 108, 106]
+    assert EvidenceEngine._detect_structure(valid_bearish) == "BEARISH_LH_LL"
+
+
+
+def test_verified_kalshi_outcome_survives_missing_or_malformed_expiration_value():
+    ticker = "KXBTC15M-SETTLEMENT-PARSER"
+    base = {"market": {"ticker": ticker, "status": "settled", "result": "yes"}}
+
+    assert MarketDataHub._parse_verified_kalshi_settlement(base, ticker) == ("UP", None)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "expiration_value": "not-a-number"}}, ticker
+    ) == ("UP", None)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "expiration_value": "NaN"}}, ticker
+    ) == ("UP", None)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "expiration_value": "90000"}}, ticker
+    ) == ("UP", 90000.0)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "ticker": "KXBTC15M-WRONG"}}, ticker
+    ) is None
+
+
+
+def test_contract_cvd_history_is_complete_only_for_continuous_stream_from_contract_open():
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
+    assert hub.observe_binance_aggregate_trade_id(100, opened - 1.0) is True
+    hub.ingest_trade(opened - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.observe_binance_aggregate_trade_id(101, now - 1.0) is True
+    hub.ingest_trade(now - 1.0, 90001.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is True
+
+    hub.mark_trade_stream_disconnected("BINANCE_SPOT")
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 10.0)
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+def test_contract_cvd_history_rejects_source_mismatch_stale_feed_and_evicted_contract_history():
+    from collections import deque
+
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
+    hub.observe_binance_aggregate_trade_id(100, opened - 1.0)
+    hub.ingest_trade(opened - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    hub.observe_binance_aggregate_trade_id(101, now - 1.0)
+    hub.ingest_trade(now - 1.0, 90001.0, 0.01, False, "BINANCE_SPOT")
+
+    hub.active_spot_source = "COINBASE_FALLBACK"
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    hub.active_spot_source = "BINANCE_SPOT"
+    hub.last_spot_ts = now - settings.stale_feed_threshold_sec - 1.0
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    hub.last_spot_ts = now - 1.0
+    hub.trades = deque(
+        [(opened + 1.0, 90000.0, 0.01, False)] * 3,
+        maxlen=3,
+    )
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+def test_evidence_engine_does_not_claim_cvd_history_complete_by_default():
+    now = time.time()
+    contract = _contract(open_timestamp=now - 60.0, close_timestamp=now + 840.0)
+    hub = MarketDataHub()
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    ev = EvidenceEngine().analyze(
+        now, 90000.0, contract, list(hub.trades), [], [(89999.0, 1.0)],
+        [(90001.0, 1.0)],
+    )
+    assert ev.cvd_contract_complete is False
+
+
+
+def test_cvd_completeness_requires_contiguous_binance_aggregate_trade_ids():
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
+
+    assert hub.observe_binance_aggregate_trade_id(100, opened - 1.0) is True
+    hub.ingest_trade(opened - 1.0, 89999.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.observe_binance_aggregate_trade_id(101, now - 1.0) is True
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is True
+
+    # A missing aggregate-trade ID proves that this tape is no longer complete.
+    assert hub.observe_binance_aggregate_trade_id(103) is False
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+def test_coinbase_fallback_is_never_mislabelled_as_sequence_verified_cvd():
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "COINBASE_FALLBACK")
+
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+
+def test_weakness_engine_marks_future_dated_spot_and_book_data_degraded():
+    from app.engines import WeaknessEngine
+    ev = EvidenceEngine().analyze(
+        time.time(), 90000.0, _contract(),
+        [], [], [(89999.0, 1.0)], [(90001.0, 1.0)],
+    )
+    report = WeaknessEngine().analyze(
+        ev, spot_age_sec=-1.0, book_age_sec=-0.5, book_source_matches=True
+    )
+    assert report.feed_degraded is True
+    assert any("future-dated" in flag for flag in report.flags)
+
+
+def test_weakness_engine_discloses_partial_contract_cvd_history():
+    from app.engines import WeaknessEngine
+    ev = EvidenceEngine().analyze(
+        time.time(), 90000.0, _contract(),
+        [], [], [(89999.0, 1.0)], [(90001.0, 1.0)],
+    )
+    report = WeaknessEngine().analyze(
+        ev, spot_age_sec=0.1, book_age_sec=0.1, book_source_matches=True
+    )
+    assert any("CVD history is partial" in flag for flag in report.flags)
+
+
+
+def test_coinbase_trade_parser_rejects_missing_exchange_timestamp():
+    hub = MarketDataHub()
+    now = time.time()
+    msg = {"type": "match", "side": "buy", "price": "90000", "size": "0.01"}
+    assert hub._parse_coinbase_match(msg, now=now) is None
+
+
+def test_binance_depth_parser_rejects_malformed_or_crossed_books():
+    now = time.time()
+    ts = int(now * 1000)
+    good = {"E": ts, "bids": [["89999", "1"]], "asks": [["90001", "1"]]}
+    assert MarketDataHub._parse_binance_depth(good) is not None
+    assert MarketDataHub._parse_binance_depth({**good, "bids": [["bad", "1"]]}) is None
+    assert MarketDataHub._parse_binance_depth({**good, "asks": [["89998", "1"]]}) is None
+    assert MarketDataHub._parse_binance_depth({k: v for k, v in good.items() if k != "E"}) is None
+
+
+def test_short_price_history_does_not_create_rsi_volatility_or_momentum():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 100.0, close_timestamp=now + 800.0)
+    sparse_bars = [
+        (int(now - 60 + i * 10), 90000.0 + i, 1.0)
+        for i in range(6)
+    ]
+    ev = EvidenceEngine().analyze(
+        now, 90005.0, contract, [], sparse_bars, [], [],
+        official_brti_price=90010.0, official_brti_age_sec=0.5,
+    )
+
+    assert ev.rsi_14 is None
+    assert ev.rsi_history_sufficient is False
+    assert ev.volatility_history_sufficient is False
+    assert ev.volatility_annualized == 0.0
+    assert ev.strike_z_score is None
+    assert ev.momentum_30s_available is False
+    assert ev.structure_history_sufficient is False
+    assert ev.structure_bias == "INSUFFICIENT_HISTORY"
+
+
+def test_constant_price_history_does_not_receive_an_artificial_volatility_floor():
+    assert EvidenceEngine._compute_annualized_vol([90000.0] * 120) == 0.0
+
+
+def test_coinbase_ticker_book_parser_rejects_malformed_or_crossed_book_without_crashing():
+    good = {
+        "best_bid": "89999",
+        "best_ask": "90001",
+        "best_bid_size": "1.5",
+        "best_ask_size": "2.0",
+    }
+    assert MarketDataHub._coinbase_ticker_book(good) == (
+        [(89999.0, 1.5)], [(90001.0, 2.0)]
+    )
+    assert MarketDataHub._coinbase_ticker_book({**good, "best_bid": "bad"}) is None
+    assert MarketDataHub._coinbase_ticker_book({**good, "best_ask": "89998"}) is None
+    assert MarketDataHub._coinbase_ticker_book({k: v for k, v in good.items() if k != "best_bid"}) is None
+
+
+def test_clustered_recent_observations_do_not_masquerade_as_full_minute_volatility():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 150.0, close_timestamp=now + 750.0)
+    # Thirty distinct one-second observations, but all concentrated in the
+    # final thirty seconds of the nominal 60-second volatility window.
+    clustered = [
+        (int(now - 30 + i), 90000.0 + ((i % 4) * 0.5) + i * 0.02, 1.0)
+        for i in range(30)
+    ]
+    ev = EvidenceEngine().analyze(
+        now, 90001.0, contract, [], clustered, [], [],
+        official_brti_price=90005.0, official_brti_age_sec=0.5,
+    )
+
+    assert ev.volatility_observed_bars == 30
+    assert ev.volatility_observed_span_seconds == 29.0
+    assert ev.volatility_history_sufficient is False
+    assert ev.strike_z_score is None
+    assert ev.momentum_30s_available is True
+
+
+def test_observed_history_windows_require_recent_timestamp_coverage():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 180.0, close_timestamp=now + 720.0)
+    # Older history has enough points and span, but no current trade-bar
+    # observation in the final feed-freshness interval.
+    old = [
+        (int(now - 90 + i * 2), 90000.0 + i * 0.1, 1.0)
+        for i in range(30)
+    ]
+    ev = EvidenceEngine().analyze(
+        now, 90005.0, contract, [], old, [], [],
+        official_brti_price=90010.0, official_brti_age_sec=0.5,
+    )
+    assert ev.volatility_history_sufficient is False
+    assert ev.momentum_30s_available is False
+
+
+def test_trade_flow_window_requires_continuous_fresh_binance_source_for_full_window():
+    hub = MarketDataHub()
+    now = 1_000_000.0
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 90.0)
+    hub.trade_stream_integrity_ok = True
+    hub._first_binance_aggregate_trade_ts = now - 90.0
+    hub._last_binance_aggregate_trade_id = 500
+    hub.active_spot_source = "BINANCE_SPOT"
+    hub.active_spot_source_since_ts = now - 90.0
+    hub.last_spot_ts = now - 1.0
+
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is True
+
+    hub.mark_trade_stream_incomplete("BINANCE_SPOT")
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 15.0)
+    hub.active_spot_source_since_ts = now - 15.0
+    hub.last_spot_ts = now - 1.0
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+
+def test_trade_flow_window_is_not_verified_on_coinbase_fallback_or_stale_spot():
+    hub = MarketDataHub()
+    now = 1_000_000.0
+    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=now - 90.0)
+    hub.active_spot_source = "COINBASE_FALLBACK"
+    hub.active_spot_source_since_ts = now - 90.0
+    hub.last_spot_ts = now - 1.0
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 90.0)
+    hub.trade_stream_integrity_ok = True
+    hub.active_spot_source = "BINANCE_SPOT"
+    hub.active_spot_source_since_ts = now - 90.0
+    hub.last_spot_ts = now - settings.stale_feed_threshold_sec - 1.0
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+
+def test_unverified_trade_flow_remains_visible_but_has_no_directional_sample_weight():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 120.0, close_timestamp=now + 780.0)
+    trades = [(now - offset, 90010.0, 0.02, False) for offset in range(5)]
+    ev = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], [],
+        trade_flow_history_complete=False,
+    )
+    assert ev.trade_count_60s == 5
+    assert ev.buying_pressure_pct == 100.0
+    assert ev.trade_flow_history_complete is False
+    assert ev.flow_sample_quality == 0.0
+    assert ev.signal == Signal.WAIT

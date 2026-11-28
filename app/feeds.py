@@ -117,6 +117,15 @@ class MarketDataHub:
         self.active_spot_source: str = "NONE"
         self.last_spot_ts: float = 0.0
         self.trades: Deque[Tuple[float, float, float, bool]] = deque(maxlen=50000)
+        # CVD is complete only when one uninterrupted trade stream has been
+        # connected since before the active contract opened. A process restart
+        # or Binance/Coinbase reconnect makes the current contract's CVD partial.
+        self.trade_stream_source: str = "NONE"
+        self.trade_stream_connected_since_ts: Optional[float] = None
+        self.trade_stream_integrity_ok: bool = False
+        self._last_binance_aggregate_trade_id: Optional[int] = None
+        self._first_binance_aggregate_trade_ts: Optional[float] = None
+        self.active_spot_source_since_ts: Optional[float] = None
         self.bars_1s: Deque[Tuple[int, float, float]] = deque(maxlen=3600)
         self._current_sec: int = 0
         self._current_sec_vol: float = 0.0
@@ -224,6 +233,121 @@ class MarketDataHub:
             sig = self._private_key.sign(msg, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH), hashes.SHA256())
         return base64.b64encode(sig).decode("utf-8")
 
+    def mark_trade_stream_connected(self, source: str, now: Optional[float] = None) -> None:
+        self.trade_stream_source = str(source or "NONE")
+        self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
+        # Only Binance aggregate-trade IDs are used as a strict sequence
+        # integrity check. Coinbase fallback remains usable market data,
+        # but is not labelled as fully verified contract CVD history.
+        self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
+        self._last_binance_aggregate_trade_id = None
+        self._first_binance_aggregate_trade_ts = None
+
+    def mark_trade_stream_incomplete(self, source: str) -> None:
+        if self.trade_stream_source == source:
+            self.trade_stream_integrity_ok = False
+
+    def observe_binance_aggregate_trade_id(self, trade_id, trade_ts: Optional[float] = None) -> bool:
+        if isinstance(trade_id, bool) or not isinstance(trade_id, int) or trade_id < 0:
+            self.mark_trade_stream_incomplete("BINANCE_SPOT")
+            return False
+        previous = self._last_binance_aggregate_trade_id
+        if previous is not None and trade_id != previous + 1:
+            self.mark_trade_stream_incomplete("BINANCE_SPOT")
+        self._last_binance_aggregate_trade_id = trade_id
+        if self._first_binance_aggregate_trade_ts is None and trade_ts is not None:
+            try:
+                candidate = float(trade_ts)
+            except (TypeError, ValueError, OverflowError):
+                candidate = None
+            if candidate is not None and math.isfinite(candidate) and candidate > 0:
+                self._first_binance_aggregate_trade_ts = candidate
+        return self.trade_stream_integrity_ok
+
+    def mark_trade_stream_disconnected(self, source: str) -> None:
+        if self.trade_stream_source == source:
+            self.trade_stream_source = "NONE"
+            self.trade_stream_connected_since_ts = None
+            self.trade_stream_integrity_ok = False
+            self._last_binance_aggregate_trade_id = None
+            self._first_binance_aggregate_trade_ts = None
+
+    def is_trade_flow_window_complete(self, window_seconds: float = 60.0, now: Optional[float] = None) -> bool:
+        """Whether aggressor-flow samples cover an uninterrupted, fresh Binance window."""
+        try:
+            current = time.time() if now is None else float(now)
+            duration = float(window_seconds)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(current) or not math.isfinite(duration) or duration <= 0:
+            return False
+        window_start = current - duration
+        connected_since = self.trade_stream_connected_since_ts
+        source_since = self.active_spot_source_since_ts
+        if (
+            self.trade_stream_source != "BINANCE_SPOT"
+            or self.active_spot_source != "BINANCE_SPOT"
+            or not self.trade_stream_integrity_ok
+            or self._last_binance_aggregate_trade_id is None
+            or self._first_binance_aggregate_trade_ts is None
+            or not math.isfinite(float(self._first_binance_aggregate_trade_ts))
+            or float(self._first_binance_aggregate_trade_ts) > window_start
+            or connected_since is None
+            or not math.isfinite(float(connected_since))
+            or float(connected_since) > window_start
+            or source_since is None
+            or not math.isfinite(float(source_since))
+            or float(source_since) > window_start
+        ):
+            return False
+        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        if spot_age is None or not 0.0 <= spot_age <= settings.stale_feed_threshold_sec:
+            return False
+        if (
+            self.trades.maxlen is not None
+            and len(self.trades) >= self.trades.maxlen
+            and self.trades
+            and self.trades[0][0] > window_start
+        ):
+            return False
+        return True
+
+    def is_contract_cvd_history_complete(self, contract_open_ts: float, now: Optional[float] = None) -> bool:
+        """Whether the in-memory trade tape can represent the full active-contract CVD."""
+        try:
+            opened = float(contract_open_ts)
+            current = time.time() if now is None else float(now)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(opened) or opened <= 0 or not math.isfinite(current):
+            return False
+        connected_since = self.trade_stream_connected_since_ts
+        if (
+            connected_since is None
+            or not math.isfinite(float(connected_since))
+            or float(connected_since) > opened
+            or not self.trade_stream_integrity_ok
+            or self.trade_stream_source != self.active_spot_source
+            or self.active_spot_source_since_ts is None
+            or not math.isfinite(float(self.active_spot_source_since_ts))
+            or float(self.active_spot_source_since_ts) > opened
+            or self._first_binance_aggregate_trade_ts is None
+            or not math.isfinite(float(self._first_binance_aggregate_trade_ts))
+            or float(self._first_binance_aggregate_trade_ts) > opened
+        ):
+            return False
+        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        if spot_age is None or spot_age > settings.stale_feed_threshold_sec:
+            return False
+        if (
+            self.trades.maxlen is not None
+            and len(self.trades) >= self.trades.maxlen
+            and self.trades
+            and self.trades[0][0] > opened
+        ):
+            return False
+        return True
+
     def ingest_trade(self, ts: float, price: float, qty: float, is_buyer_maker: bool, source: str) -> bool:
         """Accept only finite, positive, non-future, non-regressing market trades."""
         try:
@@ -235,12 +359,20 @@ class MarketDataHub:
                 or ts > now + 0.5 or not isinstance(is_buyer_maker, bool)):
             return False
         source = str(source or "UNKNOWN")
-        # Permit a small exchange-clock offset when switching providers, but do
-        # not let an older packet from the same source roll the live state back.
+        # Reject out-of-order packets from the same venue. When the active
+        # venue changes, never mix its trades/bars with the prior venue's tape.
         if source == self.active_spot_source and self.last_spot_ts and ts < self.last_spot_ts:
             return False
+        source_changed = source != self.active_spot_source
+        if source_changed:
+            self.trades.clear()
+            self.bars_1s.clear()
+            self._current_sec = 0
+            self._current_sec_vol = 0.0
+            self._current_sec_last_price = None
+            self.active_spot_source_since_ts = ts
         sec = int(ts)
-        if sec < self._current_sec and source == self.active_spot_source:
+        if sec < self._current_sec and not source_changed:
             return False
         self.live_price = price
         self.last_spot_ts = ts
@@ -382,12 +514,82 @@ class MarketDataHub:
 
     @staticmethod
     def _coinbase_is_buyer_maker(side):
+        # The Exchange "match" message's side is the maker side.
         normalized = str(side or "").strip().lower()
         if normalized == "buy":
             return True
         if normalized == "sell":
             return False
         return None
+
+    @classmethod
+    def _parse_coinbase_match(cls, msg, now: Optional[float] = None):
+        if not isinstance(msg, dict) or msg.get("type") != "match":
+            return None
+        buyer_is_maker = cls._coinbase_is_buyer_maker(msg.get("side"))
+        if buyer_is_maker is None:
+            return None
+        current = time.time() if now is None else float(now)
+        try:
+            price, qty = float(msg["price"]), float(msg["size"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        ts = cls._parse_exchange_timestamp(msg.get("time"))
+        if (
+            ts is None or not math.isfinite(ts) or ts <= 0
+            or ts > current + 0.5 or current - ts > 10.0
+            or not math.isfinite(price) or price <= 0
+            or not math.isfinite(qty) or qty <= 0
+        ):
+            return None
+        return ts, price, qty, buyer_is_maker
+
+    @classmethod
+    def _parse_binance_agg_trade(cls, data, now: Optional[float] = None):
+        if not isinstance(data, dict) or not isinstance(data.get("m"), bool):
+            return None
+        current = time.time() if now is None else float(now)
+        try:
+            price, qty = float(data["p"]), float(data["q"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        # Binance's aggTrade schema provides T as the actual trade time and
+        # E as the event-publication time. Do not substitute E for T when
+        # assigning a trade to a contract or calculating contract flow.
+        if "T" not in data:
+            return None
+        if isinstance(data.get("a"), bool) or not isinstance(data.get("a"), int):
+            return None
+        ts = cls._parse_exchange_timestamp(data.get("T"))
+        if (
+            ts is None or not math.isfinite(ts) or ts <= 0
+            or ts > current + 0.5 or current - ts > 10.0
+            or not math.isfinite(price) or price <= 0
+            or not math.isfinite(qty) or qty <= 0
+        ):
+            return None
+        return ts, price, qty, data["m"]
+
+    @classmethod
+    def _parse_binance_depth(cls, data):
+        if not isinstance(data, dict):
+            return None
+        ts = cls._parse_exchange_timestamp(data.get("E", data.get("T")))
+        if ts is None:
+            return None
+        try:
+            bids = [(float(price), float(size)) for price, size in data["bids"]]
+            asks = [(float(price), float(size)) for price, size in data["asks"]]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        if not bids or not asks:
+            return None
+        values = [v for level in bids + asks for v in level]
+        if not all(math.isfinite(v) and v > 0 for v in values):
+            return None
+        if max(price for price, _ in bids) >= min(price for price, _ in asks):
+            return None
+        return ts, bids, asks
 
     @staticmethod
     def _coinbase_ticker_book(msg):
@@ -457,6 +659,32 @@ class MarketDataHub:
         )
         return snapshot
 
+    @staticmethod
+    def _parse_verified_kalshi_settlement(payload, ticker: str) -> Optional[Tuple[str, Optional[float]]]:
+        if not isinstance(payload, dict):
+            return None
+        market = payload.get("market", {})
+        # Never attribute a settlement response for a different market to the
+        # requested contract, even if the API returns a valid settled result.
+        if not isinstance(market, dict) or market.get("ticker") != ticker:
+            return None
+        if market.get("status") != "settled" or market.get("result") not in ("yes", "no"):
+            return None
+        outcome = "UP" if market["result"] == "yes" else "DOWN"
+        # The official yes/no outcome remains authoritative if Kalshi omits or
+        # malforms expiration_value. A missing price must never discard a
+        # verified outcome or trigger a later-contract spot-price substitute.
+        settlement_price = None
+        raw_price = market.get("expiration_value")
+        if raw_price is not None:
+            try:
+                candidate = float(raw_price)
+                if math.isfinite(candidate) and candidate > 0:
+                    settlement_price = candidate
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return outcome, settlement_price
+
     async def fetch_verified_kalshi_settlement(self, ticker: str) -> Optional[Tuple[str, Optional[float]]]:
         if not ticker.startswith("KXBTC15M"):
             return None
@@ -464,18 +692,12 @@ class MarketDataHub:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=6) as resp:
-                    if resp.status != 200: return None
-                    m = (await resp.json()).get("market", {})
-                    # Never attribute a settlement response for a different
-                    # market to the requested contract, even if the API returns
-                    # a valid settled result.
-                    if m.get("ticker") != ticker:
+                    if resp.status != 200:
                         return None
-                    if m.get("status") == "settled" and m.get("result") in ("yes", "no"):
-                        return ("UP" if m["result"] == "yes" else "DOWN"), (float(m["expiration_value"]) if m.get("expiration_value") is not None else None)
+                    payload = await resp.json()
+                    return self._parse_verified_kalshi_settlement(payload, ticker)
         except Exception:
             return None
-        return None
 
     async def _spot_stream_loop(self) -> None:
         use_coinbase = False
@@ -506,28 +728,59 @@ class MarketDataHub:
 
     async def _run_binance_ws(self) -> None:
         async with websockets.connect(settings.binance_ws_url, ping_interval=20, open_timeout=8) as ws:
-            async for raw in ws:
-                if not self._running: break
-                payload = json.loads(raw)
-                stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
-                if "aggTrade" in stream:
-                    self.ingest_trade(self._parse_exchange_timestamp(data.get("T", data.get("E")), now), float(data["p"]), float(data["q"]), data.get("m") is True, "BINANCE_SPOT")
-                elif "depth20" in stream:
-                    self.ingest_book(self._parse_exchange_timestamp(data.get("E"), now), [(float(p), float(q)) for p, q in data.get("bids", [])], [(float(p), float(q)) for p, q in data.get("asks", [])], "BINANCE_SPOT")
+            self.mark_trade_stream_connected("BINANCE_SPOT")
+            try:
+                async for raw in ws:
+                    if not self._running: break
+                    payload = json.loads(raw)
+                    stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
+                    if "aggTrade" in stream:
+                        trade = self._parse_binance_agg_trade(data, now)
+                        if trade is None:
+                            self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                        else:
+                            trade_ts, price, qty, buyer_is_maker = trade
+                            self.observe_binance_aggregate_trade_id(data.get("a"), trade_ts)
+                            accepted = self.ingest_trade(
+                                trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT"
+                            )
+                            if not accepted:
+                                self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                    elif "depth20" in stream:
+                        book = self._parse_binance_depth(data)
+                        if book is not None:
+                            book_ts, bids, asks = book
+                            self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT")
+            finally:
+                self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
     async def _run_coinbase_ws(self) -> None:
         sub = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["matches", "ticker"]}
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
-            await ws.send(json.dumps(sub))
-            async for raw in ws:
-                if not self._running: break
-                msg, now = json.loads(raw), time.time()
-                if msg.get("type") == "match":
-                    self.ingest_trade(self._parse_exchange_timestamp(msg.get("time"), now), float(msg["price"]), float(msg["size"]), self._coinbase_is_buyer_maker(msg.get("side")) is True, "COINBASE_FALLBACK")
-                elif msg.get("type") == "ticker":
-                    parsed_book = self._coinbase_ticker_book(msg)
-                    if parsed_book:
-                        self.ingest_book(self._parse_exchange_timestamp(msg.get("time"), now), parsed_book[0], parsed_book[1], "COINBASE_FALLBACK")
+            self.mark_trade_stream_connected("COINBASE_FALLBACK")
+            try:
+                await ws.send(json.dumps(sub))
+                async for raw in ws:
+                    if not self._running: break
+                    msg, now = json.loads(raw), time.time()
+                    if msg.get("type") == "match":
+                        trade = self._parse_coinbase_match(msg, now)
+                        if trade is None:
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                        else:
+                            trade_ts, price, qty, buyer_is_maker = trade
+                            self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
+                    elif msg.get("type") == "ticker":
+                        parsed_book = self._coinbase_ticker_book(msg)
+                        if parsed_book is not None:
+                            book_ts = self._parse_exchange_timestamp(msg.get("time"))
+                            if book_ts is not None:
+                                self.ingest_book(
+                                    book_ts, parsed_book[0], parsed_book[1],
+                                    "COINBASE_FALLBACK",
+                                )
+            finally:
+                self.mark_trade_stream_disconnected("COINBASE_FALLBACK")
 
     @staticmethod
     def _parse_kalshi_time(value: str) -> float:

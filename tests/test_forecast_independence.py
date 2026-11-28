@@ -1,4 +1,4 @@
-from app.engines import EarlyPredictionEngine, ForecastEngine
+from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine
 from app.orchestrator import PredictorOrchestrator
 import uuid
 
@@ -41,7 +41,17 @@ def evidence(**overrides) -> EvidenceMetrics:
         structure_bias="COMPRESSION",
         raw_score=0.0,
         signal=Signal.WAIT,
+        trade_count_60s=10,
+        trade_volume_60s=1.0,
+        flow_sample_quality=1.0,
+        rsi_history_sufficient=True,
+        volatility_history_sufficient=True,
+        volatility_observed_bars=120,
+        momentum_30s_available=True,
+        momentum_120s_available=True,
         strike_z_score=0.0,
+        official_brti_price=100010.0,
+        official_brti_age_seconds=0.2,
     )
     values.update(overrides)
     return EvidenceMetrics(**values)
@@ -133,11 +143,13 @@ def test_engine_f_forecast_is_independent_directional_and_symmetric():
         evidence(strike_z_score=1.8, raw_score=35.0),
         weakness(),
         contract(),
+        inputs_fresh=True,
     )
     down = engine.forecast(
         evidence(strike_z_score=-1.8, raw_score=-35.0),
         weakness(),
         contract(),
+        inputs_fresh=True,
     )
 
     assert up.signal == Signal.UP
@@ -151,6 +163,7 @@ def test_engine_f_waits_when_forecast_inputs_are_degraded():
         evidence(strike_z_score=2.5, raw_score=80.0),
         weakness(feed_degraded=True, weakness_score=100.0),
         contract(),
+        inputs_fresh=True,
     )
 
     assert report.signal == Signal.WAIT
@@ -319,3 +332,360 @@ def test_engine_f_lock_is_in_settlement_queue_and_graded_by_verified_outcome():
     assert lock["won"] == 1
     assert lock["settlement_source"] == "KALSHI_VERIFIED"
 
+
+
+def test_arbiter_withholds_direction_when_evidence_and_forecast_disagree():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastReport(signal=Signal.DOWN, confidence=70.0,
+                              up_probability=0.30, down_probability=0.70)
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "CONFLICTED"
+    assert "arbiter withheld" in final.rationale.lower()
+
+
+def test_arbiter_never_turns_two_wait_votes_into_a_direction():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.WAIT, strike_z_score=2.5, raw_score=0.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="neutral",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+
+
+def test_early_window_neutral_vote_blocks_actionable_direction():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=True, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="no early edge",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EARLY_EVIDENCE"
+
+
+def test_early_window_opposing_direction_vetoes_core_consensus():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=True, signal=Signal.DOWN, confidence=62.0,
+        up_prob=0.38, down_prob=0.62, rationale="opposing early evidence",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "CONFLICTED"
+
+
+def test_arbiter_releases_one_direction_only_when_all_active_engines_align():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=True, signal=Signal.UP, confidence=70.0,
+        up_prob=0.7, down_prob=0.3, rationale="early engine agrees",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.UP
+    assert final.agreement_status == "STRONG_CONSENSUS"
+
+
+def test_missing_official_brti_produces_no_authoritative_strike_z():
+    c = contract()
+    ev = EvidenceEngine().analyze(
+        100.0, 100010.0, c, [], [], [], [],
+    )
+
+    assert ev.official_brti_price is None
+    assert ev.strike_z_score is None
+
+
+
+def test_engine_f_keeps_tape_only_research_vote_when_official_brti_is_missing():
+    ev = evidence(
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        raw_score=80.0,
+        momentum_score=65.0,
+        trade_delta_60s=2.0,
+    )
+    report = ForecastEngine().forecast(
+        ev,
+        weakness(feed_degraded=True, weakness_score=50.0,
+                 flags=["Official CF Benchmarks BRTI is stale or unavailable"]),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=True,
+        calibration={"calibration_samples": 99, "calibration_slope": 2.0},
+    )
+
+    assert report.model_signal == Signal.UP
+    assert report.signal == Signal.UP
+    assert "NOT ACTIONABLE" in report.rationale
+    assert report.calibration_samples == 0
+
+
+def test_engine_f_does_not_create_research_vote_from_stale_market_inputs():
+    ev = evidence(
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        raw_score=80.0,
+        momentum_score=65.0,
+        trade_delta_60s=2.0,
+    )
+    report = ForecastEngine().forecast(
+        ev,
+        weakness(feed_degraded=True, weakness_score=50.0),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=False,
+    )
+
+    assert report.model_signal == Signal.WAIT
+    assert report.signal == Signal.WAIT
+
+
+
+def test_tape_only_engine_f_vote_cannot_pass_official_arbiter_without_brti():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    ev = evidence(
+        signal=Signal.UP,
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        raw_score=80.0,
+        momentum_score=65.0,
+        trade_delta_60s=2.0,
+    )
+    weak = weakness(
+        feed_degraded=True,
+        weakness_score=50.0,
+        flags=["Official CF Benchmarks BRTI is stale or unavailable"],
+    )
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastEngine().forecast(
+        ev, weak, contract(), inputs_fresh=False, research_inputs_fresh=True
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.SHAKY, volatility_percentile=40.0,
+        chop_index=0.5, min_confidence_required=59.0,
+        explanation="BRTI unavailable; research only",
+    )
+
+    assert forecast.model_signal == Signal.UP
+    final = FinalDecisionEngine().decide(
+        ev, weak, regime, early, contract(), {},
+        forecast=forecast, inputs_fresh=False,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert "stale or degraded" in final.rationale.lower()
+
+
+
+def test_dashboard_agreement_is_blocked_when_official_brti_is_missing():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    ev = evidence(
+        signal=Signal.UP,
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        raw_score=80.0,
+    )
+    weak = weakness(feed_degraded=True, weakness_score=50.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, model_signal=Signal.UP, confidence=70.0,
+        up_probability=0.70, down_probability=0.30,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.SHAKY, volatility_percentile=40.0,
+        chop_index=0.5, min_confidence_required=59.0,
+        explanation="BRTI unavailable",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weak, regime, early, contract(), {},
+        forecast=forecast, inputs_fresh=False,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "BLOCKED_INPUTS"
+    assert "diagnostic only" in final.agreement_details[0].lower()
+
+
+def test_early_engine_waits_when_short_horizon_history_is_not_observed():
+    report = EarlyPredictionEngine().analyze(
+        evidence(
+            buying_pressure_pct=80.0,
+            selling_pressure_pct=20.0,
+            trade_delta_60s=5.0,
+            momentum_score=70.0,
+            orderbook_imbalance=0.8,
+            momentum_30s_available=False,
+        ),
+        weakness(),
+        contract(),
+    )
+    assert report.signal == Signal.WAIT
+
+
+def test_early_engine_waits_when_trade_flow_sample_is_too_small():
+    report = EarlyPredictionEngine().analyze(
+        evidence(
+            buying_pressure_pct=100.0,
+            selling_pressure_pct=0.0,
+            trade_delta_60s=0.01,
+            momentum_score=70.0,
+            orderbook_imbalance=0.8,
+            flow_sample_quality=0.1,
+        ),
+        weakness(),
+        contract(),
+    )
+    assert report.signal == Signal.WAIT
+
+
+def test_forecast_engine_waits_when_official_brti_is_fresh_but_volatility_history_is_insufficient():
+    report = ForecastEngine().forecast(
+        evidence(
+            strike_z_score=None,
+            volatility_history_sufficient=False,
+            official_brti_price=100010.0,
+            official_brti_age_seconds=0.2,
+            raw_score=80.0,
+            momentum_score=90.0,
+        ),
+        weakness(),
+        contract(),
+        inputs_fresh=True,
+        research_inputs_fresh=True,
+    )
+    assert report.signal == Signal.WAIT
+    assert report.model_signal == Signal.WAIT
+    assert "volatility history is insufficient" in report.rationale.lower()
+
+
+def test_final_decision_blocks_fresh_brti_without_measured_volatility_history():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    ev = evidence(
+        strike_z_score=None,
+        volatility_history_sufficient=False,
+        official_brti_price=100010.0,
+        official_brti_age_seconds=0.2,
+        signal=Signal.UP,
+        raw_score=80.0,
+    )
+    weak = weakness()
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastEngine().forecast(
+        ev, weak, contract(), inputs_fresh=True, research_inputs_fresh=True
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.SHAKY, volatility_percentile=40.0,
+        chop_index=0.5, min_confidence_required=55.0,
+        explanation="History not ready",
+    )
+    final = FinalDecisionEngine().decide(
+        ev, weak, regime, early, contract(), {},
+        forecast=forecast, inputs_fresh=True,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "BLOCKED_VOLATILITY_HISTORY"
+    assert "volatility history is insufficient" in final.rationale.lower()

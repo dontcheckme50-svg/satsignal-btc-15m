@@ -34,7 +34,7 @@ class PredictorOrchestrator:
         self.last_logged_ts: float = 0.0
         self.last_multi_exchange_logged_ts: float = 0.0
         self.latest_snapshot: Optional[DashboardSnapshot] = None
-        self.latest_baseline_z_prob: float = 0.5
+        self.latest_baseline_z_prob: Optional[float] = None
         self._listeners: List[Callable[[DashboardSnapshot], None]] = []
         self._running = False
         # Runtime health telemetry: failures are isolated and the loop remains alive.
@@ -133,7 +133,7 @@ class PredictorOrchestrator:
             and kc.strike_source == "KALSHI_OFFICIAL"
             and kc.open_timestamp <= now < kc.close_timestamp
             and kalshi_age is not None
-            and kalshi_age <= 12.0
+            and 0.0 <= kalshi_age <= 12.0
         ):
             rem = max(0.0, kc.close_timestamp - now)
             cp_rem = rem % settings.checkpoint_interval_sec
@@ -213,24 +213,37 @@ class PredictorOrchestrator:
         )
         book_fresh = (
             book_age is not None
-            and book_age <= settings.stale_feed_threshold_sec
+            and 0.0 <= book_age <= settings.stale_feed_threshold_sec
             and book_source_matches
         )
         kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, ts)
         official_contract_fresh = bool(
             new_contract.is_official_kalshi
             and kalshi_age is not None
-            and kalshi_age <= 12.0
+            and 0.0 <= kalshi_age <= 12.0
         )
-        # This is the single actionability gate for directional locks and
-        # dashboard engine status. A patched/failed downstream engine must
-        # never be able to turn stale cached data into an official direction.
-        engine_inputs_fresh = bool(
+        brti_age = safe_age_seconds(self.hub.last_brti_ts, ts)
+        brti_is_fresh = (
+            self.hub.brti_status == "LIVE"
+            and self.hub.official_brti_price is not None
+            and math.isfinite(float(self.hub.official_brti_price))
+            and float(self.hub.official_brti_price) > 0
+            and brti_age is not None
+            and 0.0 <= brti_age <= settings.stale_feed_threshold_sec
+        )
+        official_brti_price = self.hub.official_brti_price if brti_is_fresh else None
+
+        # A directional verdict requires the complete evidence contract:
+        # fresh spot, matching live book, fresh official Kalshi market, and
+        # fresh official CF Benchmarks BRTI. Binance/synthetic venues cannot
+        # substitute for missing official benchmark data.
+        research_inputs_fresh = bool(
             spot_age is not None
-            and spot_age <= settings.stale_feed_threshold_sec
+            and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
             and book_fresh
             and official_contract_fresh
         )
+        engine_inputs_fresh = bool(research_inputs_fresh and brti_is_fresh)
         evidence_bids = list(self.hub.bids) if book_fresh else []
         evidence_asks = list(self.hub.asks) if book_fresh else []
         multi_reference = self.hub.get_multi_exchange_snapshot()
@@ -256,13 +269,6 @@ class PredictorOrchestrator:
         # Bound bar history by age as well as timestamp; old candles must not
         # leak into momentum, volatility, or regime calculations after feed gaps.
         observed_bars = [bar for bar in self.hub.bars_1s if new_contract.open_timestamp <= bar[0] and ts - 300.0 <= bar[0] <= ts]
-        brti_age = safe_age_seconds(self.hub.last_brti_ts, ts)
-        brti_is_fresh = (
-            self.hub.brti_status == "LIVE"
-            and brti_age is not None
-            and brti_age <= settings.stale_feed_threshold_sec
-        )
-        official_brti_price = self.hub.official_brti_price if brti_is_fresh else None
         synthetic_quality = multi_reference.get("quality") or {}
         synthetic_age = multi_reference.get("reference_age_seconds")
         synthetic_eligible = bool(
@@ -280,20 +286,92 @@ class PredictorOrchestrator:
             synthetic_benchmark_price=reference_price if synthetic_eligible else None,
             synthetic_benchmark_age_sec=float(synthetic_age) if synthetic_eligible else None,
             synthetic_benchmark_eligible=synthetic_eligible,
+            cvd_history_complete=self.hub.is_contract_cvd_history_complete(
+                new_contract.open_timestamp, now=ts
+            ),
+            trade_flow_history_complete=self.hub.is_trade_flow_window_complete(
+                window_seconds=60.0, now=ts
+            ),
         )
         weakness = self.weakness_engine.analyze(
-            ev, spot_age, book_age, book_source_matches=book_source_matches
+            ev, spot_age, book_age,
+            book_source_matches=book_source_matches,
+            require_official_brti=True,
         )
         regime = self.regime_engine.analyze(ev, weakness, observed_bars)
         early = self.early_engine.analyze(ev, weakness, new_contract)
-        final = self.final_engine.decide(ev, weakness, regime, early, new_contract, self.ledger.get_engine_weights())
-        # Engine F is an independent forecast; it does not alter Engine E's
-        # official prediction lock or the paper execution decision.
-        forecast = self.forecast_engine.forecast(ev, weakness, new_contract)
+
+        # Engine F is a separate scoring model on the same validated market
+        # inputs, not an independent exchange feed. It can vote only when the
+        # complete, fresh official input contract is satisfied.
+        forecast_calibration = self.ledger.get_forecast_calibration()
+        forecast_model = self.forecast_engine.forecast(
+            ev, weakness, new_contract,
+            inputs_fresh=engine_inputs_fresh,
+            calibration=forecast_calibration,
+            research_inputs_fresh=research_inputs_fresh,
+        )
+        final = self.final_engine.decide(
+            ev, weakness, regime, early, new_contract,
+            self.ledger.get_engine_weights(),
+            forecast=forecast_model,
+            inputs_fresh=engine_inputs_fresh,
+        )
+
+        # Last-resort actionability interlock: even if a downstream engine
+        # raises a directional signal incorrectly, degraded inputs, BRTI/spot
+        # conflict, a proxy contract, or the settlement lockout cannot appear
+        # as an actionable dashboard verdict.
+        interlock_reason = None
+        if not new_contract.is_official_kalshi or new_contract.strike_source != "KALSHI_OFFICIAL":
+            interlock_reason = "official Kalshi contract/strike is unavailable"
+        elif not engine_inputs_fresh:
+            interlock_reason = "live inputs are stale or degraded"
+        elif ev.brti_conflict:
+            interlock_reason = "spot and official BRTI disagree across the strike"
+        elif new_contract.seconds_remaining <= settings.final_lockout_seconds:
+            interlock_reason = "final settlement averaging window is active"
+        if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
+            final = final.model_copy(update={
+                "signal": Signal.WAIT,
+                "confidence": 50.0,
+                "up_probability": 0.5,
+                "down_probability": 0.5,
+                "agreement_status": "BLOCKED_BY_ACTIONABILITY_INTERLOCK",
+                "agreement_details": list(final.agreement_details) + [
+                    "Independent orchestrator interlock withheld the directional verdict."
+                ],
+                "rationale": f"WAIT: {interlock_reason}; no directional prediction is actionable.",
+            })
+
+        # Publish one actionable verdict across E and F. Keep F's raw model
+        # vote separately for diagnostics; never present it as a second
+        # competing trade instruction when the arbiter has withheld a verdict.
+        forecast = forecast_model.model_copy(update={
+            "model_signal": forecast_model.signal,
+            "signal": final.signal if final.signal in (Signal.UP, Signal.DOWN) else Signal.WAIT,
+            "rationale": (
+                forecast_model.rationale
+                if final.signal in (Signal.UP, Signal.DOWN)
+                or forecast_model.signal == Signal.WAIT
+                else f"ARBITRATED WAIT: {final.rationale} Engine F raw model vote={forecast_model.signal.value}."
+            ),
+        })
         self._maybe_auto_lock_engine_f(
             new_contract, forecast, ev, weakness, engine_inputs_fresh, ts, record_to_db
         )
-        self.latest_baseline_z_prob = float(norm.cdf(EvidenceEngine._strike_z_score(live_price, new_contract.strike_price, new_contract.seconds_remaining, ev.volatility_annualized)))
+        self.latest_baseline_z_prob = (
+            float(norm.cdf(EvidenceEngine._strike_z_score(
+                official_brti_price, new_contract.strike_price,
+                new_contract.seconds_remaining, ev.volatility_annualized,
+            )))
+            if (
+                official_brti_price is not None
+                and ev.volatility_history_sufficient
+                and ev.volatility_annualized > 0
+            )
+            else None
+        )
         if record_to_db and new_contract.is_official_kalshi and (self.last_logged_ts == 0.0 or ts - self.last_logged_ts >= 30.0):
             # Save changing engine state as an observation, not a scored prediction.
             observation_payload = {
@@ -397,17 +475,26 @@ class PredictorOrchestrator:
             "book_age_seconds": None if book_age is None else round(book_age, 3),
             "book_source_matches_spot": book_source_matches,
             "kalshi_age_seconds": None if kalshi_age is None else round(kalshi_age, 3),
+            "brti_age_seconds": None if brti_age is None else round(brti_age, 3),
             "official_contract_fresh": official_contract_fresh,
+            "official_brti_fresh": brti_is_fresh,
             "fresh": engine_inputs_fresh,
         }
         engine_block_status = "ACTIVE" if engine_inputs_fresh else "BLOCKED_STALE_INPUT"
+        forecast_engine_status = (
+            "BLOCKED_STALE_INPUT" if not research_inputs_fresh
+            else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
+            else "WAIT_INSUFFICIENT_EVIDENCE" if forecast.model_signal == Signal.WAIT
+            else "ACTIVE" if forecast.signal in (Signal.UP, Signal.DOWN)
+            else "WAIT_ARBITRATED"
+        )
         engines_summary = EngineStatusSummary(
             engine_a_evidence={"status": engine_block_status, "signal": ev.signal.value, "raw_score": ev.raw_score, "structure": ev.structure_bias, "input_health": engine_input_health},
             engine_b_weakness={"status": "DEGRADED_FEED" if weakness.feed_degraded else "ACTIVE", "weakness_score": weakness.weakness_score, "flags": weakness.flags, "input_health": engine_input_health},
             engine_c_regime={"status": engine_block_status, "regime": regime.regime.value, "min_confidence_required": regime.min_confidence_required, "chop_index": regime.chop_index, "input_health": engine_input_health},
             engine_d_early={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else ("ACTIVE_WINDOW" if early.active_window else "MONITORING"), "signal": early.signal.value, "confidence": early.confidence, "input_health": engine_input_health},
             engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": final.signal.value, "confidence": final.confidence, "agreement": final.agreement_status, "input_health": engine_input_health},
-            engine_f_forecast={"status": engine_block_status, "signal": forecast.signal.value, "confidence": forecast.confidence, "independent": True, "input_health": engine_input_health},
+            engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
         )
         stored_forecast_lock = self.ledger.get_forecast_lock(new_contract.ticker) if new_contract.is_official_kalshi else None
         if stored_forecast_lock:
@@ -427,13 +514,24 @@ class PredictorOrchestrator:
             raise ValueError("Forecast is not ready yet")
         if not snap.contract.is_official_kalshi or snap.contract.strike_source != "KALSHI_OFFICIAL":
             raise ValueError("A manual forecast lock requires an official Kalshi contract")
-        if snap.contract.seconds_remaining <= 0:
-            raise ValueError("The official contract has already closed")
+        if snap.contract.seconds_remaining <= settings.final_lockout_seconds:
+            raise ValueError("Forecast lock is disabled during the final settlement window")
+        active_market = self.hub.kalshi_contract
+        if (
+            active_market is None
+            or active_market.ticker != snap.contract.ticker
+            or active_market.open_timestamp != snap.contract.open_timestamp
+            or active_market.close_timestamp != snap.contract.close_timestamp
+            or active_market.strike_price != snap.contract.strike_price
+        ):
+            raise ValueError("The active official Kalshi contract has changed; refresh before locking")
         health = snap.engines.engine_f_forecast.get("input_health", {})
         if not health.get("fresh"):
-            raise ValueError("Forecast inputs are stale or degraded")
+            raise ValueError("Forecast inputs, including official BRTI, are stale or degraded")
         if snap.forecast.signal not in (Signal.UP, Signal.DOWN):
-            raise ValueError("Engine F is WAIT; only UP or DOWN forecasts can be locked")
+            raise ValueError("The arbiter has not approved a unified UP/DOWN verdict")
+        if snap.final.signal != snap.forecast.signal:
+            raise ValueError("Engine E and the arbitrated Engine F verdict are not aligned")
         row = self.ledger.record_forecast_lock({
             "contract_ticker": snap.contract.ticker,
             "timestamp_iso": iso_now(),
@@ -494,23 +592,37 @@ class PredictorOrchestrator:
         spot_age = safe_age_seconds(self.hub.last_spot_ts, now)
         book_age = safe_age_seconds(self.hub.last_book_ts, now)
         kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, now)
-        spot_fresh = spot_age is not None and spot_age <= settings.stale_feed_threshold_sec
+        spot_fresh = spot_age is not None and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
         book_source_matches = bool(
             self.hub.active_spot_source
             and self.hub.last_book_source == self.hub.active_spot_source
         )
         book_fresh = (
             book_age is not None
-            and book_age <= settings.stale_feed_threshold_sec
+            and 0.0 <= book_age <= settings.stale_feed_threshold_sec
             and book_source_matches
         )
-        kalshi_fresh = kalshi_age is not None and kalshi_age <= 12.0
+        kalshi_fresh = kalshi_age is not None and 0.0 <= kalshi_age <= 12.0
+        brti_age = safe_age_seconds(getattr(self.hub, "last_brti_ts", None), now)
+        brti_status = getattr(self.hub, "brti_status", "UNAVAILABLE")
+        brti_price = getattr(self.hub, "official_brti_price", None)
+        brti_fresh = (
+            brti_status == "LIVE"
+            and brti_price is not None
+            and math.isfinite(float(brti_price))
+            and float(brti_price) > 0
+            and brti_age is not None
+            and 0.0 <= brti_age <= settings.stale_feed_threshold_sec
+        )
         official_contract_active = bool(
             self.active_contract is not None
             and self.active_contract.is_official_kalshi
             and self.active_contract.open_timestamp <= now < self.active_contract.close_timestamp
         )
-        market_data_ready = bool(spot_fresh and book_fresh and kalshi_fresh and official_contract_active)
+        market_data_ready = bool(
+            spot_fresh and book_fresh and kalshi_fresh
+            and brti_fresh and official_contract_active
+        )
         if not self._running:
             health = "STOPPED"
         elif self.last_cycle_success_ts is None:
@@ -544,8 +656,10 @@ class PredictorOrchestrator:
             "order_book_age_seconds": None if book_age is None else round(book_age, 2),
             "order_book_source_matches_spot": book_source_matches,
             "kalshi_age_seconds": None if kalshi_age is None else round(kalshi_age, 2),
+            "brti_age_seconds": None if brti_age is None else round(brti_age, 2),
             "official_contract_active": official_contract_active,
-            "official_brti_status": self.hub.brti_status,
+            "official_brti_status": brti_status,
+            "official_brti_fresh": brti_fresh,
             "health": health,
         }
 
