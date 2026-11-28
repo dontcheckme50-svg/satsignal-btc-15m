@@ -340,6 +340,30 @@ def test_stale_kalshi_refresh_keeps_active_official_contract_for_research_only()
     assert snapshot.engines.engine_f_forecast["status"] != "BLOCKED_STALE_INPUT"
 
 
+def test_full_contract_cvd_contributes_directional_weight_only_when_verified():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 60.0)
+    trades = [
+        (now - 59.0 + i * 5.0, 90000.0 + i, 0.1, False)
+        for i in range(10)
+    ]
+    verified = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], [],
+        cvd_history_complete=True,
+        trade_flow_history_complete=True,
+    )
+    partial = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], [],
+        cvd_history_complete=False,
+        trade_flow_history_complete=True,
+    )
+
+    assert verified.cvd_contract == partial.cvd_contract
+    assert verified.cvd_bias_score > 0.0
+    assert partial.cvd_bias_score == 0.0
+    assert verified.raw_score > partial.raw_score
+
+
 def test_fresh_official_brti_contributes_independent_strike_evidence():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
