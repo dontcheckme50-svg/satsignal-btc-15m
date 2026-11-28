@@ -116,6 +116,9 @@ class ForecastReport(BaseModel):
     # preserves Engine F's unfiltered research vote for diagnostics.
     signal: Signal = Signal.WAIT
     model_signal: Optional[Signal] = None
+    # True only when Engine F's own research evidence supports an immutable
+    # research lock; this does not grant trade/actionability permission.
+    research_eligible: bool = False
     confidence: float = 0.0
     up_probability: float = 0.5
     down_probability: float = 0.5
