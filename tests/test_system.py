@@ -256,6 +256,19 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert "serverClockOffsetMs" not in DASHBOARD_HTML
     assert 'document.getElementById("forecast-badge")' in DASHBOARD_HTML
     assert 'Lock Engine F Forecast' in DASHBOARD_HTML
+    assert 'id="kalshi-up-prob"' in DASHBOARD_HTML
+    assert 'id="kalshi-vs-forecast"' in DASHBOARD_HTML
+    assert 'id="forecast-research-status"' in DASHBOARD_HTML
+    assert 'id="absorption-response"' in DASHBOARD_HTML
+    assert 'id="cvd-bias-score"' in DASHBOARD_HTML
+    assert 'id="large-order-bias"' in DASHBOARD_HTML
+    assert 'id="structure-bias"' in DASHBOARD_HTML
+    assert 'id="sb-forecast"' in DASHBOARD_HTML
+    assert 'id="sb-forecast-brti"' in DASHBOARD_HTML
+    assert 'id="sb-forecast-tape"' in DASHBOARD_HTML
+    assert 'id="sb-kalshi-market"' in DASHBOARD_HTML
+    assert 'Independent research vote (not an actionable trade)' in DASHBOARD_HTML
+    assert 'STALE / UNAVAILABLE' in DASHBOARD_HTML
 
 
 @pytest.mark.asyncio
@@ -285,6 +298,118 @@ async def test_orchestrator_survives_prediction_cycle_exception(monkeypatch, tmp
     assert "injected cycle failure" in health["last_cycle_error"]
     assert health["health"] == "STOPPED"
 
+
+
+def test_partial_trade_window_retains_capped_observed_pressure_weight():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 100.0)
+    trades = [
+        (now - 59.0 + i, 90000.0 + i * 0.1, 0.02, False)
+        for i in range(60)
+    ]
+    evidence = EvidenceEngine().analyze(
+        now, 90006.0, contract, trades, [], [], [],
+        trade_flow_history_complete=False,
+    )
+
+    assert evidence.trade_count_60s == 60
+    assert evidence.buying_pressure_pct == 100.0
+    assert evidence.trade_flow_history_complete is False
+    assert 0.0 < evidence.flow_sample_quality <= 0.5
+    assert evidence.raw_score > 0.0
+
+
+def test_stale_kalshi_refresh_keeps_active_official_contract_for_research_only():
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    hub.ingest_trade(now - 1.0, 90010.0, 0.02, False, "BINANCE_SPOT")
+    hub.kalshi_contract = _contract(
+        open_timestamp=now - 100.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+    )
+    hub.last_kalshi_ts = now - 29.0
+    orchestrator = PredictorOrchestrator(hub, PredictionLedger())
+
+    snapshot = orchestrator.evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert snapshot.contract.is_official_kalshi is True
+    assert snapshot.contract.strike_source == "KALSHI_OFFICIAL"
+    assert snapshot.engines.engine_f_forecast["input_health"]["fresh"] is False
+    assert snapshot.engines.engine_f_forecast["status"] != "BLOCKED_STALE_INPUT"
+    assert snapshot.final.signal == Signal.WAIT
+
+
+def test_full_contract_cvd_contributes_directional_weight_only_when_verified():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 60.0)
+    trades = [
+        (now - 59.0 + i * 5.0, 90000.0 + i, 0.1, False)
+        for i in range(10)
+    ]
+    verified = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], [],
+        cvd_history_complete=True,
+        trade_flow_history_complete=True,
+    )
+    partial = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], [],
+        cvd_history_complete=False,
+        trade_flow_history_complete=True,
+    )
+
+    assert verified.cvd_contract == partial.cvd_contract
+    assert verified.cvd_bias_score > 0.0
+    assert partial.cvd_bias_score == 0.0
+    assert verified.raw_score > partial.raw_score
+
+
+def test_live_brti_stale_kalshi_and_missing_book_still_allow_f_research_but_not_trade():
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    for index in range(60):
+        hub.ingest_trade(
+            now - 59.0 + index,
+            90000.0 + index * 10.0,
+            0.05,
+            False,
+            "BINANCE_SPOT",
+        )
+    # 40 seconds of real bars: enough for short-horizon momentum, but not
+    # enough observed span for annualized volatility / official strike z-score.
+    hub.bars_1s.clear()
+    hub.bars_1s.extend([
+        (int(now - 39.0 + index), 90000.0 + index * 15.0, 1.0)
+        for index in range(40)
+    ])
+    hub.kalshi_contract = _contract(
+        ticker="KXBTC15M-F-RESEARCH-DEGRADED",
+        open_timestamp=now - 100.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+    )
+    hub.last_kalshi_ts = now - 29.0
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
+
+    snapshot = PredictorOrchestrator(
+        hub, PredictionLedger()
+    ).evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert snapshot.contract.is_official_kalshi is True
+    assert snapshot.evidence.volatility_history_sufficient is False
+    assert snapshot.forecast.research_mode == "TAPE_ONLY"
+    assert snapshot.forecast.model_signal in (Signal.UP, Signal.DOWN)
+    assert snapshot.engines.engine_f_forecast["input_health"]["research_fresh"] is True
+    assert snapshot.engines.engine_f_forecast["input_health"]["fresh"] is False
+    assert snapshot.final.signal == Signal.WAIT
 
 
 def test_fresh_official_brti_contributes_independent_strike_evidence():
@@ -2034,7 +2159,8 @@ def test_arbitrated_engine_f_never_displays_a_conflicting_actionable_verdict():
     assert snapshot.forecast.signal == Signal.WAIT
     assert snapshot.engines.engine_f_forecast["signal"] == "WAIT"
     assert snapshot.engines.engine_f_forecast["model_signal"] == "UP"
-    assert snapshot.engines.engine_f_forecast["status"] == "WAIT_ARBITRATED"
+    assert snapshot.engines.engine_f_forecast["status"] == "RESEARCH_READY"
+    assert snapshot.forecast.research_eligible is True
 
 
 def test_single_small_trade_cannot_create_a_strong_buy_pressure_signal():
@@ -2427,7 +2553,7 @@ def test_trade_flow_window_is_not_verified_on_coinbase_fallback_or_stale_spot():
     assert hub.is_trade_flow_window_complete(60.0, now=now) is False
 
 
-def test_unverified_trade_flow_remains_visible_but_has_no_directional_sample_weight():
+def test_unverified_trade_flow_remains_visible_with_capped_partial_directional_weight():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 120.0, close_timestamp=now + 780.0)
     trades = [(now - offset, 90010.0, 0.02, False) for offset in range(5)]
@@ -2438,5 +2564,5 @@ def test_unverified_trade_flow_remains_visible_but_has_no_directional_sample_wei
     assert ev.trade_count_60s == 5
     assert ev.buying_pressure_pct == 100.0
     assert ev.trade_flow_history_complete is False
-    assert ev.flow_sample_quality == 0.0
+    assert 0.0 < ev.flow_sample_quality <= 0.5
     assert ev.signal == Signal.WAIT

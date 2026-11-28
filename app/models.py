@@ -42,6 +42,7 @@ class EvidenceMetrics(BaseModel):
     trade_delta_60s: float
     cvd_contract: float
     cvd_contract_complete: bool = False
+    cvd_bias_score: float = 0.0
     rsi_history_sufficient: bool = False
     volatility_history_sufficient: bool = False
     volatility_observed_bars: int = 0
@@ -80,6 +81,9 @@ class WeaknessReport(BaseModel):
     weakness_score: float
     flags: List[str] = Field(default_factory=list)
     absorption_detected: bool = False
+    # Signed pressure-response divergence: +1 = sellers absorbed by bids
+    # (bullish response); -1 = buyers absorbed by asks (bearish response).
+    absorption_bias_score: float = 0.0
     volume_divergence: bool = False
     momentum_fading: bool = False
     feed_degraded: bool = False
@@ -113,6 +117,10 @@ class ForecastReport(BaseModel):
     # preserves Engine F's unfiltered research vote for diagnostics.
     signal: Signal = Signal.WAIT
     model_signal: Optional[Signal] = None
+    # True only when Engine F's own research evidence supports an immutable
+    # research lock; this does not grant trade/actionability permission.
+    research_eligible: bool = False
+    research_mode: str = "UNAVAILABLE"
     confidence: float = 0.0
     up_probability: float = 0.5
     down_probability: float = 0.5
@@ -191,6 +199,22 @@ class Scoreboard(BaseModel):
     early_wins: int = 0
     early_losses: int = 0
     early_accuracy_pct: float = 0.0
+    forecast_scored: int = 0
+    forecast_wins: int = 0
+    forecast_losses: int = 0
+    forecast_accuracy_pct: float = 0.0
+    forecast_brti_scored: int = 0
+    forecast_brti_wins: int = 0
+    forecast_brti_losses: int = 0
+    forecast_brti_accuracy_pct: float = 0.0
+    forecast_tape_scored: int = 0
+    forecast_tape_wins: int = 0
+    forecast_tape_losses: int = 0
+    forecast_tape_accuracy_pct: float = 0.0
+    kalshi_market_scored: int = 0
+    kalshi_market_wins: int = 0
+    kalshi_market_losses: int = 0
+    kalshi_market_accuracy_pct: float = 0.0
     brier_score: Optional[float] = None
     waits_issued: int = 0
     trading_mode: str = "paper"

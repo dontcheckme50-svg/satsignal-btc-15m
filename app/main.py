@@ -317,6 +317,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Live BTC Price</span><span id="live-price">--</span></div>
       <div class="kv"><span>Official Strike Price</span><span id="strike-price">--</span></div>
       <div class="kv"><span>Strike Source</span><span id="strike-src">--</span></div>
+      <div class="kv"><span>Kalshi YES bid / ask</span><span id="kalshi-yes-quotes">--</span></div>
+      <div class="kv"><span>Kalshi implied UP probability</span><span id="kalshi-up-prob">--</span></div>
+      <div class="kv"><span>Kalshi vs Engine F</span><span id="kalshi-vs-forecast">--</span></div>
       <div class="kv"><span>Spot distance vs strike</span><span id="strike-dist">--</span></div>
       <div class="kv"><span>Official BRTI distance vs strike</span><span id="brti-strike-dist">UNAVAILABLE</span></div>
       <div class="kv"><span>Market Regime</span><span id="regime-val">--</span></div>
@@ -335,7 +338,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="card" id="engine-f-card">
       <h3>Engine F — Separate Forecast Model</h3>
       <div class="kv"><span>Unified actionable verdict</span><span id="forecast-badge" class="badge sig-WAIT">WAIT</span></div>
-      <div class="kv"><span>Raw Engine F vote (diagnostic only)</span><span id="forecast-model-vote">WAIT</span></div>
+      <div class="kv"><span>Independent research vote (not an actionable trade)</span><span id="forecast-model-vote">WAIT</span></div>
+      <div class="kv"><span>Research lock eligibility</span><span id="forecast-research-status">--</span></div>
       <div class="kv"><span>Model confidence</span><span id="forecast-conf" class="big-val">50.0%</span></div>
       <div class="kv"><span>Model UP probability</span><span id="forecast-up">50.0%</span></div>
       <div class="kv"><span>Model DOWN probability</span><span id="forecast-down">50.0%</span></div>
@@ -352,8 +356,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Trade Sample Quality (60s)</span><span id="flow-sample">--</span></div>
       <div class="kv"><span>Trade Flow Integrity (60s)</span><span id="flow-integrity">WARMING / UNVERIFIED</span></div>
       <div class="kv"><span>60s Delta / Contract CVD</span><span id="delta-cvd">--</span></div>
+      <div class="kv"><span>Verified CVD Directional Score</span><span id="cvd-bias-score">--</span></div>
       <div class="kv"><span>Contract CVD History</span><span id="cvd-history-status">PARTIAL / WARMING</span></div>
       <div class="kv"><span>Order-Book Imbalance</span><span id="obi-val">--</span></div>
+      <div class="kv"><span>Large-Order Bias</span><span id="large-order-bias">--</span></div>
+      <div class="kv"><span>Price Structure</span><span id="structure-bias">--</span></div>
+      <div class="kv"><span>Absorption Response</span><span id="absorption-response">--</span></div>
       <div class="kv"><span>Momentum / RSI(14)</span><span id="mom-rsi">--</span></div>
       <div class="kv"><span>Annualized Volatility</span><span id="vol-val">--</span></div>
     </div>
@@ -367,6 +375,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Final Engine (W / L / Accuracy)</span><span id="sb-final">0 / 0 / --</span></div>
       <div class="kv"><span>Main Engine (W / L / Accuracy)</span><span id="sb-main">0 / 0 / --</span></div>
       <div class="kv"><span>Early Engine (W / L / Accuracy)</span><span id="sb-early">0 / 0 / --</span></div>
+      <div class="kv"><span>Engine F Research (W / L / Accuracy)</span><span id="sb-forecast">0 / 0 / --</span></div>
+      <div class="kv"><span>Engine F Official BRTI Cohort</span><span id="sb-forecast-brti">0 / 0 / --</span></div>
+      <div class="kv"><span>Engine F Tape-only Cohort</span><span id="sb-forecast-tape">0 / 0 / --</span></div>
+      <div class="kv"><span>Kalshi Market at F Lock</span><span id="sb-kalshi-market">Awaiting matched settlements</span></div>
       <div class="kv"><span>Brier Calibration Score</span><span id="sb-brier">Awaiting verified settlements</span></div>
       <div class="kv"><span>Protective WAITs</span><span id="sb-waits">0</span></div>
     </div>
@@ -483,6 +495,36 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("live-price").textContent = fmtUSD(d.evidence.live_price);
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);
     document.getElementById("strike-src").textContent = d.contract.strike_source;
+    const kalshiFeed = (d.feeds || []).find(f => f.name === "Kalshi KXBTC15M");
+    const kalshiQuoteFresh = Boolean(d.contract.is_official_kalshi
+      && kalshiFeed?.status === "LIVE"
+      && Number.isFinite(Number(kalshiFeed.age_seconds))
+      && Number(kalshiFeed.age_seconds) <= 12);
+    const yesBid = Number(d.contract.yes_bid_dollars);
+    const yesAsk = Number(d.contract.yes_ask_dollars);
+    const noBid = Number(d.contract.no_bid_dollars);
+    const noAsk = Number(d.contract.no_ask_dollars);
+    const hasYesQuotes = d.contract.yes_bid_dollars != null && d.contract.yes_ask_dollars != null
+      && Number.isFinite(yesBid) && Number.isFinite(yesAsk)
+      && yesBid >= 0 && yesAsk <= 1 && yesBid <= yesAsk;
+    const hasNoQuotes = d.contract.no_bid_dollars != null && d.contract.no_ask_dollars != null
+      && Number.isFinite(noBid) && Number.isFinite(noAsk)
+      && noBid >= 0 && noAsk <= 1 && noBid <= noAsk;
+    let kalshiYesMid = null;
+    if (kalshiQuoteFresh && hasYesQuotes) kalshiYesMid = (yesBid + yesAsk) / 2;
+    else if (kalshiQuoteFresh && hasNoQuotes) kalshiYesMid = 1 - ((noBid + noAsk) / 2);
+    document.getElementById("kalshi-yes-quotes").textContent = kalshiQuoteFresh && hasYesQuotes
+      ? `${(yesBid*100).toFixed(1)}¢ / ${(yesAsk*100).toFixed(1)}¢`
+      : kalshiQuoteFresh && hasNoQuotes
+        ? `derived from NO ${(noBid*100).toFixed(1)}¢ / ${(noAsk*100).toFixed(1)}¢`
+        : kalshiQuoteFresh ? "NO VALID TWO-SIDED QUOTE" : "STALE / UNAVAILABLE";
+    document.getElementById("kalshi-up-prob").textContent = kalshiYesMid === null
+      ? "STALE / UNAVAILABLE"
+      : `${(kalshiYesMid*100).toFixed(1)}% YES`;
+    const forecastUp = Number(d.forecast?.up_probability);
+    document.getElementById("kalshi-vs-forecast").textContent = kalshiYesMid === null || !Number.isFinite(forecastUp)
+      ? "NOT COMPARABLE"
+      : `F ${((forecastUp-kalshiYesMid)*100)>=0?"+":""}${((forecastUp-kalshiYesMid)*100).toFixed(1)} pts vs market`;
     document.getElementById("strike-dist").textContent = `${d.evidence.distance_from_strike>=0?"+":""}${d.evidence.distance_from_strike.toFixed(2)} (${d.evidence.distance_pct.toFixed(3)}%)`;
     const brtiDistance = d.evidence.brti_distance_from_strike;
     document.getElementById("brti-strike-dist").textContent = brtiDistance !== null && brtiDistance !== undefined && Number.isFinite(Number(brtiDistance))
@@ -498,12 +540,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("eng-e").innerHTML = `${sigBadge(d.final.signal)} ${d.final.confidence}% · ${d.engines.engine_e_final.status}`;
     const forecast = d.forecast || {};
     const forecastSignal = forecast.signal || "WAIT";
-    document.getElementById("eng-f").innerHTML = `${sigBadge(forecastSignal)} ${Number(forecast.confidence || 0).toFixed(1)}% · ${d.engines.engine_f_forecast?.status || "UNKNOWN"}`;
+    const forecastModelSignal = forecast.model_signal || "WAIT";
+    document.getElementById("eng-f").innerHTML = `${sigBadge(forecastModelSignal)} ${Number(forecast.confidence || 0).toFixed(1)}% · ${d.engines.engine_f_forecast?.status || "UNKNOWN"}`;
     const forecastBadge = document.getElementById("forecast-badge");
     forecastBadge.textContent = forecastSignal;
     forecastBadge.className = `badge sig-${forecastSignal}`;
-    const forecastModelSignal = forecast.model_signal || "WAIT";
-    document.getElementById("forecast-model-vote").textContent = `${forecastModelSignal} · DIAGNOSTIC ONLY`;
+    document.getElementById("forecast-model-vote").textContent = `${forecastModelSignal} · ${forecast.research_mode || "UNAVAILABLE"}`;
+    document.getElementById("forecast-research-status").textContent = forecast.research_eligible === true
+      ? "QUALIFIED — INDEPENDENT RESEARCH LOCK"
+      : "NOT QUALIFIED — INSUFFICIENT / DEGRADED EVIDENCE";
     document.getElementById("forecast-conf").textContent = `${Number(forecast.confidence || 0).toFixed(1)}%`;
     document.getElementById("forecast-up").textContent = `${(Number(forecast.up_probability ?? 0.5)*100).toFixed(1)}%`;
     document.getElementById("forecast-down").textContent = `${(Number(forecast.down_probability ?? 0.5)*100).toFixed(1)}%`;
@@ -513,9 +558,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? `LOCKED ${forecast.locked_signal || ""} · ${forecast.locked_at_iso || ""}`
       : "NOT LOCKED";
     forecastLockReady = Boolean(d.contract.is_official_kalshi
-      && d.engines.engine_f_forecast?.input_health?.fresh
-      && ["UP","DOWN"].includes(forecastSignal)
-      && Number(d.contract.seconds_remaining) > 0
+      && d.engines.engine_f_forecast?.input_health?.research_fresh
+      && forecast.research_eligible === true
+      && ["UP","DOWN"].includes(forecastModelSignal)
+      && Number(d.contract.seconds_remaining) > 120
       && !forecast.locked);
     document.getElementById("forecast-lock-button").disabled = !forecastLockReady || forecastLockPending;
     document.getElementById("forecast-lock-button").textContent = forecast.locked ? "Forecast Locked" : "Lock Engine F Forecast";
@@ -525,12 +571,21 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("flow-sample").textContent = `${d.evidence.trade_count_60s} trades · ${Number(d.evidence.trade_volume_60s || 0).toFixed(4)} BTC · ${Math.round(Number(d.evidence.flow_sample_quality || 0)*100)}% quality`;
     document.getElementById("flow-integrity").textContent = d.evidence.trade_flow_history_complete === true
       ? "VERIFIED CONTIGUOUS BINANCE WINDOW"
-      : "PARTIAL / UNVERIFIED — diagnostic only";
+      : "PARTIAL / UNVERIFIED — REDUCED DIRECTIONAL WEIGHT";
     document.getElementById("delta-cvd").textContent = `${d.evidence.trade_delta_60s>=0?"+":""}${d.evidence.trade_delta_60s} / ${d.evidence.cvd_contract>=0?"+":""}${d.evidence.cvd_contract} BTC`;
+    document.getElementById("cvd-bias-score").textContent = d.evidence.cvd_contract_complete === true
+      ? Number(d.evidence.cvd_bias_score || 0).toFixed(3)
+      : "0.000 — partial CVD not weighted";
     document.getElementById("cvd-history-status").textContent = d.evidence.cvd_contract_complete === true
       ? "COMPLETE"
       : "PARTIAL — NOT FULL CONTRACT HISTORY";
     document.getElementById("obi-val").textContent = d.evidence.orderbook_imbalance.toFixed(3);
+    document.getElementById("large-order-bias").textContent = Number(d.evidence.large_order_bias || 0).toFixed(3);
+    document.getElementById("structure-bias").textContent = d.evidence.structure_bias || "INSUFFICIENT_HISTORY";
+    const absorptionBias = Number(d.weakness.absorption_bias_score || 0);
+    document.getElementById("absorption-response").textContent = d.weakness.absorption_detected
+      ? (absorptionBias > 0 ? "BULLISH — SELLERS ABSORBED" : absorptionBias < 0 ? "BEARISH — BUYERS ABSORBED" : "PRESSURE DIVERGENCE")
+      : "NONE / INSUFFICIENT EVIDENCE";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
@@ -542,6 +597,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("sb-final").textContent = `${d.scoreboard.final_wins} / ${d.scoreboard.final_losses} / ${d.scoreboard.final_accuracy_pct}% (${d.scoreboard.final_scored} scored)`;
     document.getElementById("sb-main").textContent = `${d.scoreboard.main_wins} / ${d.scoreboard.main_losses} / ${d.scoreboard.main_accuracy_pct}% (${d.scoreboard.main_scored} scored)`;
     document.getElementById("sb-early").textContent = `${d.scoreboard.early_wins} / ${d.scoreboard.early_losses} / ${d.scoreboard.early_accuracy_pct}% (${d.scoreboard.early_scored} scored)`;
+    document.getElementById("sb-forecast").textContent = `${d.scoreboard.forecast_wins} / ${d.scoreboard.forecast_losses} / ${d.scoreboard.forecast_accuracy_pct}% (${d.scoreboard.forecast_scored} scored)`;
+    document.getElementById("sb-forecast-brti").textContent = `${d.scoreboard.forecast_brti_wins} / ${d.scoreboard.forecast_brti_losses} / ${d.scoreboard.forecast_brti_accuracy_pct}% (${d.scoreboard.forecast_brti_scored} scored)`;
+    document.getElementById("sb-forecast-tape").textContent = `${d.scoreboard.forecast_tape_wins} / ${d.scoreboard.forecast_tape_losses} / ${d.scoreboard.forecast_tape_accuracy_pct}% (${d.scoreboard.forecast_tape_scored} scored)`;
+    document.getElementById("sb-kalshi-market").textContent = `${d.scoreboard.kalshi_market_wins} / ${d.scoreboard.kalshi_market_losses} / ${d.scoreboard.kalshi_market_accuracy_pct}% (${d.scoreboard.kalshi_market_scored} matched)`;
     document.getElementById("sb-brier").textContent = d.scoreboard.brier_score != null ? d.scoreboard.brier_score.toFixed(4) : "Awaiting settlements";
     document.getElementById("sb-waits").textContent = d.scoreboard.waits_issued;
     renderFeedStatuses(d.feeds);

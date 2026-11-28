@@ -1,6 +1,7 @@
 from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine
 from app.orchestrator import PredictorOrchestrator
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -156,6 +157,33 @@ def test_engine_f_forecast_is_independent_directional_and_symmetric():
     assert down.signal == Signal.DOWN
     assert up.up_probability > down.up_probability
     assert up.up_probability + up.down_probability == pytest.approx(1.0)
+    assert up.research_mode == "OFFICIAL_BRTI"
+    assert up.research_eligible is True
+
+
+def test_engine_f_uses_tape_only_research_when_brti_is_live_but_volatility_history_is_short():
+    ev = evidence(
+        strike_z_score=None,
+        raw_score=65.0,
+        momentum_score=40.0,
+        trade_delta_60s=2.0,
+        flow_sample_quality=1.0,
+        official_brti_price=100010.0,
+        official_brti_age_seconds=0.5,
+        volatility_history_sufficient=False,
+    )
+    report = ForecastEngine().forecast(
+        ev,
+        weakness(),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=True,
+    )
+
+    assert report.model_signal == Signal.UP
+    assert report.research_eligible is True
+    assert report.research_mode == "TAPE_ONLY"
+    assert "insufficient volatility history" in report.rationale
 
 
 def test_engine_f_waits_when_forecast_inputs_are_degraded():
@@ -164,9 +192,92 @@ def test_engine_f_waits_when_forecast_inputs_are_degraded():
         weakness(feed_degraded=True, weakness_score=100.0),
         contract(),
         inputs_fresh=True,
+        research_inputs_fresh=False,
     )
 
     assert report.signal == Signal.WAIT
+
+
+def test_engine_f_research_vote_survives_book_degradation_when_spot_and_contract_are_valid():
+    report = ForecastEngine().forecast(
+        evidence(strike_z_score=2.5, raw_score=65.0),
+        weakness(feed_degraded=True, weakness_score=25.0),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=True,
+    )
+
+    assert report.model_signal == Signal.UP
+    assert report.up_probability > 0.56
+    assert report.rationale.startswith("Engine F model vote UP")
+
+
+def test_absorption_proxy_has_signed_direction_only_with_adequate_sample():
+    from app.engines import WeaknessEngine
+
+    bearish_absorption = evidence(
+        buying_pressure_pct=75.0,
+        selling_pressure_pct=25.0,
+        momentum_score=-20.0,
+        flow_sample_quality=0.8,
+        momentum_30s_available=True,
+        trade_count_60s=20,
+        trade_volume_60s=0.5,
+    )
+    bullish_absorption = evidence(
+        buying_pressure_pct=25.0,
+        selling_pressure_pct=75.0,
+        momentum_score=20.0,
+        flow_sample_quality=0.8,
+        momentum_30s_available=True,
+        trade_count_60s=20,
+        trade_volume_60s=0.5,
+    )
+    weak = WeaknessEngine()
+    bear = weak.analyze(bearish_absorption, spot_age_sec=0.2, book_age_sec=0.2)
+    bull = weak.analyze(bullish_absorption, spot_age_sec=0.2, book_age_sec=0.2)
+
+    assert bear.absorption_detected is True
+    assert bear.absorption_bias_score == -1.0
+    assert bull.absorption_detected is True
+    assert bull.absorption_bias_score == 1.0
+
+
+def test_signed_absorption_changes_early_forecast_directional_probability():
+    ev = evidence(
+        buying_pressure_pct=50.0,
+        selling_pressure_pct=50.0,
+        trade_delta_60s=0.0,
+        momentum_score=0.0,
+        flow_sample_quality=0.8,
+        momentum_30s_available=True,
+    )
+    bearish = weakness(absorption_detected=True, absorption_bias_score=-1.0, weakness_score=25.0)
+    bullish = weakness(absorption_detected=True, absorption_bias_score=1.0, weakness_score=25.0)
+
+    bear_report = EarlyPredictionEngine().analyze(ev, bearish, contract())
+    bull_report = EarlyPredictionEngine().analyze(ev, bullish, contract())
+
+    assert bull_report.up_prob > bear_report.up_prob
+    assert bull_report.down_prob < bear_report.down_prob
+
+
+def test_absorption_proxy_does_not_trigger_on_unverified_low_quality_flow():
+    from app.engines import WeaknessEngine
+
+    ev = evidence(
+        buying_pressure_pct=90.0,
+        selling_pressure_pct=10.0,
+        momentum_score=-40.0,
+        flow_sample_quality=0.2,
+        momentum_30s_available=True,
+        trade_count_60s=3,
+        trade_volume_60s=0.02,
+    )
+    report = WeaknessEngine().analyze(ev, spot_age_sec=0.2, book_age_sec=0.2)
+
+    assert report.absorption_detected is False
+    assert report.absorption_bias_score == 0.0
 
 
 def test_engine_f_lock_is_persisted_and_immutable_in_supabase():
@@ -197,6 +308,67 @@ def test_engine_f_lock_is_persisted_and_immutable_in_supabase():
     assert second["signal"] == "UP"
     assert second["confidence"] == 72.0
     assert ledger.get_forecast_lock(ticker)["signal"] == "UP"
+
+
+def test_tape_only_research_locks_do_not_contaminate_official_brti_calibration():
+    ledger = PredictionLedger()
+    for index in range(30):
+        ticker = f"KXBTC15M-TAPE-CAL-{uuid.uuid4().hex[:10]}"
+        outcome = "UP" if index % 2 == 0 else "DOWN"
+        up_prob = 0.70 if outcome == "UP" else 0.30
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": "2026-11-28 12:00:00 UTC",
+            "epoch_ts": 1795867200.0 + index,
+            "signal": outcome,
+            "forecast_mode": "TAPE_ONLY",
+            "confidence": 70.0,
+            "up_prob": up_prob,
+            "down_prob": 1.0 - up_prob,
+            "strike_price": 100000.0,
+            "btc_price_at_lock": 100010.0,
+        })
+        ledger.settle_contract(
+            ticker, settlement_price=None, official_result=outcome,
+            settlement_source="KALSHI_VERIFIED",
+        )
+
+    assert ledger.get_forecast_calibration()["calibration_samples"] == 0
+    scoreboard = ledger.get_scoreboard()
+    assert scoreboard.forecast_tape_scored >= 30
+    assert scoreboard.forecast_tape_wins + scoreboard.forecast_tape_losses == scoreboard.forecast_tape_scored
+
+
+def test_forecast_scoreboard_compares_engine_f_to_fresh_kalshi_market():
+    ledger = PredictionLedger()
+    for index, outcome, market_probability in (
+        (1, "UP", 0.80),
+        (2, "DOWN", 0.20),
+    ):
+        ticker = f"KXBTC15M-MARKET-COMP-{uuid.uuid4().hex[:10]}"
+        up_prob = 0.80 if outcome == "UP" else 0.20
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": "2026-11-28 12:00:00 UTC",
+            "epoch_ts": 1795867300.0 + index,
+            "signal": outcome,
+            "forecast_mode": "OFFICIAL_BRTI",
+            "kalshi_yes_probability": market_probability,
+            "confidence": 80.0,
+            "up_prob": up_prob,
+            "down_prob": 1.0 - up_prob,
+            "strike_price": 100000.0,
+            "btc_price_at_lock": 100010.0,
+        })
+        ledger.settle_contract(
+            ticker, settlement_price=None, official_result=outcome,
+            settlement_source="KALSHI_VERIFIED",
+        )
+
+    scoreboard = ledger.get_scoreboard()
+    assert scoreboard.kalshi_market_scored >= 2
+    assert scoreboard.kalshi_market_wins >= 2
+    assert scoreboard.kalshi_market_accuracy_pct == 100.0
 
 
 def test_engine_f_rejects_wait_locks():
@@ -230,6 +402,7 @@ class _ForecastLockLedger:
 def _auto_lock_orchestrator(ledger):
     orchestrator = object.__new__(PredictorOrchestrator)
     orchestrator.ledger = ledger
+    orchestrator.hub = SimpleNamespace(last_kalshi_ts=None, kalshi_contract=None)
     orchestrator._engine_f_lock_candidate_ticker = None
     orchestrator._engine_f_lock_candidate = Signal.WAIT
     orchestrator._engine_f_lock_candidate_count = 0
@@ -241,8 +414,8 @@ def test_engine_f_auto_locks_after_three_qualified_evaluations_and_persists_immu
     orchestrator = _auto_lock_orchestrator(ledger)
     ev = evidence(signal=Signal.UP)
     report = ForecastReport(
-        signal=Signal.UP, confidence=64.0,
-        up_probability=0.64, down_probability=0.36,
+        signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True,
+        confidence=64.0, up_probability=0.64, down_probability=0.36,
     )
 
     assert orchestrator._maybe_auto_lock_engine_f(
@@ -259,8 +432,8 @@ def test_engine_f_auto_locks_after_three_qualified_evaluations_and_persists_immu
     assert ledger.write_count == 1
     later = orchestrator._maybe_auto_lock_engine_f(
         contract(), ForecastReport(
-            signal=Signal.DOWN, confidence=80.0,
-            up_probability=0.2, down_probability=0.8,
+            signal=Signal.WAIT, model_signal=Signal.DOWN, research_eligible=True,
+            confidence=80.0, up_probability=0.2, down_probability=0.8,
         ), evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_003.0, True
     )
     assert later["signal"] == "UP"
@@ -268,11 +441,11 @@ def test_engine_f_auto_locks_after_three_qualified_evaluations_and_persists_immu
 
 
 @pytest.mark.parametrize("forecast,ev,weak,remaining,fresh", [
-    (ForecastReport(signal=Signal.UP, confidence=59.9, up_probability=0.599, down_probability=0.401), Signal.UP, 0.0, 600.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.DOWN, 0.0, 600.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 35.1, 600.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 120.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, False),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True, confidence=59.9, up_probability=0.599, down_probability=0.401), Signal.UP, 0.0, 600.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.WAIT, research_eligible=False, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=False, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 120.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, False),
 ])
 def test_engine_f_auto_lock_rejects_unqualified_or_late_forecast(forecast, ev, weak, remaining, fresh):
     ledger = _ForecastLockLedger()
@@ -287,12 +460,37 @@ def test_engine_f_auto_lock_rejects_unqualified_or_late_forecast(forecast, ev, w
     assert ledger.write_count == 0
 
 
+def test_engine_f_research_lock_uses_raw_model_vote_even_when_arbiter_waits_or_evidence_disagrees():
+    ledger = _ForecastLockLedger()
+    orchestrator = _auto_lock_orchestrator(ledger)
+    report = ForecastReport(
+        signal=Signal.WAIT,
+        model_signal=Signal.UP,
+        research_eligible=True,
+        confidence=70.0,
+        up_probability=0.70,
+        down_probability=0.30,
+    )
+
+    assert orchestrator._maybe_auto_lock_engine_f(
+        contract(), report, evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_000.0, True
+    ) is None
+    assert orchestrator._maybe_auto_lock_engine_f(
+        contract(), report, evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_001.0, True
+    ) is None
+    locked = orchestrator._maybe_auto_lock_engine_f(
+        contract(), report, evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_002.0, True
+    )
+
+    assert locked["signal"] == "UP"
+    assert ledger.write_count == 1
+
 def test_engine_f_auto_lock_does_not_persist_during_observation_only_evaluation():
     ledger = _ForecastLockLedger()
     orchestrator = _auto_lock_orchestrator(ledger)
     report = ForecastReport(
-        signal=Signal.UP, confidence=70.0,
-        up_probability=0.7, down_probability=0.3,
+        signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True,
+        confidence=70.0, up_probability=0.7, down_probability=0.3,
     )
 
     for n in range(5):
@@ -301,6 +499,64 @@ def test_engine_f_auto_lock_does_not_persist_during_observation_only_evaluation(
             True, 1_800_000_000.0 + n, False
         ) is None
     assert ledger.write_count == 0
+
+def test_kalshi_market_midpoint_is_saved_only_from_fresh_valid_two_sided_quotes():
+    now = 1_800_000_000.0
+    orchestrator = object.__new__(PredictorOrchestrator)
+    base_contract = contract()
+    orchestrator.hub = SimpleNamespace(last_kalshi_ts=now, kalshi_contract=base_contract)
+    yes_contract = base_contract.model_copy(update={
+        "yes_bid_dollars": 0.60, "yes_ask_dollars": 0.80,
+    })
+    no_contract = base_contract.model_copy(update={
+        "no_bid_dollars": 0.20, "no_ask_dollars": 0.40,
+    })
+
+    assert orchestrator._fresh_kalshi_yes_probability(yes_contract, now) == 0.70
+    assert orchestrator._fresh_kalshi_yes_probability(no_contract, now) == 0.70
+
+    orchestrator.hub.last_kalshi_ts = now - 30.0
+    assert orchestrator._fresh_kalshi_yes_probability(yes_contract, now) is None
+
+
+def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus():
+    from types import SimpleNamespace
+
+    class ManualLockLedger:
+        def __init__(self):
+            self.row = None
+
+        def record_forecast_lock(self, row):
+            self.row = dict(row)
+            return self.row
+
+    c = contract()
+    ledger = ManualLockLedger()
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = ledger
+    orchestrator.hub = SimpleNamespace(kalshi_contract=c, last_kalshi_ts=None)
+    orchestrator.latest_snapshot = SimpleNamespace(
+        contract=c,
+        engines=SimpleNamespace(engine_f_forecast={"input_health": {"research_fresh": True}}),
+        forecast=ForecastReport(
+            signal=Signal.WAIT,
+            model_signal=Signal.DOWN,
+            research_eligible=True,
+            research_mode="OFFICIAL_BRTI",
+            confidence=72.0,
+            up_probability=0.28,
+            down_probability=0.72,
+        ),
+        evidence=SimpleNamespace(live_price=89990.0),
+    )
+
+    row = orchestrator.lock_forecast()
+
+    assert row["signal"] == "DOWN"
+    assert row["forecast_mode"] == "OFFICIAL_BRTI"
+    assert orchestrator.latest_snapshot.forecast.locked is True
+    assert orchestrator.latest_snapshot.forecast.locked_signal == Signal.DOWN
+
 
 def test_engine_f_lock_is_in_settlement_queue_and_graded_by_verified_outcome():
     ledger = PredictionLedger()
@@ -636,7 +892,7 @@ def test_early_engine_waits_when_trade_flow_sample_is_too_small():
     assert report.signal == Signal.WAIT
 
 
-def test_forecast_engine_waits_when_official_brti_is_fresh_but_volatility_history_is_insufficient():
+def test_forecast_engine_uses_tape_only_research_when_brti_volatility_history_is_insufficient():
     report = ForecastEngine().forecast(
         evidence(
             strike_z_score=None,
@@ -651,9 +907,11 @@ def test_forecast_engine_waits_when_official_brti_is_fresh_but_volatility_histor
         inputs_fresh=True,
         research_inputs_fresh=True,
     )
-    assert report.signal == Signal.WAIT
-    assert report.model_signal == Signal.WAIT
-    assert "volatility history is insufficient" in report.rationale.lower()
+    assert report.signal == Signal.UP
+    assert report.model_signal == Signal.UP
+    assert report.research_mode == "TAPE_ONLY"
+    assert report.research_eligible is True
+    assert "insufficient volatility history" in report.rationale.lower()
 
 
 def test_final_decision_blocks_fresh_brti_without_measured_volatility_history():

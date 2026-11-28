@@ -62,17 +62,44 @@ class PredictorOrchestrator:
         self._engine_f_lock_candidate = Signal.WAIT
         self._engine_f_lock_candidate_count = 0
 
+    def _fresh_kalshi_yes_probability(
+        self, contract: ContractInfo, now: float
+    ) -> Optional[float]:
+        """Return a two-sided, fresh Kalshi YES midpoint for benchmark scoring only."""
+        age = safe_age_seconds(self.hub.last_kalshi_ts, now)
+        active_market = self.hub.kalshi_contract
+        if (
+            age is None or age > 12.0
+            or active_market is None
+            or active_market.ticker != contract.ticker
+        ):
+            return None
+        values = (
+            contract.yes_bid_dollars, contract.yes_ask_dollars,
+            contract.no_bid_dollars, contract.no_ask_dollars,
+        )
+        yes_bid, yes_ask, no_bid, no_ask = values
+        if yes_bid is not None and yes_ask is not None:
+            bid, ask = float(yes_bid), float(yes_ask)
+            if math.isfinite(bid) and math.isfinite(ask) and 0.0 <= bid <= ask <= 1.0:
+                return round((bid + ask) / 2.0, 4)
+        if no_bid is not None and no_ask is not None:
+            bid, ask = float(no_bid), float(no_ask)
+            if math.isfinite(bid) and math.isfinite(ask) and 0.0 <= bid <= ask <= 1.0:
+                return round(1.0 - ((bid + ask) / 2.0), 4)
+        return None
+
     def _maybe_auto_lock_engine_f(
         self,
         contract: ContractInfo,
         forecast: ForecastReport,
         ev,
         weakness,
-        inputs_fresh: bool,
+        research_inputs_fresh: bool,
         now: float,
         record_to_db: bool,
     ) -> Optional[dict]:
-        """Persist F's first stable, evidence-qualified direction for an official contract."""
+        """Persist F's first stable research direction; this is not a trade lock."""
         if not record_to_db:
             return None
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
@@ -83,12 +110,11 @@ class PredictorOrchestrator:
             self._reset_engine_f_lock_candidate()
             return existing
 
+        raw_model_signal = forecast.model_signal
         qualified = (
-            inputs_fresh
-            and not weakness.feed_degraded
-            and weakness.weakness_score <= 35.0
-            and forecast.signal in (Signal.UP, Signal.DOWN)
-            and ev.signal == forecast.signal
+            research_inputs_fresh
+            and forecast.research_eligible
+            and raw_model_signal in (Signal.UP, Signal.DOWN)
             and forecast.confidence >= 60.0
             and contract.seconds_remaining > 120.0
         )
@@ -98,12 +124,12 @@ class PredictorOrchestrator:
 
         if (
             self._engine_f_lock_candidate_ticker == contract.ticker
-            and self._engine_f_lock_candidate == forecast.signal
+            and self._engine_f_lock_candidate == raw_model_signal
         ):
             self._engine_f_lock_candidate_count += 1
         else:
             self._engine_f_lock_candidate_ticker = contract.ticker
-            self._engine_f_lock_candidate = forecast.signal
+            self._engine_f_lock_candidate = raw_model_signal
             self._engine_f_lock_candidate_count = 1
 
         if self._engine_f_lock_candidate_count < 3:
@@ -113,7 +139,9 @@ class PredictorOrchestrator:
             "contract_ticker": contract.ticker,
             "timestamp_iso": iso_now(now),
             "epoch_ts": now,
-            "signal": forecast.signal.value,
+            "signal": raw_model_signal.value,
+            "forecast_mode": forecast.research_mode,
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(contract, now),
             "confidence": forecast.confidence,
             "up_prob": forecast.up_probability,
             "down_prob": forecast.down_probability,
@@ -127,13 +155,16 @@ class PredictorOrchestrator:
     def _resolve_active_contract(self, now: float, live_price: float) -> ContractInfo:
         kc = self.hub.kalshi_contract
         kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, now)
+        # Keep a previously verified official contract identity/strike available
+        # for research while its refresh is old, but never accept a future-dated
+        # or otherwise invalid Kalshi timestamp. Actionability remains separately
+        # blocked by official_contract_fresh in evaluate_once().
         if (
             kc is not None
             and kc.is_official_kalshi
             and kc.strike_source == "KALSHI_OFFICIAL"
             and kc.open_timestamp <= now < kc.close_timestamp
             and kalshi_age is not None
-            and 0.0 <= kalshi_age <= 12.0
         ):
             rem = max(0.0, kc.close_timestamp - now)
             cp_rem = rem % settings.checkpoint_interval_sec
@@ -237,13 +268,20 @@ class PredictorOrchestrator:
         # fresh spot, matching live book, fresh official Kalshi market, and
         # fresh official CF Benchmarks BRTI. Binance/synthetic venues cannot
         # substitute for missing official benchmark data.
+        # Research may continue from fresh spot/tape and a still-active,
+        # previously verified official contract identity. A stale Kalshi quote
+        # refresh or missing matching depth must not erase Engine F's independent
+        # research vote. Those feeds remain mandatory for actionable decisions.
         research_inputs_fresh = bool(
             spot_age is not None
             and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
-            and book_fresh
-            and official_contract_fresh
+            and new_contract.is_official_kalshi
+            and new_contract.strike_source == "KALSHI_OFFICIAL"
+            and new_contract.open_timestamp <= ts < new_contract.close_timestamp
         )
-        engine_inputs_fresh = bool(research_inputs_fresh and brti_is_fresh)
+        engine_inputs_fresh = bool(
+            research_inputs_fresh and book_fresh and official_contract_fresh and brti_is_fresh
+        )
         evidence_bids = list(self.hub.bids) if book_fresh else []
         evidence_asks = list(self.hub.asks) if book_fresh else []
         multi_reference = self.hub.get_multi_exchange_snapshot()
@@ -350,15 +388,9 @@ class PredictorOrchestrator:
         forecast = forecast_model.model_copy(update={
             "model_signal": forecast_model.signal,
             "signal": final.signal if final.signal in (Signal.UP, Signal.DOWN) else Signal.WAIT,
-            "rationale": (
-                forecast_model.rationale
-                if final.signal in (Signal.UP, Signal.DOWN)
-                or forecast_model.signal == Signal.WAIT
-                else f"ARBITRATED WAIT: {final.rationale} Engine F raw model vote={forecast_model.signal.value}."
-            ),
         })
         self._maybe_auto_lock_engine_f(
-            new_contract, forecast, ev, weakness, engine_inputs_fresh, ts, record_to_db
+            new_contract, forecast, ev, weakness, research_inputs_fresh, ts, record_to_db
         )
         self.latest_baseline_z_prob = (
             float(norm.cdf(EvidenceEngine._strike_z_score(
@@ -479,14 +511,16 @@ class PredictorOrchestrator:
             "official_contract_fresh": official_contract_fresh,
             "official_brti_fresh": brti_is_fresh,
             "fresh": engine_inputs_fresh,
+            "research_fresh": research_inputs_fresh,
         }
         engine_block_status = "ACTIVE" if engine_inputs_fresh else "BLOCKED_STALE_INPUT"
         forecast_engine_status = (
             "BLOCKED_STALE_INPUT" if not research_inputs_fresh
-            else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
             else "WAIT_INSUFFICIENT_EVIDENCE" if forecast.model_signal == Signal.WAIT
-            else "ACTIVE" if forecast.signal in (Signal.UP, Signal.DOWN)
-            else "WAIT_ARBITRATED"
+            else "TAPE_ONLY_RESEARCH_READY" if forecast.research_eligible and forecast.research_mode == "TAPE_ONLY"
+            else "RESEARCH_READY" if forecast.research_eligible
+            else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
+            else "WAIT_BELOW_RESEARCH_THRESHOLD"
         )
         engines_summary = EngineStatusSummary(
             engine_a_evidence={"status": engine_block_status, "signal": ev.signal.value, "raw_score": ev.raw_score, "structure": ev.structure_bias, "input_health": engine_input_health},
@@ -494,7 +528,7 @@ class PredictorOrchestrator:
             engine_c_regime={"status": engine_block_status, "regime": regime.regime.value, "min_confidence_required": regime.min_confidence_required, "chop_index": regime.chop_index, "input_health": engine_input_health},
             engine_d_early={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else ("ACTIVE_WINDOW" if early.active_window else "MONITORING"), "signal": early.signal.value, "confidence": early.confidence, "input_health": engine_input_health},
             engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": final.signal.value, "confidence": final.confidence, "agreement": final.agreement_status, "input_health": engine_input_health},
-            engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
+            engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "research_eligible": forecast.research_eligible, "research_mode": forecast.research_mode, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
         )
         stored_forecast_lock = self.ledger.get_forecast_lock(new_contract.ticker) if new_contract.is_official_kalshi else None
         if stored_forecast_lock:
@@ -526,17 +560,17 @@ class PredictorOrchestrator:
         ):
             raise ValueError("The active official Kalshi contract has changed; refresh before locking")
         health = snap.engines.engine_f_forecast.get("input_health", {})
-        if not health.get("fresh"):
-            raise ValueError("Forecast inputs, including official BRTI, are stale or degraded")
-        if snap.forecast.signal not in (Signal.UP, Signal.DOWN):
-            raise ValueError("The arbiter has not approved a unified UP/DOWN verdict")
-        if snap.final.signal != snap.forecast.signal:
-            raise ValueError("Engine E and the arbitrated Engine F verdict are not aligned")
+        if not health.get("research_fresh"):
+            raise ValueError("Engine F research inputs or official contract are stale")
+        if not snap.forecast.research_eligible or snap.forecast.model_signal not in (Signal.UP, Signal.DOWN):
+            raise ValueError("Engine F has not produced a qualified independent UP/DOWN research forecast")
         row = self.ledger.record_forecast_lock({
             "contract_ticker": snap.contract.ticker,
             "timestamp_iso": iso_now(),
             "epoch_ts": time.time(),
-            "signal": snap.forecast.signal.value,
+            "signal": snap.forecast.model_signal.value,
+            "forecast_mode": snap.forecast.research_mode,
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(snap.contract, time.time()),
             "confidence": snap.forecast.confidence,
             "up_prob": snap.forecast.up_probability,
             "down_prob": snap.forecast.down_probability,

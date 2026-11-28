@@ -94,6 +94,8 @@ class PredictionLedger:
                     confidence DOUBLE PRECISION NOT NULL,
                     up_prob DOUBLE PRECISION NOT NULL,
                     down_prob DOUBLE PRECISION NOT NULL,
+                    forecast_mode TEXT NOT NULL DEFAULT 'OFFICIAL_BRTI',
+                    kalshi_yes_probability DOUBLE PRECISION,
                     strike_price DOUBLE PRECISION NOT NULL,
                     btc_price_at_lock DOUBLE PRECISION NOT NULL,
                     settled INTEGER NOT NULL DEFAULT 0,
@@ -191,6 +193,10 @@ class PredictionLedger:
                 conn.execute("ALTER TABLE forecast_locks ADD COLUMN actual_outcome TEXT")
             if "won" not in forecast_columns:
                 conn.execute("ALTER TABLE forecast_locks ADD COLUMN won INTEGER")
+            if "forecast_mode" not in forecast_columns:
+                conn.execute("ALTER TABLE forecast_locks ADD COLUMN forecast_mode TEXT NOT NULL DEFAULT 'OFFICIAL_BRTI'")
+            if "kalshi_yes_probability" not in forecast_columns:
+                conn.execute("ALTER TABLE forecast_locks ADD COLUMN kalshi_yes_probability DOUBLE PRECISION")
             reference_columns = {row["name"] for row in conn.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", ("multi_exchange_reference",)).fetchall()}
             if "primary_spot_age_seconds" not in reference_columns:
                 conn.execute("ALTER TABLE multi_exchange_reference ADD COLUMN primary_spot_age_seconds DOUBLE PRECISION")
@@ -281,7 +287,7 @@ class PredictionLedger:
         return result
 
     def record_forecast_lock(self, lock: dict) -> dict:
-        """Create one immutable manual Engine F lock per official contract."""
+        """Create one immutable Engine F research lock per official contract."""
         signal = str(lock.get("signal", "WAIT"))
         if signal not in ("UP", "DOWN"):
             raise ValueError("Only directional Engine F forecasts can be locked")
@@ -289,12 +295,15 @@ class PredictionLedger:
             conn.execute(
                 """INSERT INTO forecast_locks (
                     contract_ticker, timestamp_iso, epoch_ts, signal, confidence,
-                    up_prob, down_prob, strike_price, btc_price_at_lock
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    up_prob, down_prob, forecast_mode, kalshi_yes_probability,
+                    strike_price, btc_price_at_lock
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (contract_ticker) DO NOTHING""",
                 (
                     lock["contract_ticker"], lock["timestamp_iso"], lock["epoch_ts"],
                     signal, lock["confidence"], lock["up_prob"], lock["down_prob"],
+                    lock.get("forecast_mode", "OFFICIAL_BRTI"),
+                    lock.get("kalshi_yes_probability"),
                     lock["strike_price"], lock["btc_price_at_lock"],
                 ),
             )
@@ -645,6 +654,29 @@ class PredictionLedger:
             f_n, f_wins, f_losses, f_acc = calc_acc("final_won")
             m_n, m_wins, m_losses, m_acc = calc_acc("main_won")
             e_n, e_wins, e_losses, e_acc = calc_acc("early_won")
+            forecast_rows = conn.execute(
+                "SELECT won, forecast_mode, kalshi_yes_probability, actual_outcome FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"
+            ).fetchall()
+            def calc_forecast(mode: Optional[str] = None) -> tuple[int, int, int, float]:
+                rows = [r for r in forecast_rows if mode is None or r["forecast_mode"] == mode]
+                wins = sum(int(r["won"]) for r in rows)
+                losses = len(rows) - wins
+                return len(rows), wins, losses, round((wins / len(rows)) * 100.0, 2) if rows else 0.0
+            ff_n, ff_wins, ff_losses, ff_acc = calc_forecast()
+            fb_n, fb_wins, fb_losses, fb_acc = calc_forecast("OFFICIAL_BRTI")
+            ft_n, ft_wins, ft_losses, ft_acc = calc_forecast("TAPE_ONLY")
+            market_rows = [
+                r for r in forecast_rows
+                if r["kalshi_yes_probability"] is not None
+                and r["actual_outcome"] in ("UP", "DOWN")
+                and abs(float(r["kalshi_yes_probability"]) - 0.5) >= 0.05
+            ]
+            market_wins = sum(
+                1 for r in market_rows
+                if (float(r["kalshi_yes_probability"]) > 0.5) == (r["actual_outcome"] == "UP")
+            )
+            market_losses = len(market_rows) - market_wins
+            market_acc = round((market_wins / len(market_rows)) * 100.0, 2) if market_rows else 0.0
             brier_vals = [(float(r["up_prob"]) - (1.0 if r["actual_outcome"] == "UP" else 0.0)) ** 2 for r in settled_rows if r["actual_outcome"] in ("UP", "DOWN")]
             brier = round(sum(brier_vals) / len(brier_vals), 4) if brier_vals else None
             trade_stats = conn.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'").fetchone()
@@ -656,6 +688,14 @@ class PredictionLedger:
                 final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
                 main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
                 early_accuracy_pct=e_acc,
+                forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
+                forecast_accuracy_pct=ff_acc,
+                forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
+                forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
+                forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
+                forecast_tape_losses=ft_losses, forecast_tape_accuracy_pct=ft_acc,
+                kalshi_market_scored=len(market_rows), kalshi_market_wins=market_wins,
+                kalshi_market_losses=market_losses, kalshi_market_accuracy_pct=market_acc,
                 brier_score=brier, waits_issued=int(totals["waits"] or 0), trading_mode=settings.trading_mode,
                 bankroll_usd=round(settings.paper_bankroll_usd + realized_pnl, 2),
                 realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"]),
@@ -666,9 +706,9 @@ class PredictionLedger:
     def get_forecast_calibration(self) -> Dict[str, float]:
         """Calibrate Engine F only from its own settled, immutable forecast locks.
 
-        F uses an identity calibrator until at least 30 official settlements
-        exist. This avoids pretending a small or unrelated Engine E sample
-        validates the separate forecast model.
+        F uses an identity calibrator until at least 30 settled official-BRTI
+        research locks exist. Tape-only research locks are scored separately
+        and never contaminate the official-BRTI probability calibrator.
         """
         now = time.monotonic()
         if (
@@ -686,7 +726,7 @@ class PredictionLedger:
             rows = conn.execute(
                 """SELECT up_prob, actual_outcome FROM forecast_locks
                    WHERE settled = 1 AND actual_outcome IN ('UP', 'DOWN')
-                     AND won IS NOT NULL
+                     AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
                    ORDER BY epoch_ts DESC LIMIT 500"""
             ).fetchall()
 
