@@ -80,6 +80,9 @@ class WeaknessReport(BaseModel):
     weakness_score: float
     flags: List[str] = Field(default_factory=list)
     absorption_detected: bool = False
+    # Signed pressure-response divergence: +1 = sellers absorbed by bids
+    # (bullish response); -1 = buyers absorbed by asks (bearish response).
+    absorption_bias_score: float = 0.0
     volume_divergence: bool = False
     momentum_fading: bool = False
     feed_degraded: bool = False
