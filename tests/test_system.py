@@ -2078,7 +2078,7 @@ def test_regime_engine_does_not_call_short_price_history_stable():
 def test_coinbase_match_parser_rejects_unknown_side_and_preserves_maker_side():
     hub = MarketDataHub()
     now = time.time()
-    base = {"type": "match", "price": "90000", "size": "0.01"}
+    base = {"type": "match", "price": "90000", "size": "0.01", "time": datetime.now(timezone.utc).isoformat()}
 
     buy_maker = hub._parse_coinbase_match({**base, "side": "buy"}, now=now)
     sell_maker = hub._parse_coinbase_match({**base, "side": "sell"}, now=now)
@@ -2092,12 +2092,14 @@ def test_coinbase_match_parser_rejects_unknown_side_and_preserves_maker_side():
 def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
     hub = MarketDataHub()
     now = time.time()
-    base = {"p": "90000", "q": "0.01", "T": int(now * 1000)}
+    base = {"a": 100, "p": "90000", "q": "0.01", "T": int(now * 1000)}
 
     assert hub._parse_binance_agg_trade({**base, "m": True}, now=now)[3] is True
     assert hub._parse_binance_agg_trade({**base, "m": False}, now=now)[3] is False
     assert hub._parse_binance_agg_trade(base, now=now) is None
     assert hub._parse_binance_agg_trade({**base, "m": "false"}, now=now) is None
+    assert hub._parse_binance_agg_trade({k: v for k, v in base.items() if k != "T"}, now=now) is None
+    assert hub._parse_binance_agg_trade({k: v for k, v in base.items() if k != "a"}, now=now) is None
 
 
 
@@ -2152,7 +2154,10 @@ def test_contract_cvd_history_is_complete_only_for_continuous_stream_from_contra
     opened = now - 120.0
 
     hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
-    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.observe_binance_aggregate_trade_id(100, opened - 1.0) is True
+    hub.ingest_trade(opened - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.observe_binance_aggregate_trade_id(101, now - 1.0) is True
+    hub.ingest_trade(now - 1.0, 90001.0, 0.01, False, "BINANCE_SPOT")
     assert hub.is_contract_cvd_history_complete(opened, now=now) is True
 
     hub.mark_trade_stream_disconnected("BINANCE_SPOT")
@@ -2169,7 +2174,10 @@ def test_contract_cvd_history_rejects_source_mismatch_stale_feed_and_evicted_con
     now = time.time()
     opened = now - 120.0
     hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
-    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    hub.observe_binance_aggregate_trade_id(100, opened - 1.0)
+    hub.ingest_trade(opened - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    hub.observe_binance_aggregate_trade_id(101, now - 1.0)
+    hub.ingest_trade(now - 1.0, 90001.0, 0.01, False, "BINANCE_SPOT")
 
     hub.active_spot_source = "COINBASE_FALLBACK"
     assert hub.is_contract_cvd_history_complete(opened, now=now) is False
@@ -2205,8 +2213,9 @@ def test_cvd_completeness_requires_contiguous_binance_aggregate_trade_ids():
     opened = now - 120.0
     hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
 
-    assert hub.observe_binance_aggregate_trade_id(100) is True
-    assert hub.observe_binance_aggregate_trade_id(101) is True
+    assert hub.observe_binance_aggregate_trade_id(100, opened - 1.0) is True
+    hub.ingest_trade(opened - 1.0, 89999.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.observe_binance_aggregate_trade_id(101, now - 1.0) is True
     hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
     assert hub.is_contract_cvd_history_complete(opened, now=now) is True
 
@@ -2249,3 +2258,21 @@ def test_weakness_engine_discloses_partial_contract_cvd_history():
         ev, spot_age_sec=0.1, book_age_sec=0.1, book_source_matches=True
     )
     assert any("CVD history is partial" in flag for flag in report.flags)
+
+
+
+def test_coinbase_trade_parser_rejects_missing_exchange_timestamp():
+    hub = MarketDataHub()
+    now = time.time()
+    msg = {"type": "match", "side": "buy", "price": "90000", "size": "0.01"}
+    assert hub._parse_coinbase_match(msg, now=now) is None
+
+
+def test_binance_depth_parser_rejects_malformed_or_crossed_books():
+    now = time.time()
+    ts = int(now * 1000)
+    good = {"E": ts, "bids": [["89999", "1"]], "asks": [["90001", "1"]]}
+    assert MarketDataHub._parse_binance_depth(good) is not None
+    assert MarketDataHub._parse_binance_depth({**good, "bids": [["bad", "1"]]}) is None
+    assert MarketDataHub._parse_binance_depth({**good, "asks": [["89998", "1"]]}) is None
+    assert MarketDataHub._parse_binance_depth({k: v for k, v in good.items() if k != "E"}) is None
