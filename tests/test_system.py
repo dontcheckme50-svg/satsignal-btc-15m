@@ -1975,6 +1975,7 @@ def test_arbitrated_engine_f_never_displays_a_conflicting_actionable_verdict():
     now = time.time()
     hub = MarketDataHub()
     hub.ingest_trade(now, 90010.0, 0.2, False, "BINANCE_SPOT")
+    hub.ingest_trade(now, 90010.0, 0.2, True, "BINANCE_SPOT")
     hub.ingest_book(
         now, [(90009.0, 2.0)], [(90011.0, 2.0)], source="BINANCE_SPOT"
     )
