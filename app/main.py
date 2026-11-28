@@ -546,9 +546,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? `LOCKED ${forecast.locked_signal || ""} · ${forecast.locked_at_iso || ""}`
       : "NOT LOCKED";
     forecastLockReady = Boolean(d.contract.is_official_kalshi
-      && d.engines.engine_f_forecast?.input_health?.fresh
-      && ["UP","DOWN"].includes(forecastSignal)
-      && Number(d.contract.seconds_remaining) > 0
+      && d.engines.engine_f_forecast?.input_health?.research_fresh
+      && forecast.research_eligible === true
+      && ["UP","DOWN"].includes(forecastModelSignal)
+      && Number(d.contract.seconds_remaining) > 120
       && !forecast.locked);
     document.getElementById("forecast-lock-button").disabled = !forecastLockReady || forecastLockPending;
     document.getElementById("forecast-lock-button").textContent = forecast.locked ? "Forecast Locked" : "Lock Engine F Forecast";
