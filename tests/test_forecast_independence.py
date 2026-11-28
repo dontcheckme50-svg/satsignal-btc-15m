@@ -160,6 +160,31 @@ def test_engine_f_forecast_is_independent_directional_and_symmetric():
     assert up.research_eligible is True
 
 
+def test_engine_f_uses_tape_only_research_when_brti_is_live_but_volatility_history_is_short():
+    ev = evidence(
+        strike_z_score=None,
+        raw_score=65.0,
+        momentum_score=40.0,
+        trade_delta_60s=2.0,
+        flow_sample_quality=1.0,
+        official_brti_price=100010.0,
+        official_brti_age_seconds=0.5,
+        volatility_history_sufficient=False,
+    )
+    report = ForecastEngine().forecast(
+        ev,
+        weakness(),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=True,
+    )
+
+    assert report.model_signal == Signal.UP
+    assert report.research_eligible is True
+    assert report.research_mode == "TAPE_ONLY"
+    assert "insufficient volatility history" in report.rationale
+
+
 def test_engine_f_waits_when_forecast_inputs_are_degraded():
     report = ForecastEngine().forecast(
         evidence(strike_z_score=2.5, raw_score=80.0),
