@@ -42,6 +42,8 @@ def evidence(**overrides) -> EvidenceMetrics:
         raw_score=0.0,
         signal=Signal.WAIT,
         strike_z_score=0.0,
+        official_brti_price=100010.0,
+        official_brti_age_seconds=0.2,
     )
     values.update(overrides)
     return EvidenceMetrics(**values)
@@ -121,6 +123,7 @@ def test_degraded_feed_forces_early_wait():
         ),
         weakness(feed_degraded=True, weakness_score=100.0),
         contract(),
+        inputs_fresh=True,
     )
 
     assert report.signal == Signal.WAIT
@@ -133,11 +136,13 @@ def test_engine_f_forecast_is_independent_directional_and_symmetric():
         evidence(strike_z_score=1.8, raw_score=35.0),
         weakness(),
         contract(),
+        inputs_fresh=True,
     )
     down = engine.forecast(
         evidence(strike_z_score=-1.8, raw_score=-35.0),
         weakness(),
         contract(),
+        inputs_fresh=True,
     )
 
     assert up.signal == Signal.UP
