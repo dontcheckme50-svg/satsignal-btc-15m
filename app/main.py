@@ -358,6 +358,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>60s Delta / Contract CVD</span><span id="delta-cvd">--</span></div>
       <div class="kv"><span>Contract CVD History</span><span id="cvd-history-status">PARTIAL / WARMING</span></div>
       <div class="kv"><span>Order-Book Imbalance</span><span id="obi-val">--</span></div>
+      <div class="kv"><span>Large-Order Bias</span><span id="large-order-bias">--</span></div>
+      <div class="kv"><span>Price Structure</span><span id="structure-bias">--</span></div>
+      <div class="kv"><span>Absorption Response</span><span id="absorption-response">--</span></div>
       <div class="kv"><span>Momentum / RSI(14)</span><span id="mom-rsi">--</span></div>
       <div class="kv"><span>Annualized Volatility</span><span id="vol-val">--</span></div>
     </div>
@@ -572,6 +575,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? "COMPLETE"
       : "PARTIAL — NOT FULL CONTRACT HISTORY";
     document.getElementById("obi-val").textContent = d.evidence.orderbook_imbalance.toFixed(3);
+    document.getElementById("large-order-bias").textContent = Number(d.evidence.large_order_bias || 0).toFixed(3);
+    document.getElementById("structure-bias").textContent = d.evidence.structure_bias || "INSUFFICIENT_HISTORY";
+    const absorptionBias = Number(d.weakness.absorption_bias_score || 0);
+    document.getElementById("absorption-response").textContent = d.weakness.absorption_detected
+      ? (absorptionBias > 0 ? "BULLISH — SELLERS ABSORBED" : absorptionBias < 0 ? "BEARISH — BUYERS ABSORBED" : "PRESSURE DIVERGENCE")
+      : "NONE / INSUFFICIENT EVIDENCE";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
