@@ -125,14 +125,17 @@ class PredictorOrchestrator:
 
     def _resolve_active_contract(self, now: float, live_price: float) -> ContractInfo:
         kc = self.hub.kalshi_contract
-        # Keep the known official contract identity/strike available for research
-        # while the market refresh is stale. Actionability remains separately
+        kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, now)
+        # Keep a previously verified official contract identity/strike available
+        # for research while its refresh is old, but never accept a future-dated
+        # or otherwise invalid Kalshi timestamp. Actionability remains separately
         # blocked by official_contract_fresh in evaluate_once().
         if (
             kc is not None
             and kc.is_official_kalshi
             and kc.strike_source == "KALSHI_OFFICIAL"
             and kc.open_timestamp <= now < kc.close_timestamp
+            and kalshi_age is not None
         ):
             rem = max(0.0, kc.close_timestamp - now)
             cp_rem = rem % settings.checkpoint_interval_sec
