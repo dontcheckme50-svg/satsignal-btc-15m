@@ -324,3 +324,120 @@ def test_engine_f_lock_is_in_settlement_queue_and_graded_by_verified_outcome():
     assert lock["won"] == 1
     assert lock["settlement_source"] == "KALSHI_VERIFIED"
 
+
+
+def test_arbiter_withholds_direction_when_evidence_and_forecast_disagree():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastReport(signal=Signal.DOWN, confidence=70.0,
+                              up_probability=0.30, down_probability=0.70)
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "CONFLICTED"
+    assert "arbiter withheld" in final.rationale.lower()
+
+
+def test_arbiter_never_turns_two_wait_votes_into_a_direction():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.WAIT, strike_z_score=2.5, raw_score=0.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="neutral",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+
+
+def test_early_window_requires_early_engine_to_confirm_the_same_direction():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=True, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="no early edge",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+
+
+def test_arbiter_releases_one_direction_only_when_all_active_engines_align():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
+    assert final.signal == Signal.UP
+    assert final.agreement_status == "STRONG_CONSENSUS"
+
+
+def test_missing_official_brti_produces_no_authoritative_strike_z():
+    c = contract()
+    ev = EvidenceEngine().analyze(
+        100.0, 100010.0, c, [], [], [], [],
+    )
+
+    assert ev.official_brti_price is None
+    assert ev.strike_z_score is None
