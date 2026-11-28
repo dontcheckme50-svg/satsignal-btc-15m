@@ -554,10 +554,14 @@ class PredictorOrchestrator:
             and book_source_matches
         )
         kalshi_fresh = kalshi_age is not None and 0.0 <= kalshi_age <= 12.0
-        brti_age = safe_age_seconds(self.hub.last_brti_ts, now)
+        brti_age = safe_age_seconds(getattr(self.hub, "last_brti_ts", None), now)
+        brti_status = getattr(self.hub, "brti_status", "UNAVAILABLE")
+        brti_price = getattr(self.hub, "official_brti_price", None)
         brti_fresh = (
-            self.hub.brti_status == "LIVE"
-            and self.hub.official_brti_price is not None
+            brti_status == "LIVE"
+            and brti_price is not None
+            and math.isfinite(float(brti_price))
+            and float(brti_price) > 0
             and brti_age is not None
             and 0.0 <= brti_age <= settings.stale_feed_threshold_sec
         )
@@ -605,7 +609,7 @@ class PredictorOrchestrator:
             "kalshi_age_seconds": None if kalshi_age is None else round(kalshi_age, 2),
             "brti_age_seconds": None if brti_age is None else round(brti_age, 2),
             "official_contract_active": official_contract_active,
-            "official_brti_status": self.hub.brti_status,
+            "official_brti_status": brti_status,
             "official_brti_fresh": brti_fresh,
             "health": health,
         }
