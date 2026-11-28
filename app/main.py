@@ -375,6 +375,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Final Engine (W / L / Accuracy)</span><span id="sb-final">0 / 0 / --</span></div>
       <div class="kv"><span>Main Engine (W / L / Accuracy)</span><span id="sb-main">0 / 0 / --</span></div>
       <div class="kv"><span>Early Engine (W / L / Accuracy)</span><span id="sb-early">0 / 0 / --</span></div>
+      <div class="kv"><span>Early Checkpoint (W / L / Accuracy)</span><span id="sb-early-checkpoint">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Research (W / L / Accuracy)</span><span id="sb-forecast">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Official BRTI Cohort</span><span id="sb-forecast-brti">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Tape-only Cohort</span><span id="sb-forecast-tape">0 / 0 / --</span></div>
@@ -418,6 +419,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div>
         <div class="kv"><span>Prediction Records</span><span id="storage-predictions">--</span></div>
         <div class="kv"><span>Radar Observations</span><span id="storage-observations">--</span></div>
+        <div class="kv"><span>Early Checkpoints</span><span id="storage-early-predictions">--</span></div>
         <div class="kv"><span>Engine F Locks</span><span id="storage-forecast-locks">--</span></div>
         <div class="kv"><span>Paper Trades / Exchange</span><span id="storage-trades-exchange">--</span></div>
       </div>
@@ -597,6 +599,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("sb-final").textContent = `${d.scoreboard.final_wins} / ${d.scoreboard.final_losses} / ${d.scoreboard.final_accuracy_pct}% (${d.scoreboard.final_scored} scored)`;
     document.getElementById("sb-main").textContent = `${d.scoreboard.main_wins} / ${d.scoreboard.main_losses} / ${d.scoreboard.main_accuracy_pct}% (${d.scoreboard.main_scored} scored)`;
     document.getElementById("sb-early").textContent = `${d.scoreboard.early_wins} / ${d.scoreboard.early_losses} / ${d.scoreboard.early_accuracy_pct}% (${d.scoreboard.early_scored} scored)`;
+    document.getElementById("sb-early-checkpoint").textContent = `${d.scoreboard.early_checkpoint_wins} / ${d.scoreboard.early_checkpoint_losses} / ${d.scoreboard.early_checkpoint_accuracy_pct}% (${d.scoreboard.early_checkpoint_scored} scored)`;
     document.getElementById("sb-forecast").textContent = `${d.scoreboard.forecast_wins} / ${d.scoreboard.forecast_losses} / ${d.scoreboard.forecast_accuracy_pct}% (${d.scoreboard.forecast_scored} scored)`;
     document.getElementById("sb-forecast-brti").textContent = `${d.scoreboard.forecast_brti_wins} / ${d.scoreboard.forecast_brti_losses} / ${d.scoreboard.forecast_brti_accuracy_pct}% (${d.scoreboard.forecast_brti_scored} scored)`;
     document.getElementById("sb-forecast-tape").textContent = `${d.scoreboard.forecast_tape_wins} / ${d.scoreboard.forecast_tape_losses} / ${d.scoreboard.forecast_tape_accuracy_pct}% (${d.scoreboard.forecast_tape_scored} scored)`;
@@ -688,8 +691,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const res = await fetch("/api/orchestrator/health", {cache:"no-store"});
       if (!res.ok) throw new Error("Health endpoint unavailable");
       const h = await res.json();
-      systemEl.textContent = h.health || "UNKNOWN";
-      systemEl.style.color = h.health === "HEALTHY" ? "var(--up)" : (h.health === "DEGRADED" || h.health === "STOPPED" ? "var(--down)" : "var(--wait)");
+      const workerHealth = h.health || "UNKNOWN";
+      systemEl.textContent = workerHealth === "HEALTHY" && h.market_data_health !== "READY" ? "WORKER HEALTHY" : workerHealth;
+      systemEl.style.color = workerHealth === "HEALTHY" && h.market_data_health !== "READY" ? "var(--wait)" : (workerHealth === "HEALTHY" ? "var(--up)" : (workerHealth === "DEGRADED" || workerHealth === "STOPPED" ? "var(--down)" : "var(--wait)"));
       marketEl.textContent = h.market_data_health === "READY" ? "MARKET DATA READY" : "MARKET DATA DEGRADED";
       marketEl.style.color = h.market_data_health === "READY" ? "var(--up)" : "var(--wait)";
     } catch(e) {
@@ -719,6 +723,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       set("storage-size", h.database_size_bytes != null ? (Number(h.database_size_bytes)/1048576).toFixed(2)+" MB" : "--");
       set("storage-predictions", counts.predictions ?? 0);
       set("storage-observations", counts.prediction_observations ?? 0);
+      set("storage-early-predictions", counts.early_predictions ?? 0);
       set("storage-forecast-locks", counts.forecast_locks ?? 0);
       set("storage-trades-exchange", (counts.trades ?? 0)+" / "+(counts.multi_exchange_reference ?? 0));
       document.getElementById("storage-note").textContent = h.provider === "SUPABASE" && h.connection_check === "ok"

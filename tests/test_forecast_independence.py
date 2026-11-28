@@ -947,3 +947,121 @@ def test_final_decision_blocks_fresh_brti_without_measured_volatility_history():
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "BLOCKED_VOLATILITY_HISTORY"
     assert "volatility history is insufficient" in final.rationale.lower()
+
+
+class _EarlyCheckpointLedger:
+    def __init__(self):
+        self.rows = []
+
+    def record_early_prediction(self, **row):
+        self.rows.append(row)
+        return len(self.rows)
+
+
+def test_early_engine_checkpoint_is_captured_once_with_fresh_official_inputs():
+    ledger = _EarlyCheckpointLedger()
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = ledger
+    orchestrator._early_prediction_recorded_ticker = None
+    report = EarlyPredictionReport(
+        active_window=True, signal=Signal.DOWN, confidence=61.0,
+        up_prob=0.39, down_prob=0.61, rationale="checkpoint",
+    )
+    c = contract().model_copy(update={"seconds_remaining": 600.0})
+
+    result = orchestrator._maybe_record_early_prediction(
+        c, report, inputs_fresh=True, now=1_800_000_300.0, record_to_db=True
+    )
+    repeated = orchestrator._maybe_record_early_prediction(
+        c, report, inputs_fresh=True, now=1_800_000_301.0, record_to_db=True
+    )
+
+    assert result == 1
+    assert repeated is None
+    assert len(ledger.rows) == 1
+    assert ledger.rows[0]["signal"] == "DOWN"
+    assert ledger.rows[0]["seconds_remaining"] == 600.0
+
+
+@pytest.mark.parametrize(
+    "remaining,fresh,active,official,record",
+    [
+        (600.0, False, True, True, True),
+        (65.0, True, True, True, True),
+        (600.0, True, False, True, True),
+        (600.0, True, True, False, True),
+        (600.0, True, True, True, False),
+    ],
+)
+def test_early_checkpoint_rejects_stale_late_inactive_proxy_or_observation_only(
+    remaining, fresh, active, official, record
+):
+    ledger = _EarlyCheckpointLedger()
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = ledger
+    orchestrator._early_prediction_recorded_ticker = None
+    report = EarlyPredictionReport(
+        active_window=active, signal=Signal.UP, confidence=65.0,
+        up_prob=0.65, down_prob=0.35, rationale="test",
+    )
+    c = contract().model_copy(update={
+        "seconds_remaining": remaining,
+        "is_official_kalshi": official,
+        "strike_source": "KALSHI_OFFICIAL" if official else "SYNTHETIC_OPEN_PROXY",
+    })
+
+    result = orchestrator._maybe_record_early_prediction(
+        c, report, inputs_fresh=fresh, now=1_800_000_300.0, record_to_db=record
+    )
+
+    assert result is None
+    assert ledger.rows == []
+
+
+def test_early_checkpoint_is_queued_and_graded_independently():
+    ledger = PredictionLedger()
+    baseline = ledger.get_scoreboard()
+    ticker = "KXBTC15M-EARLY-CHECKPOINT-" + uuid.uuid4().hex[:10]
+    first_id = ledger.record_early_prediction(
+        contract_ticker=ticker,
+        timestamp_iso="2026-11-28 12:05:00 UTC",
+        epoch_ts=1_800_000_000.0,
+        seconds_remaining=600.0,
+        strike_price=100000.0,
+        signal="DOWN",
+        confidence=62.0,
+        up_prob=0.38,
+        down_prob=0.62,
+    )
+    duplicate_id = ledger.record_early_prediction(
+        contract_ticker=ticker,
+        timestamp_iso="2026-11-28 12:05:01 UTC",
+        epoch_ts=1_800_000_001.0,
+        seconds_remaining=599.0,
+        strike_price=100000.0,
+        signal="UP",
+        confidence=70.0,
+        up_prob=0.70,
+        down_prob=0.30,
+    )
+
+    assert duplicate_id == first_id
+    assert ticker in ledger.get_unsettled_contract_tickers()
+    assert ledger.settle_contract(
+        ticker, settlement_price=None, official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    ) == 1
+
+    with ledger._connection() as conn:
+        row = conn.execute(
+            "SELECT settled, actual_outcome, won, settlement_source FROM early_predictions WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+
+    assert row["settled"] == 1
+    assert row["actual_outcome"] == "UP"
+    assert row["won"] == 0
+    assert row["settlement_source"] == "KALSHI_VERIFIED"
+    scoreboard = ledger.get_scoreboard()
+    assert scoreboard.early_checkpoint_scored == baseline.early_checkpoint_scored + 1
+    assert scoreboard.early_checkpoint_losses == baseline.early_checkpoint_losses + 1
