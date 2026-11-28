@@ -634,3 +634,58 @@ def test_early_engine_waits_when_trade_flow_sample_is_too_small():
         contract(),
     )
     assert report.signal == Signal.WAIT
+
+
+def test_forecast_engine_waits_when_official_brti_is_fresh_but_volatility_history_is_insufficient():
+    report = ForecastEngine().forecast(
+        evidence(
+            strike_z_score=None,
+            volatility_history_sufficient=False,
+            official_brti_price=100010.0,
+            official_brti_age_seconds=0.2,
+            raw_score=80.0,
+            momentum_score=90.0,
+        ),
+        weakness(),
+        contract(),
+        inputs_fresh=True,
+        research_inputs_fresh=True,
+    )
+    assert report.signal == Signal.WAIT
+    assert report.model_signal == Signal.WAIT
+    assert "volatility history is insufficient" in report.rationale.lower()
+
+
+def test_final_decision_blocks_fresh_brti_without_measured_volatility_history():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    ev = evidence(
+        strike_z_score=None,
+        volatility_history_sufficient=False,
+        official_brti_price=100010.0,
+        official_brti_age_seconds=0.2,
+        signal=Signal.UP,
+        raw_score=80.0,
+    )
+    weak = weakness()
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastEngine().forecast(
+        ev, weak, contract(), inputs_fresh=True, research_inputs_fresh=True
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.SHAKY, volatility_percentile=40.0,
+        chop_index=0.5, min_confidence_required=55.0,
+        explanation="History not ready",
+    )
+    final = FinalDecisionEngine().decide(
+        ev, weak, regime, early, contract(), {},
+        forecast=forecast, inputs_fresh=True,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "BLOCKED_VOLATILITY_HISTORY"
+    assert "volatility history is insufficient" in final.rationale.lower()
