@@ -298,7 +298,7 @@ class ForecastEngine:
         contract_valid = bool(
             contract.is_official_kalshi
             and contract.strike_source == "KALSHI_OFFICIAL"
-            and contract.open_timestamp <= time.time() < contract.close_timestamp
+            and contract.seconds_remaining > settings.final_lockout_seconds
         )
         if not inputs_fresh or not contract_valid or not brti_valid or weakness.feed_degraded:
             rationale = "WAIT: Engine F requires fresh spot, matching book, official Kalshi contract, and fresh official BRTI."
