@@ -339,6 +339,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
       <div class="kv"><span>UP probability</span><span id="forecast-up">50.0%</span></div>
       <div class="kv"><span>DOWN probability</span><span id="forecast-down">50.0%</span></div>
+      <div class="kv"><span>Settled F calibration</span><span id="forecast-calibration">0 / 30 locks</span></div>
       <div class="rationale" id="forecast-rationale">Waiting for live inputs.</div>
       <div class="kv"><span>Forecast lock</span><span id="forecast-lock-status">NOT LOCKED</span></div>
       <button id="forecast-lock-button" type="button" disabled style="width:100%;margin-top:12px;padding:11px;border:1px solid #38bdf8;border-radius:8px;background:#0c4a6e;color:#e0f2fe;font-weight:800;cursor:pointer;">Lock Engine F Forecast</button>
@@ -498,6 +499,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("forecast-conf").textContent = `${Number(forecast.confidence || 0).toFixed(1)}%`;
     document.getElementById("forecast-up").textContent = `${(Number(forecast.up_probability ?? 0.5)*100).toFixed(1)}%`;
     document.getElementById("forecast-down").textContent = `${(Number(forecast.down_probability ?? 0.5)*100).toFixed(1)}%`;
+    document.getElementById("forecast-calibration").textContent = `${Number(forecast.calibration_samples || 0)} / 30 settled locks`;
     document.getElementById("forecast-rationale").textContent = forecast.rationale || "Forecast warming up.";
     document.getElementById("forecast-lock-status").textContent = forecast.locked
       ? `LOCKED ${forecast.locked_signal || ""} · ${forecast.locked_at_iso || ""}`
