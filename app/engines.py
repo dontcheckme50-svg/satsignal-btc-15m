@@ -437,10 +437,12 @@ class ForecastEngine:
             up = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
             calibration_samples = int(calibration.get("calibration_samples", 0))
             rationale_prefix = "Engine F model vote"
-        elif not brti_feed_valid:
+        elif not brti_feed_valid or (brti_feed_valid and not brti_probability_valid):
             directional_research_allowed = True
-            # No BRTI: use only observed tape/microstructure for research.
-            # Do not apply BRTI-trained calibration to this different model.
+            # When BRTI is unavailable OR volatility history is too short to
+            # estimate its strike probability, retain a separate tape-only
+            # research vote. This never substitutes spot/tape for official
+            # BRTI actionability and never uses BRTI-trained calibration.
             flow_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
             flow_component = math.tanh(ev.trade_delta_60s / flow_scale) * ev.flow_sample_quality
             raw = (
@@ -454,9 +456,11 @@ class ForecastEngine:
             # pretend another price feed is the official benchmark.
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 160.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
-            rationale_prefix = "Engine F tape-only research vote (NOT ACTIONABLE: official BRTI unavailable)"
-        elif brti_feed_valid and not brti_probability_valid:
-            rationale = "WAIT: Official BRTI is fresh, but observed volatility history is insufficient for a strike probability."
+            rationale_prefix = (
+                "Engine F tape-only research vote (NOT ACTIONABLE: official BRTI unavailable)"
+                if not brti_feed_valid else
+                "Engine F tape-only research vote (NOT ACTIONABLE: insufficient volatility history for official BRTI probability)"
+            )
         else:
             rationale = "WAIT: Engine F has degraded or stale official market inputs."
 
