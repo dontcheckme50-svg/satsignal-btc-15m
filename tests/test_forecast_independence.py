@@ -471,3 +471,49 @@ def test_missing_official_brti_produces_no_authoritative_strike_z():
 
     assert ev.official_brti_price is None
     assert ev.strike_z_score is None
+
+
+
+def test_engine_f_keeps_tape_only_research_vote_when_official_brti_is_missing():
+    ev = evidence(
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        raw_score=80.0,
+        momentum_score=65.0,
+        trade_delta_60s=2.0,
+    )
+    report = ForecastEngine().forecast(
+        ev,
+        weakness(feed_degraded=True, weakness_score=50.0,
+                 flags=["Official CF Benchmarks BRTI is stale or unavailable"]),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=True,
+    )
+
+    assert report.model_signal == Signal.UP
+    assert report.signal == Signal.UP
+    assert "NOT ACTIONABLE" in report.rationale
+    assert report.calibration_samples == 0
+
+
+def test_engine_f_does_not_create_research_vote_from_stale_market_inputs():
+    ev = evidence(
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        raw_score=80.0,
+        momentum_score=65.0,
+        trade_delta_60s=2.0,
+    )
+    report = ForecastEngine().forecast(
+        ev,
+        weakness(feed_degraded=True, weakness_score=50.0),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=False,
+    )
+
+    assert report.model_signal == Signal.WAIT
+    assert report.signal == Signal.WAIT
