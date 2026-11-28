@@ -18,6 +18,17 @@ from app.models import (
 )
 
 
+
+
+
+def _observed_price_bars(now, base_price=90000.0):
+    # Deterministic observed history with non-zero return variance.
+    import math
+    return [
+        (int(now - 60 + i), base_price + math.sin(i / 3.0) * 3.0 + i * 0.04, 1.0)
+        for i in range(60)
+    ]
+
 def _contract(**overrides):
     values = dict(
         ticker="KXBTC15M-TEST",
@@ -345,7 +356,7 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
     evidence = EvidenceEngine().analyze(
-        now, 90010.0, contract, [], [], [], [],
+        now, 90010.0, contract, [], _observed_price_bars(now, 90010.0), [], [],
         official_brti_price=90030.0, official_brti_age_sec=0.5,
     )
     spot_z = EvidenceEngine._strike_z_score(
