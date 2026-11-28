@@ -385,7 +385,7 @@ def test_stale_market_inputs_cannot_become_directional_lock_even_if_final_engine
     orchestrator = PredictorOrchestrator(hub, ledger)
     # Simulate a downstream engine bug or override that emits UP despite
     # degraded inputs. The orchestrator's independent lock gate must stop it.
-    orchestrator.final_engine.decide = lambda *args: _final_report(Signal.UP)
+    orchestrator.final_engine.decide = lambda *args, **kwargs: _final_report(Signal.UP)
 
     if stale_input == "spot":
         hub.last_spot_ts = now - settings.stale_feed_threshold_sec - 1.0
