@@ -499,6 +499,32 @@ class MarketDataHub:
         )
         return snapshot
 
+    @staticmethod
+    def _parse_verified_kalshi_settlement(payload, ticker: str) -> Optional[Tuple[str, Optional[float]]]:
+        if not isinstance(payload, dict):
+            return None
+        market = payload.get("market", {})
+        # Never attribute a settlement response for a different market to the
+        # requested contract, even if the API returns a valid settled result.
+        if not isinstance(market, dict) or market.get("ticker") != ticker:
+            return None
+        if market.get("status") != "settled" or market.get("result") not in ("yes", "no"):
+            return None
+        outcome = "UP" if market["result"] == "yes" else "DOWN"
+        # The official yes/no outcome remains authoritative if Kalshi omits or
+        # malforms expiration_value. A missing price must never discard a
+        # verified outcome or trigger a later-contract spot-price substitute.
+        settlement_price = None
+        raw_price = market.get("expiration_value")
+        if raw_price is not None:
+            try:
+                candidate = float(raw_price)
+                if math.isfinite(candidate) and candidate > 0:
+                    settlement_price = candidate
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return outcome, settlement_price
+
     async def fetch_verified_kalshi_settlement(self, ticker: str) -> Optional[Tuple[str, Optional[float]]]:
         if not ticker.startswith("KXBTC15M"):
             return None
@@ -506,18 +532,12 @@ class MarketDataHub:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=6) as resp:
-                    if resp.status != 200: return None
-                    m = (await resp.json()).get("market", {})
-                    # Never attribute a settlement response for a different
-                    # market to the requested contract, even if the API returns
-                    # a valid settled result.
-                    if m.get("ticker") != ticker:
+                    if resp.status != 200:
                         return None
-                    if m.get("status") == "settled" and m.get("result") in ("yes", "no"):
-                        return ("UP" if m["result"] == "yes" else "DOWN"), (float(m["expiration_value"]) if m.get("expiration_value") is not None else None)
+                    payload = await resp.json()
+                    return self._parse_verified_kalshi_settlement(payload, ticker)
         except Exception:
             return None
-        return None
 
     async def _spot_stream_loop(self) -> None:
         use_coinbase = False
