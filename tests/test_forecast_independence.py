@@ -871,7 +871,7 @@ def test_early_engine_waits_when_trade_flow_sample_is_too_small():
     assert report.signal == Signal.WAIT
 
 
-def test_forecast_engine_waits_when_official_brti_is_fresh_but_volatility_history_is_insufficient():
+def test_forecast_engine_uses_tape_only_research_when_brti_volatility_history_is_insufficient():
     report = ForecastEngine().forecast(
         evidence(
             strike_z_score=None,
@@ -886,9 +886,11 @@ def test_forecast_engine_waits_when_official_brti_is_fresh_but_volatility_histor
         inputs_fresh=True,
         research_inputs_fresh=True,
     )
-    assert report.signal == Signal.WAIT
-    assert report.model_signal == Signal.WAIT
-    assert "volatility history is insufficient" in report.rationale.lower()
+    assert report.signal == Signal.UP
+    assert report.model_signal == Signal.UP
+    assert report.research_mode == "TAPE_ONLY"
+    assert report.research_eligible is True
+    assert "insufficient volatility history" in report.rationale.lower()
 
 
 def test_final_decision_blocks_fresh_brti_without_measured_volatility_history():
