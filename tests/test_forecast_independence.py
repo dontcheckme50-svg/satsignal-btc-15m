@@ -217,6 +217,25 @@ def test_absorption_proxy_has_signed_direction_only_with_adequate_sample():
     assert bull.absorption_bias_score == 1.0
 
 
+def test_signed_absorption_changes_early_forecast_directional_probability():
+    ev = evidence(
+        buying_pressure_pct=50.0,
+        selling_pressure_pct=50.0,
+        trade_delta_60s=0.0,
+        momentum_score=0.0,
+        flow_sample_quality=0.8,
+        momentum_30s_available=True,
+    )
+    bearish = weakness(absorption_detected=True, absorption_bias_score=-1.0, weakness_score=25.0)
+    bullish = weakness(absorption_detected=True, absorption_bias_score=1.0, weakness_score=25.0)
+
+    bear_report = EarlyPredictionEngine().analyze(ev, bearish, contract())
+    bull_report = EarlyPredictionEngine().analyze(ev, bullish, contract())
+
+    assert bull_report.up_prob > bear_report.up_prob
+    assert bull_report.down_prob < bear_report.down_prob
+
+
 def test_absorption_proxy_does_not_trigger_on_unverified_low_quality_flow():
     from app.engines import WeaknessEngine
 
