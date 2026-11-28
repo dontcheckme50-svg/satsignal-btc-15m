@@ -75,7 +75,15 @@ class ExecutionManager:
             or not self.hub.asks
         ):
             return None
-        if kalshi_age is None or kalshi_age > 12.0:
+        if kalshi_age is None or not 0.0 <= kalshi_age <= 12.0:
+            return None
+        brti_age = safe_age_seconds(self.hub.last_brti_ts, execution_now)
+        if (
+            self.hub.brti_status != "LIVE"
+            or self.hub.official_brti_price is None
+            or brti_age is None
+            or not 0.0 <= brti_age <= settings.stale_feed_threshold_sec
+        ):
             return None
         sb = self.ledger.get_scoreboard()
         if sb.daily_loss_locked:
