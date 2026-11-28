@@ -374,7 +374,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Predictions / Pending</span><span id="sb-total">0 / 0</span></div>
       <div class="kv"><span>Final Engine (W / L / Accuracy)</span><span id="sb-final">0 / 0 / --</span></div>
       <div class="kv"><span>Main Engine (W / L / Accuracy)</span><span id="sb-main">0 / 0 / --</span></div>
-      <div class="kv"><span>Early Engine (W / L / Accuracy)</span><span id="sb-early">0 / 0 / --</span></div>
+      <div class="kv"><span>Early Engine Checkpoint (W / L / Accuracy)</span><span id="sb-early">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Research (W / L / Accuracy)</span><span id="sb-forecast">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Official BRTI Cohort</span><span id="sb-forecast-brti">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Tape-only Cohort</span><span id="sb-forecast-tape">0 / 0 / --</span></div>
@@ -418,6 +418,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div>
         <div class="kv"><span>Prediction Records</span><span id="storage-predictions">--</span></div>
         <div class="kv"><span>Radar Observations</span><span id="storage-observations">--</span></div>
+        <div class="kv"><span>Early Checkpoints</span><span id="storage-early-predictions">--</span></div>
         <div class="kv"><span>Engine F Locks</span><span id="storage-forecast-locks">--</span></div>
         <div class="kv"><span>Paper Trades / Exchange</span><span id="storage-trades-exchange">--</span></div>
       </div>
@@ -688,8 +689,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const res = await fetch("/api/orchestrator/health", {cache:"no-store"});
       if (!res.ok) throw new Error("Health endpoint unavailable");
       const h = await res.json();
-      systemEl.textContent = h.health || "UNKNOWN";
-      systemEl.style.color = h.health === "HEALTHY" ? "var(--up)" : (h.health === "DEGRADED" || h.health === "STOPPED" ? "var(--down)" : "var(--wait)");
+      const workerHealth = h.health || "UNKNOWN";
+      systemEl.textContent = workerHealth === "HEALTHY" && h.market_data_health !== "READY" ? "WORKER HEALTHY" : workerHealth;
+      systemEl.style.color = workerHealth === "HEALTHY" && h.market_data_health !== "READY" ? "var(--wait)" : (workerHealth === "HEALTHY" ? "var(--up)" : (workerHealth === "DEGRADED" || workerHealth === "STOPPED" ? "var(--down)" : "var(--wait)"));
       marketEl.textContent = h.market_data_health === "READY" ? "MARKET DATA READY" : "MARKET DATA DEGRADED";
       marketEl.style.color = h.market_data_health === "READY" ? "var(--up)" : "var(--wait)";
     } catch(e) {
@@ -719,6 +721,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       set("storage-size", h.database_size_bytes != null ? (Number(h.database_size_bytes)/1048576).toFixed(2)+" MB" : "--");
       set("storage-predictions", counts.predictions ?? 0);
       set("storage-observations", counts.prediction_observations ?? 0);
+      set("storage-early-predictions", counts.early_predictions ?? 0);
       set("storage-forecast-locks", counts.forecast_locks ?? 0);
       set("storage-trades-exchange", (counts.trades ?? 0)+" / "+(counts.multi_exchange_reference ?? 0));
       document.getElementById("storage-note").textContent = h.provider === "SUPABASE" && h.connection_check === "ok"
