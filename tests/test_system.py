@@ -266,6 +266,7 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert 'id="sb-forecast"' in DASHBOARD_HTML
     assert 'id="sb-forecast-brti"' in DASHBOARD_HTML
     assert 'id="sb-forecast-tape"' in DASHBOARD_HTML
+    assert 'id="sb-kalshi-market"' in DASHBOARD_HTML
     assert 'Independent research vote (not an actionable trade)' in DASHBOARD_HTML
     assert 'STALE / UNAVAILABLE' in DASHBOARD_HTML
 
