@@ -68,11 +68,11 @@ class PredictorOrchestrator:
         forecast: ForecastReport,
         ev,
         weakness,
-        inputs_fresh: bool,
+        research_inputs_fresh: bool,
         now: float,
         record_to_db: bool,
     ) -> Optional[dict]:
-        """Persist F's first stable, evidence-qualified direction for an official contract."""
+        """Persist F's first stable research direction; this is not a trade lock."""
         if not record_to_db:
             return None
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
@@ -85,7 +85,7 @@ class PredictorOrchestrator:
 
         raw_model_signal = forecast.model_signal
         qualified = (
-            inputs_fresh
+            research_inputs_fresh
             and forecast.research_eligible
             and raw_model_signal in (Signal.UP, Signal.DOWN)
             and forecast.confidence >= 60.0
