@@ -45,6 +45,7 @@ class EvidenceMetrics(BaseModel):
     rsi_history_sufficient: bool = False
     volatility_history_sufficient: bool = False
     volatility_observed_bars: int = 0
+    volatility_observed_span_seconds: float = 0.0
     momentum_30s_available: bool = False
     momentum_120s_available: bool = False
     structure_history_sufficient: bool = False
