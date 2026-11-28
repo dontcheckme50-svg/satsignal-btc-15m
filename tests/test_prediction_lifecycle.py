@@ -201,7 +201,7 @@ def _evaluate_sequence(orchestrator, hub, ticker, start, signals, remaining=500.
         hub.last_kalshi_ts = ts
         hub.last_spot_ts = ts
         hub.live_price = 90010.0
-        orchestrator.final_engine.decide = lambda *args, _signal=signal: _final_report(_signal)
+        orchestrator.final_engine.decide = lambda *args, _signal=signal, **kwargs: _final_report(_signal)
         snapshots.append(orchestrator.evaluate_once(now=ts))
     return snapshots
 
@@ -280,7 +280,7 @@ def test_contract_rollover_resets_directional_confirmation(tmp_path):
     first = _official_contract("KXBTC15M-OLD", now)
     hub = _ready_hub(first, now)
     orchestrator = PredictorOrchestrator(hub, ledger)
-    orchestrator.final_engine.decide = lambda *args: _final_report(Signal.UP)
+    orchestrator.final_engine.decide = lambda *args, **kwargs: _final_report(Signal.UP)
     orchestrator.evaluate_once(now=now)
     assert orchestrator._directional_lock_candidate_count == 1
 
