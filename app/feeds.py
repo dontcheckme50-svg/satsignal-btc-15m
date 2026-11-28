@@ -729,10 +729,13 @@ class MarketDataHub:
                             self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
                     elif msg.get("type") == "ticker":
                         parsed_book = self._coinbase_ticker_book(msg)
-                        if parsed_book:
+                        if parsed_book is not None:
                             book_ts = self._parse_exchange_timestamp(msg.get("time"))
-                        if book_ts is not None:
-                            self.ingest_book(book_ts, parsed_book[0], parsed_book[1], "COINBASE_FALLBACK")
+                            if book_ts is not None:
+                                self.ingest_book(
+                                    book_ts, parsed_book[0], parsed_book[1],
+                                    "COINBASE_FALLBACK",
+                                )
             finally:
                 self.mark_trade_stream_disconnected("COINBASE_FALLBACK")
 
