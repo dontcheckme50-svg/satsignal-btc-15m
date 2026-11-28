@@ -669,7 +669,7 @@ class PredictionLedger:
                 r for r in forecast_rows
                 if r["kalshi_yes_probability"] is not None
                 and r["actual_outcome"] in ("UP", "DOWN")
-                and abs(float(r["kalshi_yes_probability"]) - 0.5) > 1e-9
+                and abs(float(r["kalshi_yes_probability"]) - 0.5) >= 0.05
             ]
             market_wins = sum(
                 1 for r in market_rows
