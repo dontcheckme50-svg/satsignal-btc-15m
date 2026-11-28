@@ -2472,7 +2472,7 @@ def test_trade_flow_window_is_not_verified_on_coinbase_fallback_or_stale_spot():
     assert hub.is_trade_flow_window_complete(60.0, now=now) is False
 
 
-def test_unverified_trade_flow_remains_visible_but_has_no_directional_sample_weight():
+def test_unverified_trade_flow_remains_visible_with_capped_partial_directional_weight():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 120.0, close_timestamp=now + 780.0)
     trades = [(now - offset, 90010.0, 0.02, False) for offset in range(5)]
@@ -2483,5 +2483,5 @@ def test_unverified_trade_flow_remains_visible_but_has_no_directional_sample_wei
     assert ev.trade_count_60s == 5
     assert ev.buying_pressure_pct == 100.0
     assert ev.trade_flow_history_complete is False
-    assert ev.flow_sample_quality == 0.0
+    assert 0.0 < ev.flow_sample_quality <= 0.5
     assert ev.signal == Signal.WAIT
