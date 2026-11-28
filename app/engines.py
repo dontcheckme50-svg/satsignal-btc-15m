@@ -144,8 +144,13 @@ class EvidenceEngine:
         if len(prices) < 30: return "COMPRESSION"
         third = len(prices) // 3
         p1, p2, p3 = prices[:third], prices[third:2*third], prices[2*third:]
-        if max(p3) > max(p2) > max(p1) and min(p3) >= min(p1): return "BULLISH_HH_HL"
-        if min(p3) < min(p2) < min(p1) and max(p3) <= max(p1): return "BEARISH_LH_LL"
+        # A higher-high/higher-low trend must progress across all three
+        # segments. Comparing only the first and last lows/highs can label a
+        # lower low or a higher high as a valid trend continuation.
+        if max(p3) > max(p2) > max(p1) and min(p3) > min(p2) > min(p1):
+            return "BULLISH_HH_HL"
+        if min(p3) < min(p2) < min(p1) and max(p3) < max(p2) < max(p1):
+            return "BEARISH_LH_LL"
         return "COMPRESSION"
 
     @staticmethod
