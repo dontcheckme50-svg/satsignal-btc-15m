@@ -2098,3 +2098,28 @@ def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
     assert hub._parse_binance_agg_trade({**base, "m": False}, now=now)[3] is False
     assert hub._parse_binance_agg_trade(base, now=now) is None
     assert hub._parse_binance_agg_trade({**base, "m": "false"}, now=now) is None
+
+
+
+def test_structure_detector_requires_progressive_higher_highs_and_higher_lows():
+    p1 = [100, 105, 110, 102, 90, 95, 98, 104, 108, 106]
+    p2 = [100, 110, 120, 105, 95, 100, 104, 115, 118, 116]
+    p3 = [105, 120, 130, 110, 92, 98, 105, 125, 128, 126]
+    assert EvidenceEngine._detect_structure(p1 + p2 + p3) == "COMPRESSION"
+
+    valid_bullish = [100, 105, 110, 102, 90, 95, 98, 104, 108, 106] + [
+        105, 110, 120, 108, 95, 100, 104, 115, 118, 116
+    ] + [115, 120, 130, 118, 100, 105, 110, 125, 128, 126]
+    assert EvidenceEngine._detect_structure(valid_bullish) == "BULLISH_HH_HL"
+
+
+def test_structure_detector_requires_progressive_lower_highs_and_lower_lows():
+    p1 = [110, 115, 120, 112, 100, 105, 108, 114, 118, 116]
+    p2 = [105, 110, 115, 107, 95, 100, 104, 112, 113, 111]
+    p3 = [108, 112, 118, 109, 90, 95, 100, 110, 115, 113]
+    assert EvidenceEngine._detect_structure(p1 + p2 + p3) == "COMPRESSION"
+
+    valid_bearish = [110, 115, 120, 112, 100, 105, 108, 114, 118, 116] + [
+        105, 110, 115, 107, 95, 100, 104, 112, 113, 111
+    ] + [100, 105, 110, 102, 90, 95, 98, 104, 108, 106]
+    assert EvidenceEngine._detect_structure(valid_bearish) == "BEARISH_LH_LL"
