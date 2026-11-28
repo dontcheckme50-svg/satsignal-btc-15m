@@ -356,6 +356,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Trade Sample Quality (60s)</span><span id="flow-sample">--</span></div>
       <div class="kv"><span>Trade Flow Integrity (60s)</span><span id="flow-integrity">WARMING / UNVERIFIED</span></div>
       <div class="kv"><span>60s Delta / Contract CVD</span><span id="delta-cvd">--</span></div>
+      <div class="kv"><span>Verified CVD Directional Score</span><span id="cvd-bias-score">--</span></div>
       <div class="kv"><span>Contract CVD History</span><span id="cvd-history-status">PARTIAL / WARMING</span></div>
       <div class="kv"><span>Order-Book Imbalance</span><span id="obi-val">--</span></div>
       <div class="kv"><span>Large-Order Bias</span><span id="large-order-bias">--</span></div>
@@ -571,6 +572,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? "VERIFIED CONTIGUOUS BINANCE WINDOW"
       : "PARTIAL / UNVERIFIED — diagnostic only";
     document.getElementById("delta-cvd").textContent = `${d.evidence.trade_delta_60s>=0?"+":""}${d.evidence.trade_delta_60s} / ${d.evidence.cvd_contract>=0?"+":""}${d.evidence.cvd_contract} BTC`;
+    document.getElementById("cvd-bias-score").textContent = d.evidence.cvd_contract_complete === true
+      ? Number(d.evidence.cvd_bias_score || 0).toFixed(3)
+      : "0.000 — partial CVD not weighted";
     document.getElementById("cvd-history-status").textContent = d.evidence.cvd_contract_complete === true
       ? "COMPLETE"
       : "PARTIAL — NOT FULL CONTRACT HISTORY";
