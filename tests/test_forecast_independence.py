@@ -402,7 +402,7 @@ class _ForecastLockLedger:
 def _auto_lock_orchestrator(ledger):
     orchestrator = object.__new__(PredictorOrchestrator)
     orchestrator.ledger = ledger
-    orchestrator.hub = SimpleNamespace(last_kalshi_ts=None)
+    orchestrator.hub = SimpleNamespace(last_kalshi_ts=None, kalshi_contract=None)
     orchestrator._engine_f_lock_candidate_ticker = None
     orchestrator._engine_f_lock_candidate = Signal.WAIT
     orchestrator._engine_f_lock_candidate_count = 0
