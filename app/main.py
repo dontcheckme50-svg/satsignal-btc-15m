@@ -571,7 +571,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("flow-sample").textContent = `${d.evidence.trade_count_60s} trades · ${Number(d.evidence.trade_volume_60s || 0).toFixed(4)} BTC · ${Math.round(Number(d.evidence.flow_sample_quality || 0)*100)}% quality`;
     document.getElementById("flow-integrity").textContent = d.evidence.trade_flow_history_complete === true
       ? "VERIFIED CONTIGUOUS BINANCE WINDOW"
-      : "PARTIAL / UNVERIFIED — diagnostic only";
+      : "PARTIAL / UNVERIFIED — REDUCED DIRECTIONAL WEIGHT";
     document.getElementById("delta-cvd").textContent = `${d.evidence.trade_delta_60s>=0?"+":""}${d.evidence.trade_delta_60s} / ${d.evidence.cvd_contract>=0?"+":""}${d.evidence.cvd_contract} BTC`;
     document.getElementById("cvd-bias-score").textContent = d.evidence.cvd_contract_complete === true
       ? Number(d.evidence.cvd_bias_score || 0).toFixed(3)
