@@ -1063,5 +1063,5 @@ def test_early_checkpoint_is_queued_and_graded_independently():
     assert row["won"] == 0
     assert row["settlement_source"] == "KALSHI_VERIFIED"
     scoreboard = ledger.get_scoreboard()
-    assert scoreboard.early_scored == baseline.early_scored + 1
-    assert scoreboard.early_losses == baseline.early_losses + 1
+    assert scoreboard.early_checkpoint_scored == baseline.early_checkpoint_scored + 1
+    assert scoreboard.early_checkpoint_losses == baseline.early_checkpoint_losses + 1
