@@ -169,12 +169,12 @@ class WeaknessEngine:
         require_official_brti: bool = False,
     ) -> WeaknessReport:
         flags, penalty, absorption, vol_div, mom_fade, feed_bad = [], 0.0, False, False, False, False
-        if spot_age_sec is None or spot_age_sec > settings.stale_feed_threshold_sec:
-            feed_bad = True; penalty += 50.0; flags.append(f"Delayed or missing spot feed ({spot_age_sec}s old)")
+        if spot_age_sec is None or not 0.0 <= spot_age_sec <= settings.stale_feed_threshold_sec:
+            feed_bad = True; penalty += 50.0; flags.append(f"Delayed, future-dated, or missing spot feed ({spot_age_sec}s age)")
         if not book_source_matches:
             feed_bad = True; penalty += 25.0; flags.append("Order-book source does not match the active spot feed")
-        elif book_age_sec is None or book_age_sec > settings.stale_feed_threshold_sec:
-            feed_bad = True; penalty += 25.0; flags.append(f"Delayed or missing order-book feed ({book_age_sec}s old)")
+        elif book_age_sec is None or not 0.0 <= book_age_sec <= settings.stale_feed_threshold_sec:
+            feed_bad = True; penalty += 25.0; flags.append(f"Delayed, future-dated, or missing order-book feed ({book_age_sec}s age)")
         brti_age = ev.official_brti_age_seconds
         brti_valid = (
             ev.official_brti_price is not None
@@ -188,6 +188,8 @@ class WeaknessEngine:
             feed_bad = True
             penalty += 50.0
             flags.append("Official CF Benchmarks BRTI is stale or unavailable; no substitute feed is permitted")
+        if not ev.cvd_contract_complete:
+            flags.append("Contract CVD history is partial; cumulative flow is diagnostic only")
         if ev.flow_sample_quality < 0.5:
             penalty += 12.0
             flags.append(
