@@ -336,8 +336,8 @@ class EarlyPredictionEngine:
             + 0.20 * float(np.clip(ev.orderbook_imbalance, -1.0, 1.0))
             + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
         )
-        if weakness.absorption_detected:
-            early_logit *= 0.45
+        # Signed absorption bias is already included above; the weakness score
+        # below reduces confidence without erasing the directional response.
         if weakness.momentum_fading:
             early_logit *= 0.70
         penalty_factor = 1.0 - min(0.65, max(0.0, weakness.weakness_score) / 140.0)
