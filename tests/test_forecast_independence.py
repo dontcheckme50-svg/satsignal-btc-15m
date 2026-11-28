@@ -123,7 +123,6 @@ def test_degraded_feed_forces_early_wait():
         ),
         weakness(feed_degraded=True, weakness_score=100.0),
         contract(),
-        inputs_fresh=True,
     )
 
     assert report.signal == Signal.WAIT
@@ -156,6 +155,7 @@ def test_engine_f_waits_when_forecast_inputs_are_degraded():
         evidence(strike_z_score=2.5, raw_score=80.0),
         weakness(feed_degraded=True, weakness_score=100.0),
         contract(),
+        inputs_fresh=True,
     )
 
     assert report.signal == Signal.WAIT
