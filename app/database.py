@@ -649,6 +649,17 @@ class PredictionLedger:
             f_n, f_wins, f_losses, f_acc = calc_acc("final_won")
             m_n, m_wins, m_losses, m_acc = calc_acc("main_won")
             e_n, e_wins, e_losses, e_acc = calc_acc("early_won")
+            forecast_rows = conn.execute(
+                "SELECT won, forecast_mode FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"
+            ).fetchall()
+            def calc_forecast(mode: Optional[str] = None) -> tuple[int, int, int, float]:
+                rows = [r for r in forecast_rows if mode is None or r["forecast_mode"] == mode]
+                wins = sum(int(r["won"]) for r in rows)
+                losses = len(rows) - wins
+                return len(rows), wins, losses, round((wins / len(rows)) * 100.0, 2) if rows else 0.0
+            f_n, f_wins, f_losses, f_acc = calc_forecast()
+            fb_n, fb_wins, fb_losses, fb_acc = calc_forecast("OFFICIAL_BRTI")
+            ft_n, ft_wins, ft_losses, ft_acc = calc_forecast("TAPE_ONLY")
             brier_vals = [(float(r["up_prob"]) - (1.0 if r["actual_outcome"] == "UP" else 0.0)) ** 2 for r in settled_rows if r["actual_outcome"] in ("UP", "DOWN")]
             brier = round(sum(brier_vals) / len(brier_vals), 4) if brier_vals else None
             trade_stats = conn.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'").fetchone()
@@ -660,6 +671,12 @@ class PredictionLedger:
                 final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
                 main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
                 early_accuracy_pct=e_acc,
+                forecast_scored=f_n, forecast_wins=f_wins, forecast_losses=f_losses,
+                forecast_accuracy_pct=f_acc,
+                forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
+                forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
+                forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
+                forecast_tape_losses=ft_losses, forecast_tape_accuracy_pct=ft_acc,
                 brier_score=brier, waits_issued=int(totals["waits"] or 0), trading_mode=settings.trading_mode,
                 bankroll_usd=round(settings.paper_bankroll_usd + realized_pnl, 2),
                 realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"]),
