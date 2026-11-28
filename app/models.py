@@ -42,6 +42,7 @@ class EvidenceMetrics(BaseModel):
     trade_delta_60s: float
     cvd_contract: float
     cvd_contract_complete: bool = False
+    cvd_bias_score: float = 0.0
     rsi_history_sufficient: bool = False
     volatility_history_sufficient: bool = False
     volatility_observed_bars: int = 0
