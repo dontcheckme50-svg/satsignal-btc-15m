@@ -379,7 +379,7 @@ def test_arbiter_never_turns_two_wait_votes_into_a_direction():
     assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
 
 
-def test_early_window_requires_early_engine_to_confirm_the_same_direction():
+def test_early_window_neutral_vote_does_not_veto_aligned_core_engines():
     from app.engines import FinalDecisionEngine
     from app.models import MarketRegime, RegimeReport
 
@@ -402,8 +402,35 @@ def test_early_window_requires_early_engine_to_confirm_the_same_direction():
         ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
     )
 
+    assert final.signal == Signal.UP
+    assert final.agreement_status == "CORE_CONSENSUS_EARLY_NEUTRAL"
+
+
+def test_early_window_opposing_direction_vetoes_core_consensus():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=True, signal=Signal.DOWN, confidence=62.0,
+        up_prob=0.38, down_prob=0.62, rationale="opposing early evidence",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
+    )
+
     assert final.signal == Signal.WAIT
-    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+    assert final.agreement_status == "CONFLICTED"
 
 
 def test_arbiter_releases_one_direction_only_when_all_active_engines_align():
