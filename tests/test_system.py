@@ -2196,3 +2196,30 @@ def test_evidence_engine_does_not_claim_cvd_history_complete_by_default():
         [(90001.0, 1.0)],
     )
     assert ev.cvd_contract_complete is False
+
+
+
+def test_cvd_completeness_requires_contiguous_binance_aggregate_trade_ids():
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=opened - 5.0)
+
+    assert hub.observe_binance_aggregate_trade_id(100) is True
+    assert hub.observe_binance_aggregate_trade_id(101) is True
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "BINANCE_SPOT")
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is True
+
+    # A missing aggregate-trade ID proves that this tape is no longer complete.
+    assert hub.observe_binance_aggregate_trade_id(103) is False
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+def test_coinbase_fallback_is_never_mislabelled_as_sequence_verified_cvd():
+    hub = MarketDataHub()
+    now = time.time()
+    opened = now - 120.0
+    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
+    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "COINBASE_FALLBACK")
+
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is False
