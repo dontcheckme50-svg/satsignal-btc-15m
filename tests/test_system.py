@@ -8,7 +8,7 @@ from pathlib import Path
 from app.config import settings
 from app.database import PredictionLedger
 from app.execution import ExecutionManager
-from app.engines import EarlyPredictionEngine, EvidenceEngine, WeaknessEngine
+from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine, WeaknessEngine
 from app.feeds import MarketDataHub
 from fastapi.testclient import TestClient
 from app.main import app
@@ -56,6 +56,9 @@ def _fresh_execution_hub(contract):
     hub.ingest_book(now, [(90009.0, 2.0)], [(90011.0, 2.0)], source="TEST_LIVE")
     hub.last_kalshi_ts = now
     hub.kalshi_contract = contract
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     return hub
 
 
@@ -353,8 +356,8 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
         90030.0, contract.strike_price,
         contract.seconds_remaining, evidence.volatility_annualized,
     )
-    expected_blended_z = 0.65 * spot_z + 0.35 * brti_z
-    assert evidence.strike_z_score == pytest.approx(expected_blended_z, abs=1e-6)
+    expected_official_z = brti_z
+    assert evidence.strike_z_score == pytest.approx(expected_official_z, abs=1e-6)
 
     weakness = WeaknessReport(weakness_score=0.0)
     regime = RegimeReport(
@@ -368,12 +371,17 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
         active_window=False, signal=Signal.WAIT, confidence=50.0,
         up_prob=0.5, down_prob=0.5, rationale="test",
     )
+    forecast = ForecastEngine().forecast(
+        evidence, weakness, contract, inputs_fresh=True
+    )
     final = FinalDecisionEngine().decide(
         evidence, weakness, regime, early, contract,
         {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
     )
     micro_drift_z = (evidence.raw_score / 100.0) * 0.40
-    expected_probability = round(float(norm.cdf(expected_blended_z + micro_drift_z)), 4)
+    expected_probability = round(float(norm.cdf(expected_official_z + micro_drift_z)), 4)
 
     assert final.up_probability == expected_probability
 
@@ -1049,6 +1057,9 @@ def test_stale_spot_feed_degrades_prediction_and_recovers_on_fresh_trade(tmp_pat
         seconds_remaining=800.0,
     )
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     orchestrator = PredictorOrchestrator(
         hub, PredictionLedger()
     )
@@ -1149,6 +1160,9 @@ def test_contract_rollover_clears_previous_directional_confirmation_candidate(tm
     )
     hub.kalshi_contract = new_contract
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
 
     orchestrator = PredictorOrchestrator(
         hub, PredictionLedger()
@@ -1182,6 +1196,9 @@ def test_directional_lock_requires_two_consecutive_matching_votes(monkeypatch, t
     hub.ingest_book(now, [(90009.0, 2.0)], [(90011.0, 2.0)])
     hub.kalshi_contract = contract
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     ledger = PredictionLedger()
     orchestrator = PredictorOrchestrator(hub, ledger)
     monkeypatch.setattr(orchestrator.final_engine, "decide", lambda *a, **k: _decision(Signal.UP))
@@ -1217,6 +1234,9 @@ def test_wait_or_reversal_resets_directional_confirmation(monkeypatch, tmp_path,
     hub.ingest_book(now, [(90009.0, 2.0)], [(90011.0, 2.0)])
     hub.kalshi_contract = contract
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     ledger = PredictionLedger()
     orchestrator = PredictorOrchestrator(hub, ledger)
     sequence = iter(votes)
@@ -1331,6 +1351,9 @@ def test_official_lock_freezes_brtI_alignment_at_prediction_time(
     orchestrator.evaluate_once(now=now + 1.0, record_to_db=True)
 
     rows = ledger.get_recent_predictions()
+    if brti_mode == "unavailable":
+        assert rows == []
+        return
     assert len(rows) == 1
     assert rows[0].brti_cohort == expected_cohort
     assert rows[0].spot_side_at_lock == "UP"
@@ -1493,6 +1516,9 @@ def test_order_book_source_mismatch_degrades_and_recovers_prediction(tmp_path):
         seconds_remaining=800.0,
     )
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
 
     # Spot switches to Coinbase while the last fresh book still belongs to Binance.
     hub.ingest_trade(now, 90012.0, 0.2, False, "COINBASE_FALLBACK")
@@ -1573,6 +1599,9 @@ def test_all_prediction_engines_disclose_stale_cached_spot_and_recover(tmp_path)
         seconds_remaining=800.0,
     )
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
     # The cached price remains populated, but its source timestamp is stale.
     hub.last_spot_ts = now - settings.stale_feed_threshold_sec - 1.0
 
@@ -1601,6 +1630,9 @@ def test_all_prediction_engines_disclose_stale_cached_spot_and_recover(tmp_path)
         source="BINANCE_SPOT",
     )
     hub.last_kalshi_ts = recovered_at
+    hub.last_brti_ts = recovered_at
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90012.0
     recovered = orchestrator.evaluate_once(now=recovered_at, record_to_db=False)
 
     assert recovered is not None
