@@ -298,8 +298,11 @@ class PredictorOrchestrator:
         # Engine F is a separate scoring model on the same validated market
         # inputs, not an independent exchange feed. It can vote only when the
         # complete, fresh official input contract is satisfied.
+        forecast_calibration = self.ledger.get_forecast_calibration()
         forecast_model = self.forecast_engine.forecast(
-            ev, weakness, new_contract, inputs_fresh=engine_inputs_fresh
+            ev, weakness, new_contract,
+            inputs_fresh=engine_inputs_fresh,
+            calibration=forecast_calibration,
         )
         final = self.final_engine.decide(
             ev, weakness, regime, early, new_contract,
@@ -473,7 +476,7 @@ class PredictorOrchestrator:
             engine_c_regime={"status": engine_block_status, "regime": regime.regime.value, "min_confidence_required": regime.min_confidence_required, "chop_index": regime.chop_index, "input_health": engine_input_health},
             engine_d_early={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else ("ACTIVE_WINDOW" if early.active_window else "MONITORING"), "signal": early.signal.value, "confidence": early.confidence, "input_health": engine_input_health},
             engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": final.signal.value, "confidence": final.confidence, "agreement": final.agreement_status, "input_health": engine_input_health},
-            engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "confidence": forecast.confidence, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
+            engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
         )
         stored_forecast_lock = self.ledger.get_forecast_lock(new_contract.ticker) if new_contract.is_official_kalshi else None
         if stored_forecast_lock:
