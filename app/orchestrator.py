@@ -360,12 +360,6 @@ class PredictorOrchestrator:
         forecast = forecast_model.model_copy(update={
             "model_signal": forecast_model.signal,
             "signal": final.signal if final.signal in (Signal.UP, Signal.DOWN) else Signal.WAIT,
-            "rationale": (
-                forecast_model.rationale
-                if final.signal in (Signal.UP, Signal.DOWN)
-                or forecast_model.signal == Signal.WAIT
-                else f"ARBITRATED WAIT: {final.rationale} Engine F raw model vote={forecast_model.signal.value}."
-            ),
         })
         self._maybe_auto_lock_engine_f(
             new_contract, forecast, ev, weakness, research_inputs_fresh, ts, record_to_db
