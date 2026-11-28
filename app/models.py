@@ -41,6 +41,7 @@ class EvidenceMetrics(BaseModel):
     selling_pressure_pct: float
     trade_delta_60s: float
     cvd_contract: float
+    cvd_contract_complete: bool = True
     volume_ratio: float
     momentum_score: float
     rsi_14: float
