@@ -8,7 +8,7 @@ from pathlib import Path
 from app.config import settings
 from app.database import PredictionLedger
 from app.execution import ExecutionManager
-from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine, WeaknessEngine
+from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine, RegimeEngine, WeaknessEngine
 from app.feeds import MarketDataHub
 from fastapi.testclient import TestClient
 from app.main import app
@@ -2008,3 +2008,67 @@ def test_arbitrated_engine_f_never_displays_a_conflicting_actionable_verdict():
     assert snapshot.engines.engine_f_forecast["signal"] == "WAIT"
     assert snapshot.engines.engine_f_forecast["model_signal"] == "UP"
     assert snapshot.engines.engine_f_forecast["status"] == "WAIT_ARBITRATED"
+
+
+def test_single_small_trade_cannot_create_a_strong_buy_pressure_signal():
+    now = time.time()
+    contract = _contract(
+        open_timestamp=now - 5.0,
+        close_timestamp=now + 895.0,
+        seconds_remaining=895.0,
+    )
+    evidence = EvidenceEngine().analyze(
+        now,
+        90010.0,
+        contract,
+        [(now, 90010.0, 0.001, False)],
+        [],
+        [],
+        [],
+    )
+
+    assert evidence.buying_pressure_pct == 100.0
+    assert evidence.trade_count_60s == 1
+    assert evidence.trade_volume_60s == pytest.approx(0.001)
+    assert evidence.flow_sample_quality < 0.01
+    assert evidence.raw_score < 18.0
+    assert evidence.signal == Signal.WAIT
+
+
+def test_repeated_meaningful_trade_flow_can_support_a_direction():
+    now = time.time()
+    contract = _contract(
+        open_timestamp=now - 10.0,
+        close_timestamp=now + 890.0,
+        seconds_remaining=890.0,
+    )
+    trades = [(now - offset, 90010.0, 0.01, False) for offset in range(5)]
+    evidence = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], []
+    )
+
+    assert evidence.trade_count_60s == 5
+    assert evidence.trade_volume_60s == pytest.approx(0.05)
+    assert evidence.flow_sample_quality == 1.0
+    assert evidence.signal == Signal.UP
+
+
+def test_regime_engine_does_not_call_short_price_history_stable():
+    now = time.time()
+    contract = _contract(
+        open_timestamp=now - 3.0,
+        close_timestamp=now + 897.0,
+        seconds_remaining=897.0,
+    )
+    evidence = EvidenceEngine().analyze(
+        now, 90010.0, contract, [], [], [], []
+    )
+    weakness = WeaknessEngine().analyze(
+        evidence, spot_age_sec=0.0, book_age_sec=0.0,
+        require_official_brti=True,
+    )
+    regime = RegimeEngine().analyze(evidence, weakness, [])
+
+    assert regime.regime == MarketRegime.SHAKY
+    assert regime.min_confidence_required == 59.0
+    assert "insufficient" in regime.explanation.lower()
