@@ -44,6 +44,11 @@ def evidence(**overrides) -> EvidenceMetrics:
         trade_count_60s=10,
         trade_volume_60s=1.0,
         flow_sample_quality=1.0,
+        rsi_history_sufficient=True,
+        volatility_history_sufficient=True,
+        volatility_observed_bars=120,
+        momentum_30s_available=True,
+        momentum_120s_available=True,
         strike_z_score=0.0,
         official_brti_price=100010.0,
         official_brti_age_seconds=0.2,
@@ -597,3 +602,35 @@ def test_dashboard_agreement_is_blocked_when_official_brti_is_missing():
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "BLOCKED_INPUTS"
     assert "diagnostic only" in final.agreement_details[0].lower()
+
+
+def test_early_engine_waits_when_short_horizon_history_is_not_observed():
+    report = EarlyPredictionEngine().analyze(
+        evidence(
+            buying_pressure_pct=80.0,
+            selling_pressure_pct=20.0,
+            trade_delta_60s=5.0,
+            momentum_score=70.0,
+            orderbook_imbalance=0.8,
+            momentum_30s_available=False,
+        ),
+        weakness(),
+        contract(),
+    )
+    assert report.signal == Signal.WAIT
+
+
+def test_early_engine_waits_when_trade_flow_sample_is_too_small():
+    report = EarlyPredictionEngine().analyze(
+        evidence(
+            buying_pressure_pct=100.0,
+            selling_pressure_pct=0.0,
+            trade_delta_60s=0.01,
+            momentum_score=70.0,
+            orderbook_imbalance=0.8,
+            flow_sample_quality=0.1,
+        ),
+        weakness(),
+        contract(),
+    )
+    assert report.signal == Signal.WAIT
