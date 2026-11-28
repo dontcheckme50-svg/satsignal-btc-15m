@@ -2287,3 +2287,29 @@ def test_binance_depth_parser_rejects_malformed_or_crossed_books():
     assert MarketDataHub._parse_binance_depth({**good, "bids": [["bad", "1"]]}) is None
     assert MarketDataHub._parse_binance_depth({**good, "asks": [["89998", "1"]]}) is None
     assert MarketDataHub._parse_binance_depth({k: v for k, v in good.items() if k != "E"}) is None
+
+
+def test_short_price_history_does_not_create_rsi_volatility_or_momentum():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 100.0, close_timestamp=now + 800.0)
+    sparse_bars = [
+        (int(now - 60 + i * 10), 90000.0 + i, 1.0)
+        for i in range(6)
+    ]
+    ev = EvidenceEngine().analyze(
+        now, 90005.0, contract, [], sparse_bars, [], [],
+        official_brti_price=90010.0, official_brti_age_sec=0.5,
+    )
+
+    assert ev.rsi_14 is None
+    assert ev.rsi_history_sufficient is False
+    assert ev.volatility_history_sufficient is False
+    assert ev.volatility_annualized == 0.0
+    assert ev.strike_z_score is None
+    assert ev.momentum_30s_available is False
+    assert ev.structure_history_sufficient is False
+    assert ev.structure_bias == "INSUFFICIENT_HISTORY"
+
+
+def test_constant_price_history_does_not_receive_an_artificial_volatility_floor():
+    assert EvidenceEngine._compute_annualized_vol([90000.0] * 120) == 0.0
