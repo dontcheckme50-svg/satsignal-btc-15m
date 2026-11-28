@@ -371,6 +371,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Final Engine (W / L / Accuracy)</span><span id="sb-final">0 / 0 / --</span></div>
       <div class="kv"><span>Main Engine (W / L / Accuracy)</span><span id="sb-main">0 / 0 / --</span></div>
       <div class="kv"><span>Early Engine (W / L / Accuracy)</span><span id="sb-early">0 / 0 / --</span></div>
+      <div class="kv"><span>Engine F Research (W / L / Accuracy)</span><span id="sb-forecast">0 / 0 / --</span></div>
+      <div class="kv"><span>Engine F Official BRTI Cohort</span><span id="sb-forecast-brti">0 / 0 / --</span></div>
+      <div class="kv"><span>Engine F Tape-only Cohort</span><span id="sb-forecast-tape">0 / 0 / --</span></div>
       <div class="kv"><span>Brier Calibration Score</span><span id="sb-brier">Awaiting verified settlements</span></div>
       <div class="kv"><span>Protective WAITs</span><span id="sb-waits">0</span></div>
     </div>
@@ -580,6 +583,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("sb-final").textContent = `${d.scoreboard.final_wins} / ${d.scoreboard.final_losses} / ${d.scoreboard.final_accuracy_pct}% (${d.scoreboard.final_scored} scored)`;
     document.getElementById("sb-main").textContent = `${d.scoreboard.main_wins} / ${d.scoreboard.main_losses} / ${d.scoreboard.main_accuracy_pct}% (${d.scoreboard.main_scored} scored)`;
     document.getElementById("sb-early").textContent = `${d.scoreboard.early_wins} / ${d.scoreboard.early_losses} / ${d.scoreboard.early_accuracy_pct}% (${d.scoreboard.early_scored} scored)`;
+    document.getElementById("sb-forecast").textContent = `${d.scoreboard.forecast_wins} / ${d.scoreboard.forecast_losses} / ${d.scoreboard.forecast_accuracy_pct}% (${d.scoreboard.forecast_scored} scored)`;
+    document.getElementById("sb-forecast-brti").textContent = `${d.scoreboard.forecast_brti_wins} / ${d.scoreboard.forecast_brti_losses} / ${d.scoreboard.forecast_brti_accuracy_pct}% (${d.scoreboard.forecast_brti_scored} scored)`;
+    document.getElementById("sb-forecast-tape").textContent = `${d.scoreboard.forecast_tape_wins} / ${d.scoreboard.forecast_tape_losses} / ${d.scoreboard.forecast_tape_accuracy_pct}% (${d.scoreboard.forecast_tape_scored} scored)`;
     document.getElementById("sb-brier").textContent = d.scoreboard.brier_score != null ? d.scoreboard.brier_score.toFixed(4) : "Awaiting settlements";
     document.getElementById("sb-waits").textContent = d.scoreboard.waits_issued;
     renderFeedStatuses(d.feeds);
