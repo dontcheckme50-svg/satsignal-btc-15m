@@ -51,8 +51,9 @@ class EvidenceEngine:
         observed_30s = len({int(b[0]) for b in valid_bars if now - 30.0 <= b[0] <= now})
         observed_60s = len({int(b[0]) for b in valid_bars if now - 60.0 <= b[0] <= now})
         observed_120s = len({int(b[0]) for b in valid_bars if now - 120.0 <= b[0] <= now})
-        momentum_30s_available = len(prices) >= 30 and observed_30s >= 2
-        momentum_120s_available = len(prices) >= 120 and observed_120s >= 6
+        momentum_30s_available = len(prices) >= 30 and observed_30s >= 10
+        momentum_120s_available = len(prices) >= 120 and observed_120s >= 30
+        structure_history_sufficient = observed_60s >= 30
         p_30s = prices[-30] if momentum_30s_available else live_price
         p_120s = prices[-120] if momentum_120s_available else live_price
         ret_30s = (live_price - p_30s) / p_30s if momentum_30s_available and p_30s > 0 else 0.0
@@ -61,12 +62,12 @@ class EvidenceEngine:
 
         # RSI and annualized volatility are unavailable until a real sample
         # exists. Never substitute a made-up neutral RSI or fixed 45% vol.
-        rsi_history_sufficient = len(prices[-60:]) >= 15 and observed_60s >= 6
+        rsi_history_sufficient = len(prices[-60:]) >= 15 and observed_60s >= 15
         rsi_14 = self._compute_rsi(prices[-60:], period=14) if rsi_history_sufficient else None
-        volatility_history_sufficient = len(prices) >= 60 and observed_60s >= 6
+        volatility_history_sufficient = len(prices) >= 60 and observed_60s >= 30
         volatility_observed_bars = observed_60s
         ann_vol = self._compute_annualized_vol(prices[-60:]) if volatility_history_sufficient else 0.0
-        structure = self._detect_structure(prices[-90:])
+        structure = self._detect_structure(prices[-90:]) if structure_history_sufficient else "INSUFFICIENT_HISTORY"
         brti_age = official_brti_age_sec
         brti_valid = (
             official_brti_price is not None
@@ -79,7 +80,7 @@ class EvidenceEngine:
         brti_distance = (float(official_brti_price) - contract.strike_price) if brti_valid else None
         brti_z = (
             self._strike_z_score(float(official_brti_price), contract.strike_price, contract.seconds_remaining, ann_vol)
-            if brti_valid and volatility_history_sufficient else None
+            if brti_valid and volatility_history_sufficient and ann_vol > 0 else None
         )
         synthetic_age = synthetic_benchmark_age_sec
         synthetic_valid = (
@@ -115,7 +116,7 @@ class EvidenceEngine:
             -80.0, 80.0,
         ))
         sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
     def _resample_prices_to_seconds(
@@ -153,7 +154,10 @@ class EvidenceEngine:
         arr = np.array(prices, dtype=float)
         log_rets = np.diff(np.log(arr[arr > 0]))
         if len(log_rets) < 5: return 0.0
-        return float(np.clip(float(np.std(log_rets)) * math.sqrt(365.25 * 86400.0), 0.15, 2.50))
+        # Do not impose a synthetic volatility floor. A zero-variance observed
+        # sample is not enough to estimate a directional strike probability.
+        measured = float(np.std(log_rets)) * math.sqrt(365.25 * 86400.0)
+        return float(np.clip(measured, 0.0, 2.50))
 
     @staticmethod
     def _detect_structure(prices: List[float]) -> str:
