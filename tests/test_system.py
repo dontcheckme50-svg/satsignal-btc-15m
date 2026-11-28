@@ -1180,7 +1180,11 @@ def test_contract_rollover_clears_previous_directional_confirmation_candidate(tm
     orchestrator._directional_lock_candidate_ticker = "KXBTC15M-ROLLOVER-OLD"
     orchestrator._directional_lock_candidate = Signal.UP
     orchestrator._directional_lock_candidate_count = 1
+    orchestrator._engine_f_lock_candidate_ticker = "KXBTC15M-ROLLOVER-OLD"
+    orchestrator._engine_f_lock_candidate = Signal.UP
+    orchestrator._engine_f_lock_candidate_count = 2
     orchestrator.last_logged_ts = now - 5.0
+    orchestrator.last_multi_exchange_logged_ts = now - 3.0
 
     snapshot = orchestrator.evaluate_once(now=now, record_to_db=False)
 
@@ -1189,7 +1193,11 @@ def test_contract_rollover_clears_previous_directional_confirmation_candidate(tm
     assert orchestrator._directional_lock_candidate_ticker is None
     assert orchestrator._directional_lock_candidate == Signal.WAIT
     assert orchestrator._directional_lock_candidate_count == 0
+    assert orchestrator._engine_f_lock_candidate_ticker is None
+    assert orchestrator._engine_f_lock_candidate == Signal.WAIT
+    assert orchestrator._engine_f_lock_candidate_count == 0
     assert orchestrator.last_logged_ts == 0.0
+    assert orchestrator.last_multi_exchange_logged_ts == 0.0
 
 def test_directional_lock_requires_two_consecutive_matching_votes(monkeypatch, tmp_path):
     from app.orchestrator import PredictorOrchestrator
@@ -1959,3 +1967,37 @@ def test_feed_status_reports_worker_uptime_and_cached_brti_age():
     assert "cached official BRTI value=90123.45" in brti.detail
     assert "last tick age=37." in brti.detail
     assert "(not a new tick)" in brti.detail
+
+
+def test_arbitrated_engine_f_never_displays_a_conflicting_actionable_verdict():
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    hub.ingest_trade(now, 90010.0, 0.2, False, "BINANCE_SPOT")
+    hub.ingest_book(
+        now, [(90009.0, 2.0)], [(90011.0, 2.0)], source="BINANCE_SPOT"
+    )
+    hub.kalshi_contract = _contract(
+        ticker="KXBTC15M-ARBITRATION",
+        open_timestamp=now - 10.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+    )
+    hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90200.0
+    hub.last_brti_ts = now
+
+    snapshot = PredictorOrchestrator(
+        hub, PredictionLedger()
+    ).evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert snapshot.evidence.signal == Signal.WAIT
+    assert snapshot.forecast.model_signal == Signal.UP
+    assert snapshot.final.signal == Signal.WAIT
+    assert snapshot.forecast.signal == Signal.WAIT
+    assert snapshot.engines.engine_f_forecast["signal"] == "WAIT"
+    assert snapshot.engines.engine_f_forecast["model_signal"] == "UP"
+    assert snapshot.engines.engine_f_forecast["status"] == "WAIT_ARBITRATED"
