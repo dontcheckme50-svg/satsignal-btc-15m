@@ -293,6 +293,7 @@ class ForecastEngine:
         weakness: WeaknessReport,
         contract: ContractInfo,
         inputs_fresh: bool = False,
+        calibration: Optional[dict] = None,
     ) -> ForecastReport:
         z = (
             float(ev.strike_z_score)
@@ -329,6 +330,16 @@ class ForecastEngine:
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
+
+            # Calibrate F only from its own settled Forecast Locks. Before
+            # 30 verified outcomes, the database supplies the identity map.
+            calibration = calibration or {}
+            slope = float(np.clip(calibration.get("calibration_slope", 1.0), 0.25, 2.5))
+            intercept = float(np.clip(calibration.get("calibration_intercept", 0.0), -1.0, 1.0))
+            clipped_up = float(np.clip(up, 0.02, 0.98))
+            probability_logit = math.log(clipped_up / (1.0 - clipped_up))
+            calibrated_logit = intercept + slope * probability_logit
+            up = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
             down = round(1.0 - up, 4)
             confidence = round(max(up, down) * 100.0, 1)
             if up >= 0.56:
@@ -347,6 +358,7 @@ class ForecastEngine:
             up_probability=up,
             down_probability=down,
             rationale=rationale,
+            calibration_samples=int((calibration or {}).get("calibration_samples", 0)),
         )
 
 
