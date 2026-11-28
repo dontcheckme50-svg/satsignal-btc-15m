@@ -2072,3 +2072,29 @@ def test_regime_engine_does_not_call_short_price_history_stable():
     assert regime.regime == MarketRegime.SHAKY
     assert regime.min_confidence_required == 59.0
     assert "insufficient" in regime.explanation.lower()
+
+
+
+def test_coinbase_match_parser_rejects_unknown_side_and_preserves_maker_side():
+    hub = MarketDataHub()
+    now = time.time()
+    base = {"type": "match", "price": "90000", "size": "0.01"}
+
+    buy_maker = hub._parse_coinbase_match({**base, "side": "buy"}, now=now)
+    sell_maker = hub._parse_coinbase_match({**base, "side": "sell"}, now=now)
+
+    assert buy_maker is not None and buy_maker[3] is True
+    assert sell_maker is not None and sell_maker[3] is False
+    assert hub._parse_coinbase_match({**base, "side": "unknown"}, now=now) is None
+    assert hub._parse_coinbase_match(base, now=now) is None
+
+
+def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
+    hub = MarketDataHub()
+    now = time.time()
+    base = {"p": "90000", "q": "0.01", "T": int(now * 1000)}
+
+    assert hub._parse_binance_agg_trade({**base, "m": True}, now=now)[3] is True
+    assert hub._parse_binance_agg_trade({**base, "m": False}, now=now)[3] is False
+    assert hub._parse_binance_agg_trade(base, now=now) is None
+    assert hub._parse_binance_agg_trade({**base, "m": "false"}, now=now) is None
