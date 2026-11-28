@@ -486,10 +486,21 @@ def test_sparse_trade_bars_are_resampled_by_elapsed_time_not_observation_count()
     sparse = engine.analyze(now, 90024.0, contract, [], sparse_bars, [], [])
     dense = engine.analyze(now, 90024.0, contract, [], dense_bars, [], [])
 
-    assert sparse.momentum_score == dense.momentum_score
-    assert sparse.rsi_14 == dense.rsi_14
-    assert sparse.volatility_annualized == dense.volatility_annualized
-    assert sparse.structure_bias == dense.structure_bias
+    # Six isolated observations across a minute do not justify 30s
+    # momentum, RSI, volatility, or structure claims. Dense observed history
+    # may calculate them; sparse history must be explicitly unavailable.
+    assert sparse.momentum_30s_available is False
+    assert sparse.rsi_history_sufficient is False
+    assert sparse.volatility_history_sufficient is False
+    assert sparse.structure_history_sufficient is False
+    assert sparse.rsi_14 is None
+    assert sparse.volatility_annualized == 0.0
+    assert sparse.structure_bias == "INSUFFICIENT_HISTORY"
+
+    assert dense.momentum_30s_available is True
+    assert dense.rsi_history_sufficient is True
+    assert dense.volatility_history_sufficient is True
+    assert dense.structure_history_sufficient is True
 
 
 def test_evidence_engine_excludes_future_and_pre_contract_trades_and_bars():
