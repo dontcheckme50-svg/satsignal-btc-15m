@@ -367,7 +367,9 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
         90030.0, contract.strike_price,
         contract.seconds_remaining, evidence.volatility_annualized,
     )
-    expected_official_z = brti_z
+    # The EvidenceMetrics contract stores the benchmark z-score rounded
+    # to six decimals; final arbitration must use that exact stored value.
+    expected_official_z = round(brti_z, 6)
     assert evidence.strike_z_score == pytest.approx(expected_official_z, abs=1e-6)
 
     weakness = WeaknessReport(weakness_score=0.0)
@@ -2009,10 +2011,13 @@ def test_arbitrated_engine_f_never_displays_a_conflicting_actionable_verdict():
     )
     hub.kalshi_contract = _contract(
         ticker="KXBTC15M-ARBITRATION",
-        open_timestamp=now - 10.0,
+        open_timestamp=now - 100.0,
         close_timestamp=now + 800.0,
         seconds_remaining=800.0,
     )
+    # This fixture represents one full minute of real observed trade bars,
+    # so Engine F can estimate volatility and produce a research vote.
+    hub.bars_1s.extend(_observed_price_bars(now, 90010.0))
     hub.last_kalshi_ts = now
     hub.brti_status = "LIVE"
     hub.official_brti_price = 90200.0
