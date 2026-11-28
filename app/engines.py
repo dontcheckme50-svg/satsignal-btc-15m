@@ -13,7 +13,14 @@ class EvidenceEngine:
         buy_vol_60s = sum(t[2] for t in recent_trades if not t[3])
         sell_vol_60s = sum(t[2] for t in recent_trades if t[3])
         tot_vol_60s = buy_vol_60s + sell_vol_60s
+        trade_count_60s = len(recent_trades)
         buy_pct, sell_pct = (round((buy_vol_60s / tot_vol_60s) * 100.0, 1), round((sell_vol_60s / tot_vol_60s) * 100.0, 1)) if tot_vol_60s > 0 else (50.0, 50.0)
+        # Do not let one print create a 100% buy/sell "signal". Pressure is
+        # fully weighted only after both a minimum trade count and volume have
+        # been observed in the active contract's trailing 60-second window.
+        count_quality = min(1.0, trade_count_60s / 5.0)
+        volume_quality = min(1.0, tot_vol_60s / 0.05) if tot_vol_60s > 0 else 0.0
+        flow_sample_quality = round(count_quality * volume_quality, 3)
         delta_60s = round(buy_vol_60s - sell_vol_60s, 4)
         # Only use observed trades within this contract and at/before the snapshot time.
         cvd = sum((t[2] if not t[3] else -t[2]) for t in trades if contract.open_timestamp <= t[0] <= now)
@@ -47,7 +54,6 @@ class EvidenceEngine:
         ret_120s = (live_price - p_120s) / p_120s if p_120s > 0 else 0.0
         mom_score = float(np.clip((ret_30s * 18000.0) + (ret_120s * 9000.0), -100.0, 100.0))
         structure = self._detect_structure(prices[-90:])
-        spot_z = self._strike_z_score(live_price, contract.strike_price, contract.seconds_remaining, ann_vol)
         brti_age = official_brti_age_sec
         brti_valid = (
             official_brti_price is not None
@@ -69,7 +75,6 @@ class EvidenceEngine:
             and math.isfinite(float(synthetic_age))
             and 0.0 <= float(synthetic_age) <= 5.0
         )
-        synthetic_z = self._strike_z_score(float(synthetic_benchmark_price), contract.strike_price, contract.seconds_remaining, ann_vol) if synthetic_valid else None
         # Official CF Benchmarks BRTI is the authoritative strike-distance
         # reference. Spot, synthetic venues, and their order flow remain
         # independent observers; none may replace BRTI when it is unavailable.
@@ -88,13 +93,13 @@ class EvidenceEngine:
         # Strike distance (including official BRTI) is supplied separately to
         # FinalDecisionEngine; mixing it here would count location twice.
         raw_score = float(np.clip(
-            ((buy_pct - 50.0) / 50.0) * 30.0
+            ((buy_pct - 50.0) / 50.0) * 30.0 * flow_sample_quality
             + (0.65 * obi + 0.35 * large_bias) * 25.0
             + (mom_score / 100.0) * 25.0,
             -80.0, 80.0,
         ))
         sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1), volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1), volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
     def _resample_prices_to_seconds(
@@ -178,6 +183,12 @@ class WeaknessEngine:
             feed_bad = True
             penalty += 50.0
             flags.append("Official CF Benchmarks BRTI is stale or unavailable; no substitute feed is permitted")
+        if ev.flow_sample_quality < 0.5:
+            penalty += 12.0
+            flags.append(
+                f"Low trade-flow sample quality ({ev.trade_count_60s} trades / "
+                f"{ev.trade_volume_60s:.4f} BTC in 60s); buy/sell pressure is underweighted"
+            )
         if ev.brti_conflict:
             penalty += 20.0; flags.append("Official BRTI and spot are on opposite sides of the Kalshi strike")
         if ev.buying_pressure_pct >= 62.0 and ev.momentum_score < -10.0:
@@ -199,9 +210,17 @@ class RegimeEngine:
         prices = [b[1] for b in bars_1s[-180:]]
         chop = self._choppiness_ratio(prices)
         vol_pct = min(100.0, round((ev.volatility_annualized / 1.20) * 100.0, 1))
+        if len(prices) < 15:
+            return RegimeReport(
+                regime=MarketRegime.SHAKY,
+                volatility_percentile=vol_pct,
+                chop_index=round(chop, 3),
+                min_confidence_required=59.0,
+                explanation="Insufficient active-contract price history; stable-market classification is not yet justified.",
+            )
         if weakness.absorption_detected or (ev.volatility_annualized > 0.95 and chop > 0.72) or weakness.weakness_score >= 55.0:
             return RegimeReport(regime=MarketRegime.HIGH_RISK_REVERSAL, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=66.0, explanation="Elevated reversal/absorption hazard; strict probability hurdle enforced.")
-        if chop > 0.58 or weakness.weakness_score >= 30.0 or ev.volume_ratio < 0.75:
+        if chop > 0.58 or weakness.weakness_score >= 30.0 or ev.volume_ratio < 0.75 or ev.flow_sample_quality < 0.5:
             return RegimeReport(regime=MarketRegime.SHAKY, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=59.0, explanation="Two-way chop or mixed flow; moderate probability hurdle required.")
         return RegimeReport(regime=MarketRegime.STABLE, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=54.0, explanation="Clean directional structure with coherent volume and volatility.")
 
@@ -221,8 +240,8 @@ class EarlyPredictionEngine:
         # would count the same price-location evidence twice and inflate confidence.
         # Use only short-horizon tape, momentum, order-book and structure evidence.
         delta_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
-        flow_component = math.tanh(ev.trade_delta_60s / delta_scale)
-        pressure_component = (ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0
+        flow_component = math.tanh(ev.trade_delta_60s / delta_scale) * ev.flow_sample_quality
+        pressure_component = ((ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0) * ev.flow_sample_quality
         momentum_component = float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
         structure_component = (
             1.0 if ev.structure_bias == "BULLISH_HH_HL"
