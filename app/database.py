@@ -724,14 +724,18 @@ class PredictionLedger:
                 return len(vals), wins, losses, round((wins / len(vals)) * 100.0, 2)
             f_n, f_wins, f_losses, f_acc = calc_acc("final_won")
             m_n, m_wins, m_losses, m_acc = calc_acc("main_won")
-            early_rows = conn.execute(
+            # Preserve the established Early Engine metric from official lock rows.
+            # The checkpoint is a separate, earlier sample and must not silently
+            # overwrite historical accuracy or be counted twice.
+            e_n, e_wins, e_losses, e_acc = calc_acc("early_won")
+            checkpoint_rows = conn.execute(
                 """SELECT signal, won FROM early_predictions
                    WHERE settled = 1 AND signal IN ('UP','DOWN') AND won IS NOT NULL"""
             ).fetchall()
-            e_n = len(early_rows)
-            e_wins = sum(int(row["won"]) for row in early_rows)
-            e_losses = e_n - e_wins
-            e_acc = round(e_wins / e_n * 100.0, 2) if e_n else 0.0
+            ec_n = len(checkpoint_rows)
+            ec_wins = sum(int(row["won"]) for row in checkpoint_rows)
+            ec_losses = ec_n - ec_wins
+            ec_acc = round(ec_wins / ec_n * 100.0, 2) if ec_n else 0.0
             forecast_rows = conn.execute(
                 "SELECT won, forecast_mode, kalshi_yes_probability, actual_outcome FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"
             ).fetchall()
@@ -766,6 +770,8 @@ class PredictionLedger:
                 final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
                 main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
                 early_accuracy_pct=e_acc,
+                early_checkpoint_scored=ec_n, early_checkpoint_wins=ec_wins,
+                early_checkpoint_losses=ec_losses, early_checkpoint_accuracy_pct=ec_acc,
                 forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
                 forecast_accuracy_pct=ff_acc,
                 forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
