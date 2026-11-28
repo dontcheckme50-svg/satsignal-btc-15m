@@ -70,15 +70,10 @@ class EvidenceEngine:
             and 0.0 <= float(synthetic_age) <= 5.0
         )
         synthetic_z = self._strike_z_score(float(synthetic_benchmark_price), contract.strike_price, contract.seconds_remaining, ann_vol) if synthetic_valid else None
-        # Spot remains primary; official BRTI retains greater benchmark weight.
-        # The synthetic multi-venue estimate is supplemental only and never
-        # replaces or impersonates the official BRTI feed.
-        if synthetic_z is not None and brti_z is not None:
-            strike_z = 0.65 * spot_z + 0.25 * brti_z + 0.10 * synthetic_z
-        elif synthetic_z is not None:
-            strike_z = 0.90 * spot_z + 0.10 * synthetic_z
-        else:
-            strike_z = (0.65 * spot_z + 0.35 * brti_z) if brti_z is not None else spot_z
+        # Official CF Benchmarks BRTI is the authoritative strike-distance
+        # reference. Spot, synthetic venues, and their order flow remain
+        # independent observers; none may replace BRTI when it is unavailable.
+        strike_z = brti_z if brti_z is not None else None
         brti_spread_bps = (
             ((float(official_brti_price) - live_price) / live_price) * 10000.0
             if brti_valid and live_price > 0 else None
@@ -161,6 +156,7 @@ class WeaknessEngine:
         spot_age_sec: Optional[float],
         book_age_sec: Optional[float] = None,
         book_source_matches: bool = True,
+        require_official_brti: bool = False,
     ) -> WeaknessReport:
         flags, penalty, absorption, vol_div, mom_fade, feed_bad = [], 0.0, False, False, False, False
         if spot_age_sec is None or spot_age_sec > settings.stale_feed_threshold_sec:
@@ -169,6 +165,19 @@ class WeaknessEngine:
             feed_bad = True; penalty += 25.0; flags.append("Order-book source does not match the active spot feed")
         elif book_age_sec is None or book_age_sec > settings.stale_feed_threshold_sec:
             feed_bad = True; penalty += 25.0; flags.append(f"Delayed or missing order-book feed ({book_age_sec}s old)")
+        brti_age = ev.official_brti_age_seconds
+        brti_valid = (
+            ev.official_brti_price is not None
+            and math.isfinite(float(ev.official_brti_price))
+            and float(ev.official_brti_price) > 0
+            and brti_age is not None
+            and math.isfinite(float(brti_age))
+            and 0.0 <= float(brti_age) <= settings.stale_feed_threshold_sec
+        )
+        if require_official_brti and not brti_valid:
+            feed_bad = True
+            penalty += 50.0
+            flags.append("Official CF Benchmarks BRTI is stale or unavailable; no substitute feed is permitted")
         if ev.brti_conflict:
             penalty += 20.0; flags.append("Official BRTI and spot are on opposite sides of the Kalshi strike")
         if ev.buying_pressure_pct >= 62.0 and ev.momentum_score < -10.0:
@@ -257,38 +266,178 @@ class EarlyPredictionEngine:
         )
 
 class ForecastEngine:
-    """Independent Engine F forecast; it does not create the official Engine E lock."""
-    def forecast(self, ev: EvidenceMetrics, weakness: WeaknessReport, contract: ContractInfo) -> ForecastReport:
+    """Independent Engine F model vote; the orchestrator arbitrates actionability."""
+
+    def forecast(
+        self,
+        ev: EvidenceMetrics,
+        weakness: WeaknessReport,
+        contract: ContractInfo,
+        inputs_fresh: bool = False,
+    ) -> ForecastReport:
         z = (
             float(ev.strike_z_score)
             if ev.strike_z_score is not None and math.isfinite(float(ev.strike_z_score))
-            else EvidenceEngine._strike_z_score(
-                ev.live_price, contract.strike_price,
-                contract.seconds_remaining, ev.volatility_annualized,
-            )
+            else None
         )
-        # A separate, transparent blend: terminal strike-distance signal plus
-        # current tape score, then shrink toward neutral as weakness rises.
-        raw = 0.65 * z + 0.35 * (float(ev.raw_score) / 100.0)
-        probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
-        shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
-        up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
-        down = round(1.0 - up, 4)
-        confidence = round(max(up, down) * 100.0, 1)
-        if weakness.feed_degraded:
-            signal, rationale = Signal.WAIT, "WAIT: Engine F inputs are degraded."
-        elif up >= 0.56:
-            signal, rationale = Signal.UP, f"UP ({confidence:.1f}%): independent strike-distance and tape blend."
-        elif up <= 0.44:
-            signal, rationale = Signal.DOWN, f"DOWN ({confidence:.1f}%): independent strike-distance and tape blend."
+        model_signal = Signal.WAIT
+        up = down = 0.5
+        confidence = 50.0
+        rationale = "WAIT: Engine F has no valid official benchmark evidence."
+
+        brti_age = ev.official_brti_age_seconds
+        brti_valid = (
+            ev.official_brti_price is not None
+            and math.isfinite(float(ev.official_brti_price))
+            and float(ev.official_brti_price) > 0
+            and brti_age is not None
+            and math.isfinite(float(brti_age))
+            and 0.0 <= float(brti_age) <= settings.stale_feed_threshold_sec
+            and z is not None
+        )
+        contract_valid = bool(
+            contract.is_official_kalshi
+            and contract.strike_source == "KALSHI_OFFICIAL"
+            and contract.open_timestamp <= time.time() < contract.close_timestamp
+        )
+        if not inputs_fresh or not contract_valid or not brti_valid or weakness.feed_degraded:
+            rationale = "WAIT: Engine F requires fresh spot, matching book, official Kalshi contract, and fresh official BRTI."
         else:
-            signal, rationale = Signal.WAIT, "WAIT: Engine F edge is below its directional threshold."
+            # F remains a separate model vote, but its location reference is
+            # exclusively official BRTI. It never reconstructs a missing value
+            # from spot or a synthetic multi-venue estimate.
+            raw = 0.65 * z + 0.35 * (float(ev.raw_score) / 100.0)
+            probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
+            shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
+            up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
+            down = round(1.0 - up, 4)
+            confidence = round(max(up, down) * 100.0, 1)
+            if up >= 0.56:
+                model_signal = Signal.UP
+                rationale = f"Engine F model vote UP ({confidence:.1f}%): official BRTI strike-distance plus tape evidence."
+            elif up <= 0.44:
+                model_signal = Signal.DOWN
+                rationale = f"Engine F model vote DOWN ({confidence:.1f}%): official BRTI strike-distance plus tape evidence."
+            else:
+                rationale = "WAIT: Engine F edge is below its directional threshold."
+
         return ForecastReport(
-            signal=signal, confidence=confidence, up_probability=up,
-            down_probability=down, rationale=rationale,
+            signal=model_signal,
+            model_signal=model_signal,
+            confidence=confidence,
+            up_probability=up,
+            down_probability=down,
+            rationale=rationale,
         )
 
 
+class FinalDecisionEngine:
+    """Central arbitration layer: only a fully aligned, fresh evidence set can issue a verdict."""
+
+    def decide(
+        self,
+        ev: EvidenceMetrics,
+        weakness: WeaknessReport,
+        regime: RegimeReport,
+        early: EarlyPredictionReport,
+        contract: ContractInfo,
+        weights: dict,
+        forecast: Optional[ForecastReport] = None,
+        inputs_fresh: bool = False,
+    ) -> FinalDecisionReport:
+        z_terminal = (
+            float(ev.strike_z_score)
+            if ev.strike_z_score is not None and math.isfinite(float(ev.strike_z_score))
+            else None
+        )
+        if z_terminal is None:
+            up_prob = down_prob = 0.5
+        else:
+            micro_drift_z = (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
+            raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
+            shrink = min(0.70, weakness.weakness_score / 130.0)
+            up_prob = round(0.5 + (raw_up_prob - 0.5) * (1.0 - shrink), 4)
+
+            calibration_slope = float(np.clip(weights.get("calibration_slope", 1.0), 0.25, 2.5))
+            calibration_intercept = float(np.clip(weights.get("calibration_intercept", 0.0), -1.0, 1.0))
+            clipped_prob = float(np.clip(up_prob, 0.02, 0.98))
+            probability_logit = math.log(clipped_prob / (1.0 - clipped_prob))
+            calibrated_logit = calibration_intercept + calibration_slope * probability_logit
+            up_prob = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
+            down_prob = round(1.0 - up_prob, 4)
+
+        components = [("Evidence", ev.signal)]
+        if early.active_window:
+            components.append(("Early", early.signal))
+        components.append(("Forecast", forecast.signal if forecast is not None else Signal.WAIT))
+        component_text = [f"{name}={signal.value}" for name, signal in components]
+        directional = [signal for _, signal in components if signal in (Signal.UP, Signal.DOWN)]
+        all_directional_and_aligned = (
+            len(directional) == len(components)
+            and len(set(directional)) == 1
+        )
+        has_opposing_votes = len(set(directional)) > 1
+        if all_directional_and_aligned:
+            agreement = "STRONG_CONSENSUS"
+            details = ["All active directional engines agree: " + directional[0].value + "."]
+        elif has_opposing_votes:
+            agreement = "CONFLICTED"
+            details = ["Engine disagreement; arbiter withheld a directional verdict."]
+        else:
+            agreement = "INSUFFICIENT_EVIDENCE"
+            details = ["At least one required engine has no directional evidence; arbiter withheld a verdict."]
+        details.extend(component_text)
+        if weakness.flags:
+            details.extend(weakness.flags[:3])
+
+        confidence = round(max(up_prob, down_prob) * 100.0, 1)
+        final_sig = Signal.WAIT
+        rationale = "WAIT: No single direction is supported by all required engines."
+        brti_age = ev.official_brti_age_seconds
+        brti_valid = (
+            ev.official_brti_price is not None
+            and math.isfinite(float(ev.official_brti_price))
+            and float(ev.official_brti_price) > 0
+            and brti_age is not None
+            and math.isfinite(float(brti_age))
+            and 0.0 <= float(brti_age) <= settings.stale_feed_threshold_sec
+            and z_terminal is not None
+        )
+
+        if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
+            rationale = "WAIT: Verified official Kalshi contract and strike unavailable."
+        elif not inputs_fresh or weakness.feed_degraded or not brti_valid:
+            rationale = "WAIT: Required live inputs are stale, degraded, or missing; official BRTI cannot be substituted."
+        elif ev.brti_conflict:
+            rationale = "WAIT: Primary spot and official BRTI disagree across the contract strike."
+        elif contract.seconds_remaining <= settings.final_lockout_seconds:
+            rationale = "WAIT: Final settlement averaging window active; no late directional entry."
+        elif not all_directional_and_aligned:
+            rationale = (
+                "WAIT: Conflicting engine evidence; no UP/DOWN verdict will be forced."
+                if has_opposing_votes
+                else "WAIT: One or more required engines lack sufficient directional evidence."
+            )
+        elif confidence < regime.min_confidence_required:
+            rationale = f"WAIT: Calibrated probability {confidence}% is below the {regime.regime.value} hurdle ({regime.min_confidence_required}%)."
+        elif directional[0] == Signal.UP and up_prob > 0.5:
+            final_sig = Signal.UP
+            rationale = f"UP ({confidence:.1f}% model probability): Evidence, active Early check, and Engine F align using official BRTI."
+        elif directional[0] == Signal.DOWN and down_prob > 0.5:
+            final_sig = Signal.DOWN
+            rationale = f"DOWN ({confidence:.1f}% model probability): Evidence, active Early check, and Engine F align using official BRTI."
+        else:
+            rationale = "WAIT: Consensus direction is not supported by the calibrated official-BRTI probability."
+
+        return FinalDecisionReport(
+            signal=final_sig,
+            confidence=confidence,
+            up_probability=up_prob,
+            down_probability=down_prob,
+            agreement_status=agreement,
+            agreement_details=details,
+            rationale=rationale,
+        )
 
 class FinalDecisionEngine:
     def decide(self, ev: EvidenceMetrics, weakness: WeaknessReport, regime: RegimeReport, early: EarlyPredictionReport, contract: ContractInfo, weights: dict) -> FinalDecisionReport:
