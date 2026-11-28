@@ -975,15 +975,17 @@ def test_execution_does_not_reenter_contract_after_paper_trade_settlement(tmp_pa
 
 
 
-@pytest.mark.parametrize("stale_feed", ["spot", "kalshi"])
+@pytest.mark.parametrize("stale_feed", ["spot", "kalshi", "brti"])
 def test_execution_refuses_stale_feed_independent_of_prediction(tmp_path, stale_feed):
     ledger = PredictionLedger()
     contract = _contract()
     hub = _fresh_execution_hub(contract)
     if stale_feed == "spot":
         hub.last_spot_ts = time.time() - 30.0
-    else:
+    elif stale_feed == "kalshi":
         hub.last_kalshi_ts = time.time() - 20.0
+    else:
+        hub.last_brti_ts = time.time() - settings.stale_feed_threshold_sec - 1.0
     manager = ExecutionManager(hub, ledger)
 
     import asyncio
@@ -1072,6 +1074,9 @@ def test_stale_spot_feed_degrades_prediction_and_recovers_on_fresh_trade(tmp_pat
 
     recovered_at = time.time()
     hub.ingest_trade(recovered_at, 90012.0, 0.2, False, "BINANCE_SPOT")
+    hub.last_brti_ts = recovered_at
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90012.0
     recovered = orchestrator.evaluate_once(now=recovered_at, record_to_db=False)
 
     assert recovered is not None
