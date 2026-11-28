@@ -470,9 +470,16 @@ class ForecastEngine:
             confidence = 50.0
             model_signal = Signal.WAIT
 
+        research_eligible = bool(
+            research_inputs_fresh
+            and contract_valid
+            and model_signal in (Signal.UP, Signal.DOWN)
+            and confidence >= 60.0
+        )
         return ForecastReport(
             signal=model_signal,
             model_signal=model_signal,
+            research_eligible=research_eligible,
             confidence=confidence,
             up_probability=up,
             down_probability=down,
