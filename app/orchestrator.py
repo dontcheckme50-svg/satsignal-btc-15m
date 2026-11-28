@@ -62,6 +62,28 @@ class PredictorOrchestrator:
         self._engine_f_lock_candidate = Signal.WAIT
         self._engine_f_lock_candidate_count = 0
 
+    def _fresh_kalshi_yes_probability(
+        self, contract: ContractInfo, now: float
+    ) -> Optional[float]:
+        """Return a two-sided, fresh Kalshi YES midpoint for benchmark scoring only."""
+        age = safe_age_seconds(self.hub.last_kalshi_ts, now)
+        if age is None or age > 12.0:
+            return None
+        values = (
+            contract.yes_bid_dollars, contract.yes_ask_dollars,
+            contract.no_bid_dollars, contract.no_ask_dollars,
+        )
+        yes_bid, yes_ask, no_bid, no_ask = values
+        if yes_bid is not None and yes_ask is not None:
+            bid, ask = float(yes_bid), float(yes_ask)
+            if math.isfinite(bid) and math.isfinite(ask) and 0.0 <= bid <= ask <= 1.0:
+                return round((bid + ask) / 2.0, 4)
+        if no_bid is not None and no_ask is not None:
+            bid, ask = float(no_bid), float(no_ask)
+            if math.isfinite(bid) and math.isfinite(ask) and 0.0 <= bid <= ask <= 1.0:
+                return round(1.0 - ((bid + ask) / 2.0), 4)
+        return None
+
     def _maybe_auto_lock_engine_f(
         self,
         contract: ContractInfo,
@@ -114,6 +136,7 @@ class PredictorOrchestrator:
             "epoch_ts": now,
             "signal": raw_model_signal.value,
             "forecast_mode": forecast.research_mode,
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(contract, now),
             "confidence": forecast.confidence,
             "up_prob": forecast.up_probability,
             "down_prob": forecast.down_probability,
@@ -542,6 +565,7 @@ class PredictorOrchestrator:
             "epoch_ts": time.time(),
             "signal": snap.forecast.model_signal.value,
             "forecast_mode": snap.forecast.research_mode,
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(snap.contract, time.time()),
             "confidence": snap.forecast.confidence,
             "up_prob": snap.forecast.up_probability,
             "down_prob": snap.forecast.down_probability,
