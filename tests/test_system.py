@@ -2126,6 +2126,10 @@ def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
     assert hub._parse_binance_agg_trade(base, now=now) is None
     assert hub._parse_binance_agg_trade({**base, "m": "false"}, now=now) is None
     assert hub._parse_binance_agg_trade({k: v for k, v in base.items() if k != "T"}, now=now) is None
+    assert hub._parse_binance_agg_trade(
+        {**{k: v for k, v in base.items() if k != "T"}, "E": int(now * 1000), "m": True},
+        now=now,
+    ) is None
     assert hub._parse_binance_agg_trade({k: v for k, v in base.items() if k != "a"}, now=now) is None
 
 
