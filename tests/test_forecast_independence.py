@@ -560,3 +560,40 @@ def test_tape_only_engine_f_vote_cannot_pass_official_arbiter_without_brti():
 
     assert final.signal == Signal.WAIT
     assert "stale or degraded" in final.rationale.lower()
+
+
+
+def test_dashboard_agreement_is_blocked_when_official_brti_is_missing():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RegimeReport
+
+    ev = evidence(
+        signal=Signal.UP,
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        raw_score=80.0,
+    )
+    weak = weakness(feed_degraded=True, weakness_score=50.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, model_signal=Signal.UP, confidence=70.0,
+        up_probability=0.70, down_probability=0.30,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.SHAKY, volatility_percentile=40.0,
+        chop_index=0.5, min_confidence_required=59.0,
+        explanation="BRTI unavailable",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weak, regime, early, contract(), {},
+        forecast=forecast, inputs_fresh=False,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "BLOCKED_INPUTS"
+    assert "diagnostic only" in final.agreement_details[0].lower()
