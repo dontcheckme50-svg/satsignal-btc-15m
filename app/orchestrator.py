@@ -307,6 +307,32 @@ class PredictorOrchestrator:
             inputs_fresh=engine_inputs_fresh,
         )
 
+        # Last-resort actionability interlock: even if a downstream engine
+        # raises a directional signal incorrectly, degraded inputs, BRTI/spot
+        # conflict, a proxy contract, or the settlement lockout cannot appear
+        # as an actionable dashboard verdict.
+        interlock_reason = None
+        if not new_contract.is_official_kalshi or new_contract.strike_source != "KALSHI_OFFICIAL":
+            interlock_reason = "official Kalshi contract/strike is unavailable"
+        elif not engine_inputs_fresh:
+            interlock_reason = "live inputs are stale or degraded"
+        elif ev.brti_conflict:
+            interlock_reason = "spot and official BRTI disagree across the strike"
+        elif new_contract.seconds_remaining <= settings.final_lockout_seconds:
+            interlock_reason = "final settlement averaging window is active"
+        if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
+            final = final.model_copy(update={
+                "signal": Signal.WAIT,
+                "confidence": 50.0,
+                "up_probability": 0.5,
+                "down_probability": 0.5,
+                "agreement_status": "BLOCKED_BY_ACTIONABILITY_INTERLOCK",
+                "agreement_details": list(final.agreement_details) + [
+                    "Independent orchestrator interlock withheld the directional verdict."
+                ],
+                "rationale": f"WAIT: {interlock_reason}; no directional prediction is actionable.",
+            })
+
         # Publish one actionable verdict across E and F. Keep F's raw model
         # vote separately for diagnostics; never present it as a second
         # competing trade instruction when the arbiter has withheld a verdict.
