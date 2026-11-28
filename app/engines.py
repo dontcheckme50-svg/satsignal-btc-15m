@@ -24,7 +24,8 @@ class EvidenceEngine:
         # Production orchestration supplies a sequence-verified flag. When the
         # active feed cannot prove a complete trailing window (e.g. Coinbase
         # fallback without heartbeat/backfill, startup, reconnect, or sequence
-        # gap), keep the raw prints visible but remove their directional weight.
+        # gap), retain observed prints with capped, coverage-adjusted weight;
+        # integrity remains unverified and cannot qualify a full-window read.
         if trade_flow_history_complete is False:
             # A sequence gap means this is not a verified complete 60-second
             # window, but it does not make every observed trade disappear.
