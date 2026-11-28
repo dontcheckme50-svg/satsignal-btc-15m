@@ -34,7 +34,7 @@ class PredictorOrchestrator:
         self.last_logged_ts: float = 0.0
         self.last_multi_exchange_logged_ts: float = 0.0
         self.latest_snapshot: Optional[DashboardSnapshot] = None
-        self.latest_baseline_z_prob: float = 0.5
+        self.latest_baseline_z_prob: Optional[float] = None
         self._listeners: List[Callable[[DashboardSnapshot], None]] = []
         self._running = False
         # Runtime health telemetry: failures are isolated and the loop remains alive.
@@ -362,7 +362,12 @@ class PredictorOrchestrator:
                 official_brti_price, new_contract.strike_price,
                 new_contract.seconds_remaining, ev.volatility_annualized,
             )))
-            if official_brti_price is not None else 0.5
+            if (
+                official_brti_price is not None
+                and ev.volatility_history_sufficient
+                and ev.volatility_annualized > 0
+            )
+            else None
         )
         if record_to_db and new_contract.is_official_kalshi and (self.last_logged_ts == 0.0 or ts - self.last_logged_ts >= 30.0):
             # Save changing engine state as an observation, not a scored prediction.
