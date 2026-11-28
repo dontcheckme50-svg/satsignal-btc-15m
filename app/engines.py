@@ -46,13 +46,26 @@ class EvidenceEngine:
         # "last 30 observations" silently mean an arbitrary number of seconds.
         valid_bars = [b for b in bars_1s if contract.open_timestamp <= b[0] and now - 300.0 <= b[0] <= now]
         prices = self._resample_prices_to_seconds(valid_bars, now, live_price)
-        rsi_14 = self._compute_rsi(prices[-60:], period=14)
-        ann_vol = self._compute_annualized_vol(prices)
-        p_30s = prices[-30] if len(prices) >= 30 else prices[0]
-        p_120s = prices[-120] if len(prices) >= 120 else prices[0]
-        ret_30s = (live_price - p_30s) / p_30s if p_30s > 0 else 0.0
-        ret_120s = (live_price - p_120s) / p_120s if p_120s > 0 else 0.0
+        # Do not scale a 10-second move as if it were a 30s or 120s move.
+        # Each horizon must have enough actual, timestamped trade bars.
+        observed_30s = len({int(b[0]) for b in valid_bars if now - 30.0 <= b[0] <= now})
+        observed_60s = len({int(b[0]) for b in valid_bars if now - 60.0 <= b[0] <= now})
+        observed_120s = len({int(b[0]) for b in valid_bars if now - 120.0 <= b[0] <= now})
+        momentum_30s_available = len(prices) >= 30 and observed_30s >= 2
+        momentum_120s_available = len(prices) >= 120 and observed_120s >= 6
+        p_30s = prices[-30] if momentum_30s_available else live_price
+        p_120s = prices[-120] if momentum_120s_available else live_price
+        ret_30s = (live_price - p_30s) / p_30s if momentum_30s_available and p_30s > 0 else 0.0
+        ret_120s = (live_price - p_120s) / p_120s if momentum_120s_available and p_120s > 0 else 0.0
         mom_score = float(np.clip((ret_30s * 18000.0) + (ret_120s * 9000.0), -100.0, 100.0))
+
+        # RSI and annualized volatility are unavailable until a real sample
+        # exists. Never substitute a made-up neutral RSI or fixed 45% vol.
+        rsi_history_sufficient = len(prices[-60:]) >= 15 and observed_60s >= 6
+        rsi_14 = self._compute_rsi(prices[-60:], period=14) if rsi_history_sufficient else None
+        volatility_history_sufficient = len(prices) >= 60 and observed_60s >= 6
+        volatility_observed_bars = observed_60s
+        ann_vol = self._compute_annualized_vol(prices[-60:]) if volatility_history_sufficient else 0.0
         structure = self._detect_structure(prices[-90:])
         brti_age = official_brti_age_sec
         brti_valid = (
@@ -64,7 +77,10 @@ class EvidenceEngine:
             and 0.0 <= float(brti_age) <= settings.stale_feed_threshold_sec
         )
         brti_distance = (float(official_brti_price) - contract.strike_price) if brti_valid else None
-        brti_z = self._strike_z_score(float(official_brti_price), contract.strike_price, contract.seconds_remaining, ann_vol) if brti_valid else None
+        brti_z = (
+            self._strike_z_score(float(official_brti_price), contract.strike_price, contract.seconds_remaining, ann_vol)
+            if brti_valid and volatility_history_sufficient else None
+        )
         synthetic_age = synthetic_benchmark_age_sec
         synthetic_valid = (
             synthetic_benchmark_eligible
@@ -99,7 +115,7 @@ class EvidenceEngine:
             -80.0, 80.0,
         ))
         sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1), volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, cvd_contract_complete=bool(cvd_history_complete), official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1), volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
     def _resample_prices_to_seconds(
@@ -123,8 +139,8 @@ class EvidenceEngine:
         return result
 
     @staticmethod
-    def _compute_rsi(prices: List[float], period: int = 14) -> float:
-        if len(prices) < period + 1: return 50.0
+    def _compute_rsi(prices: List[float], period: int = 14) -> Optional[float]:
+        if len(prices) < period + 1: return None
         deltas = np.diff(prices)
         avg_gain = float(np.mean(np.where(deltas > 0, deltas, 0.0)[-period:]))
         avg_loss = float(np.mean(np.where(deltas < 0, -deltas, 0.0)[-period:]))
@@ -133,10 +149,10 @@ class EvidenceEngine:
 
     @staticmethod
     def _compute_annualized_vol(prices: List[float]) -> float:
-        if len(prices) < 10: return 0.45
+        if len(prices) < 10: return 0.0
         arr = np.array(prices, dtype=float)
         log_rets = np.diff(np.log(arr[arr > 0]))
-        if len(log_rets) < 5: return 0.45
+        if len(log_rets) < 5: return 0.0
         return float(np.clip(float(np.std(log_rets)) * math.sqrt(365.25 * 86400.0), 0.15, 2.50))
 
     @staticmethod
@@ -206,8 +222,10 @@ class WeaknessEngine:
             vol_div = True; penalty += 20.0; flags.append(f"Low-volume drift ({ev.volume_ratio}x baseline volume)")
         if (ev.orderbook_imbalance > 0.35 and ev.trade_delta_60s < -0.5) or (ev.orderbook_imbalance < -0.35 and ev.trade_delta_60s > 0.5):
             penalty += 18.0; flags.append("Book-to-tape conflict (resting depth opposes aggressive trades)")
-        if (ev.rsi_14 >= 78.0 and ev.momentum_score > 0) or (ev.rsi_14 <= 22.0 and ev.momentum_score < 0):
+        if ev.rsi_14 is not None and ((ev.rsi_14 >= 78.0 and ev.momentum_score > 0) or (ev.rsi_14 <= 22.0 and ev.momentum_score < 0)):
             mom_fade = True; penalty += 15.0; flags.append(f"Extreme RSI ({ev.rsi_14}) exhaustion risk")
+        if not ev.volatility_history_sufficient:
+            flags.append("Insufficient observed active-contract history for volatility/strike-probability estimation")
         if 46.0 <= ev.buying_pressure_pct <= 54.0 and abs(ev.momentum_score) < 12.0:
             penalty += 15.0; flags.append("Balanced/indecisive order flow")
         return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad)
@@ -217,7 +235,7 @@ class RegimeEngine:
         prices = [b[1] for b in bars_1s[-180:]]
         chop = self._choppiness_ratio(prices)
         vol_pct = min(100.0, round((ev.volatility_annualized / 1.20) * 100.0, 1))
-        if len(prices) < 15:
+        if len(prices) < 15 or not ev.volatility_history_sufficient:
             return RegimeReport(
                 regime=MarketRegime.SHAKY,
                 volatility_percentile=vol_pct,
@@ -274,8 +292,8 @@ class EarlyPredictionEngine:
         up_prob = round(float(np.clip(norm.cdf(early_logit), 0.05, 0.95)), 4)
         down_prob = round(1.0 - up_prob, 4)
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
-        if weakness.feed_degraded or confidence < 55.0:
-            sig, rationale = Signal.WAIT, "Early flow evidence is weak or market feeds are degraded."
+        if weakness.feed_degraded or not ev.volatility_history_sufficient or confidence < 55.0:
+            sig, rationale = Signal.WAIT, "Early flow or active-contract volatility history is insufficient, or market feeds are degraded."
         elif up_prob > 0.5:
             sig, rationale = Signal.UP, (
                 f"Independent early tape evidence favors upside "
