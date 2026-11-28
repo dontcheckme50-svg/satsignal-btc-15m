@@ -32,6 +32,8 @@ class PredictionLedger:
             )
         self._engine_weights_cache = None
         self._engine_weights_cache_ts = 0.0
+        self._forecast_calibration_cache = None
+        self._forecast_calibration_cache_ts = 0.0
         self._init_db()
 
     def _connect(self):
@@ -659,6 +661,78 @@ class PredictionLedger:
                 realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"]),
                 daily_loss_locked=(today_pnl <= -abs(settings.max_daily_loss_usd)),
             )
+
+
+    def get_forecast_calibration(self) -> Dict[str, float]:
+        """Calibrate Engine F only from its own settled, immutable forecast locks.
+
+        F uses an identity calibrator until at least 30 official settlements
+        exist. This avoids pretending a small or unrelated Engine E sample
+        validates the separate forecast model.
+        """
+        now = time.monotonic()
+        if (
+            self._forecast_calibration_cache is not None
+            and now - self._forecast_calibration_cache_ts < 30.0
+        ):
+            return dict(self._forecast_calibration_cache)
+
+        calibration = {
+            "calibration_slope": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_samples": 0,
+        }
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT up_prob, actual_outcome FROM forecast_locks
+                   WHERE settled = 1 AND actual_outcome IN ('UP', 'DOWN')
+                     AND won IS NOT NULL
+                   ORDER BY epoch_ts DESC LIMIT 500"""
+            ).fetchall()
+
+        if len(rows) < 30:
+            self._forecast_calibration_cache = dict(calibration)
+            self._forecast_calibration_cache_ts = now
+            return calibration
+
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([
+            1.0 if row["actual_outcome"] == "UP" else 0.0
+            for row in rows
+        ], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+
+        calibration["calibration_intercept"] = round(
+            float(np.clip(beta[0], -1.0, 1.0)), 4
+        )
+        calibration["calibration_slope"] = round(
+            float(np.clip(beta[1], 0.25, 2.5)), 4
+        )
+        calibration["calibration_samples"] = len(rows)
+        self._forecast_calibration_cache = dict(calibration)
+        self._forecast_calibration_cache_ts = now
+        return calibration
 
     def get_engine_weights(self) -> Dict[str, float]:
         """Return cached engine weights and a settled-outcome probability calibrator.
