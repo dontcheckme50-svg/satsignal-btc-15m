@@ -431,14 +431,14 @@ class FinalDecisionEngine:
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
             rationale = "WAIT: Verified official Kalshi contract and strike unavailable."
         elif not inputs_fresh or weakness.feed_degraded or not brti_valid:
-            rationale = "WAIT: Required live inputs are stale, degraded, or missing; official BRTI cannot be substituted."
+            rationale = "WAIT: Live inputs are stale or degraded (or missing); official BRTI cannot be substituted."
         elif ev.brti_conflict:
             rationale = "WAIT: Primary spot and official BRTI disagree across the contract strike."
         elif contract.seconds_remaining <= settings.final_lockout_seconds:
             rationale = "WAIT: Final settlement averaging window active; no late directional entry."
         elif not actionable_consensus:
             rationale = (
-                "WAIT: Conflicting engine evidence; no UP/DOWN verdict will be forced."
+                "WAIT: Conflicting engine evidence; arbiter withheld an UP/DOWN verdict."
                 if has_opposing_votes
                 else "WAIT: One or more required engines lack sufficient directional evidence."
             )
