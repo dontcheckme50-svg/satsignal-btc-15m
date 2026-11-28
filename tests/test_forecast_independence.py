@@ -490,6 +490,7 @@ def test_engine_f_keeps_tape_only_research_vote_when_official_brti_is_missing():
         contract(),
         inputs_fresh=False,
         research_inputs_fresh=True,
+        calibration={"calibration_samples": 99, "calibration_slope": 2.0},
     )
 
     assert report.model_signal == Signal.UP
