@@ -401,6 +401,7 @@ class _ForecastLockLedger:
 def _auto_lock_orchestrator(ledger):
     orchestrator = object.__new__(PredictorOrchestrator)
     orchestrator.ledger = ledger
+    orchestrator.hub = SimpleNamespace(last_kalshi_ts=None)
     orchestrator._engine_f_lock_candidate_ticker = None
     orchestrator._engine_f_lock_candidate = Signal.WAIT
     orchestrator._engine_f_lock_candidate_count = 0
@@ -513,7 +514,7 @@ def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus()
     ledger = ManualLockLedger()
     orchestrator = object.__new__(PredictorOrchestrator)
     orchestrator.ledger = ledger
-    orchestrator.hub = SimpleNamespace(kalshi_contract=c)
+    orchestrator.hub = SimpleNamespace(kalshi_contract=c, last_kalshi_ts=None)
     orchestrator.latest_snapshot = SimpleNamespace(
         contract=c,
         engines=SimpleNamespace(engine_f_forecast={"input_health": {"research_fresh": True}}),
