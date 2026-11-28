@@ -317,6 +317,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Live BTC Price</span><span id="live-price">--</span></div>
       <div class="kv"><span>Official Strike Price</span><span id="strike-price">--</span></div>
       <div class="kv"><span>Strike Source</span><span id="strike-src">--</span></div>
+      <div class="kv"><span>Kalshi YES bid / ask</span><span id="kalshi-yes-quotes">--</span></div>
+      <div class="kv"><span>Kalshi implied UP probability</span><span id="kalshi-up-prob">--</span></div>
+      <div class="kv"><span>Kalshi vs Engine F</span><span id="kalshi-vs-forecast">--</span></div>
       <div class="kv"><span>Spot distance vs strike</span><span id="strike-dist">--</span></div>
       <div class="kv"><span>Official BRTI distance vs strike</span><span id="brti-strike-dist">UNAVAILABLE</span></div>
       <div class="kv"><span>Market Regime</span><span id="regime-val">--</span></div>
@@ -483,6 +486,34 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("live-price").textContent = fmtUSD(d.evidence.live_price);
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);
     document.getElementById("strike-src").textContent = d.contract.strike_source;
+    const kalshiFeed = (d.feeds || []).find(f => f.name === "Kalshi KXBTC15M");
+    const kalshiQuoteFresh = Boolean(d.contract.is_official_kalshi
+      && kalshiFeed?.status === "LIVE"
+      && Number.isFinite(Number(kalshiFeed.age_seconds))
+      && Number(kalshiFeed.age_seconds) <= 12);
+    const yesBid = Number(d.contract.yes_bid_dollars);
+    const yesAsk = Number(d.contract.yes_ask_dollars);
+    const noBid = Number(d.contract.no_bid_dollars);
+    const noAsk = Number(d.contract.no_ask_dollars);
+    const hasYesQuotes = Number.isFinite(yesBid) && Number.isFinite(yesAsk)
+      && yesBid >= 0 && yesAsk <= 1 && yesBid <= yesAsk;
+    const hasNoQuotes = Number.isFinite(noBid) && Number.isFinite(noAsk)
+      && noBid >= 0 && noAsk <= 1 && noBid <= noAsk;
+    let kalshiYesMid = null;
+    if (kalshiQuoteFresh && hasYesQuotes) kalshiYesMid = (yesBid + yesAsk) / 2;
+    else if (kalshiQuoteFresh && hasNoQuotes) kalshiYesMid = 1 - ((noBid + noAsk) / 2);
+    document.getElementById("kalshi-yes-quotes").textContent = kalshiQuoteFresh && hasYesQuotes
+      ? `${(yesBid*100).toFixed(1)}¢ / ${(yesAsk*100).toFixed(1)}¢`
+      : kalshiQuoteFresh && hasNoQuotes
+        ? `derived from NO ${(noBid*100).toFixed(1)}¢ / ${(noAsk*100).toFixed(1)}¢`
+        : kalshiQuoteFresh ? "NO VALID TWO-SIDED QUOTE" : "STALE / UNAVAILABLE";
+    document.getElementById("kalshi-up-prob").textContent = kalshiYesMid === null
+      ? "STALE / UNAVAILABLE"
+      : `${(kalshiYesMid*100).toFixed(1)}% YES`;
+    const forecastUp = Number(d.forecast?.up_probability);
+    document.getElementById("kalshi-vs-forecast").textContent = kalshiYesMid === null || !Number.isFinite(forecastUp)
+      ? "NOT COMPARABLE"
+      : `F ${((forecastUp-kalshiYesMid)*100)>=0?"+":""}${((forecastUp-kalshiYesMid)*100).toFixed(1)} pts vs market`;
     document.getElementById("strike-dist").textContent = `${d.evidence.distance_from_strike>=0?"+":""}${d.evidence.distance_from_strike.toFixed(2)} (${d.evidence.distance_pct.toFixed(3)}%)`;
     const brtiDistance = d.evidence.brti_distance_from_strike;
     document.getElementById("brti-strike-dist").textContent = brtiDistance !== null && brtiDistance !== undefined && Number.isFinite(Number(brtiDistance))
