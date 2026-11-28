@@ -1020,6 +1020,7 @@ def test_early_checkpoint_rejects_stale_late_inactive_proxy_or_observation_only(
 
 def test_early_checkpoint_is_queued_and_graded_independently():
     ledger = PredictionLedger()
+    baseline = ledger.get_scoreboard()
     ticker = "KXBTC15M-EARLY-CHECKPOINT-" + uuid.uuid4().hex[:10]
     ledger.record_early_prediction(
         contract_ticker=ticker,
@@ -1050,5 +1051,5 @@ def test_early_checkpoint_is_queued_and_graded_independently():
     assert row["won"] == 0
     assert row["settlement_source"] == "KALSHI_VERIFIED"
     scoreboard = ledger.get_scoreboard()
-    assert scoreboard.early_scored >= 1
-    assert scoreboard.early_losses >= 1
+    assert scoreboard.early_scored == baseline.early_scored + 1
+    assert scoreboard.early_losses == baseline.early_losses + 1
