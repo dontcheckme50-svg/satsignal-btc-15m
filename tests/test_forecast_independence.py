@@ -1,4 +1,4 @@
-from app.engines import EarlyPredictionEngine, ForecastEngine
+from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine
 from app.orchestrator import PredictorOrchestrator
 import uuid
 
