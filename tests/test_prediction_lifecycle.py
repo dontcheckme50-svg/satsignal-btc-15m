@@ -538,3 +538,22 @@ async def test_verified_settlement_requires_exact_requested_market_ticker(
     result = await hub.fetch_verified_kalshi_settlement("KXBTC15M-REQUESTED")
 
     assert result == expected
+
+
+
+def test_future_dated_market_feed_timestamps_are_not_treated_as_fresh():
+    ledger = PredictionLedger()
+    now = 1_800_000_000.0
+    contract = _official_contract("KXBTC15M-FUTURE-FEED-TS", now)
+    hub = _ready_hub(contract, now)
+    hub.last_book_ts = now + 5.0
+    hub.last_kalshi_ts = now + 5.0
+    hub.last_brti_ts = now + 5.0
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    snapshot = orchestrator.evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert snapshot.final.signal == Signal.WAIT
+    assert snapshot.engines.engine_e_final["input_health"]["fresh"] is False
+    assert snapshot.engines.engine_f_forecast["status"] == "BLOCKED_STALE_INPUT"
