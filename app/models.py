@@ -199,6 +199,10 @@ class Scoreboard(BaseModel):
     early_wins: int = 0
     early_losses: int = 0
     early_accuracy_pct: float = 0.0
+    early_checkpoint_scored: int = 0
+    early_checkpoint_wins: int = 0
+    early_checkpoint_losses: int = 0
+    early_checkpoint_accuracy_pct: float = 0.0
     forecast_scored: int = 0
     forecast_wins: int = 0
     forecast_losses: int = 0
