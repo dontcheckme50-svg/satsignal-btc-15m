@@ -351,6 +351,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">Selling Pressure</span><span id="sell-pct">50%</span></div><div class="bar-track"><div id="sell-bar" class="bar-fill-down" style="width:50%"></div></div></div>
       <div class="kv"><span>Trade Sample Quality (60s)</span><span id="flow-sample">--</span></div>
       <div class="kv"><span>60s Delta / Contract CVD</span><span id="delta-cvd">--</span></div>
+      <div class="kv"><span>Contract CVD History</span><span id="cvd-history-status">PARTIAL / WARMING</span></div>
       <div class="kv"><span>Order-Book Imbalance</span><span id="obi-val">--</span></div>
       <div class="kv"><span>Momentum / RSI(14)</span><span id="mom-rsi">--</span></div>
       <div class="kv"><span>Annualized Volatility</span><span id="vol-val">--</span></div>
@@ -522,6 +523,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("buy-bar").style.width = `${d.evidence.buying_pressure_pct}%`; document.getElementById("sell-bar").style.width = `${d.evidence.selling_pressure_pct}%`;
     document.getElementById("flow-sample").textContent = `${d.evidence.trade_count_60s} trades · ${Number(d.evidence.trade_volume_60s || 0).toFixed(4)} BTC · ${Math.round(Number(d.evidence.flow_sample_quality || 0)*100)}% quality`;
     document.getElementById("delta-cvd").textContent = `${d.evidence.trade_delta_60s>=0?"+":""}${d.evidence.trade_delta_60s} / ${d.evidence.cvd_contract>=0?"+":""}${d.evidence.cvd_contract} BTC`;
+    document.getElementById("cvd-history-status").textContent = d.evidence.cvd_contract_complete === true
+      ? "COMPLETE"
+      : "PARTIAL — NOT FULL CONTRACT HISTORY";
     document.getElementById("obi-val").textContent = d.evidence.orderbook_imbalance.toFixed(3);
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_14}`;
     document.getElementById("vol-val").textContent = `${(d.evidence.volatility_annualized*100).toFixed(1)}%`;
