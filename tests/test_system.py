@@ -2079,7 +2079,8 @@ def test_arbitrated_engine_f_never_displays_a_conflicting_actionable_verdict():
     assert snapshot.forecast.signal == Signal.WAIT
     assert snapshot.engines.engine_f_forecast["signal"] == "WAIT"
     assert snapshot.engines.engine_f_forecast["model_signal"] == "UP"
-    assert snapshot.engines.engine_f_forecast["status"] == "WAIT_ARBITRATED"
+    assert snapshot.engines.engine_f_forecast["status"] == "RESEARCH_READY"
+    assert snapshot.forecast.research_eligible is True
 
 
 def test_single_small_trade_cannot_create_a_strong_buy_pressure_signal():
