@@ -221,7 +221,7 @@ class WeaknessEngine:
         book_source_matches: bool = True,
         require_official_brti: bool = False,
     ) -> WeaknessReport:
-        flags, penalty, absorption, vol_div, mom_fade, feed_bad = [], 0.0, False, False, False, False
+        flags, penalty, absorption, absorption_bias, vol_div, mom_fade, feed_bad = [], 0.0, False, 0.0, False, False, False
         if spot_age_sec is None or not 0.0 <= spot_age_sec <= settings.stale_feed_threshold_sec:
             feed_bad = True; penalty += 50.0; flags.append(f"Delayed, future-dated, or missing spot feed ({spot_age_sec}s age)")
         if not book_source_matches:
@@ -251,10 +251,26 @@ class WeaknessEngine:
             )
         if ev.brti_conflict:
             penalty += 20.0; flags.append("Official BRTI and spot are on opposite sides of the Kalshi strike")
-        if ev.buying_pressure_pct >= 62.0 and ev.momentum_score < -10.0:
-            absorption = True; penalty += 25.0; flags.append("Sell-wall absorption: heavy taker buying failing to lift price")
-        elif ev.selling_pressure_pct >= 62.0 and ev.momentum_score > 10.0:
-            absorption = True; penalty += 25.0; flags.append("Bid absorption: heavy taker selling absorbed without drop")
+        # Treat pressure/price divergence as an absorption proxy only when
+        # both the trade sample and short-horizon price history are adequate.
+        # The signed bias records the direction of the passive side absorbing
+        # aggressive flow; it is not inferred from a single large print.
+        absorption_sample_valid = (
+            ev.flow_sample_quality >= 0.5
+            and ev.momentum_30s_available
+            and ev.trade_count_60s >= 5
+            and ev.trade_volume_60s >= 0.05
+        )
+        if absorption_sample_valid and ev.buying_pressure_pct >= 62.0 and ev.momentum_score <= -10.0:
+            absorption = True
+            absorption_bias = -1.0
+            penalty += 25.0
+            flags.append("Bearish absorption proxy: aggressive buying is failing to lift price")
+        elif absorption_sample_valid and ev.selling_pressure_pct >= 62.0 and ev.momentum_score >= 10.0:
+            absorption = True
+            absorption_bias = 1.0
+            penalty += 25.0
+            flags.append("Bullish absorption proxy: aggressive selling is failing to push price lower")
         if abs(ev.momentum_score) > 30.0 and ev.volume_ratio < 0.65:
             vol_div = True; penalty += 20.0; flags.append(f"Low-volume drift ({ev.volume_ratio}x baseline volume)")
         if (ev.orderbook_imbalance > 0.35 and ev.trade_delta_60s < -0.5) or (ev.orderbook_imbalance < -0.35 and ev.trade_delta_60s > 0.5):
@@ -265,7 +281,7 @@ class WeaknessEngine:
             flags.append("Insufficient observed active-contract history for volatility/strike-probability estimation")
         if 46.0 <= ev.buying_pressure_pct <= 54.0 and abs(ev.momentum_score) < 12.0:
             penalty += 15.0; flags.append("Balanced/indecisive order flow")
-        return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad)
+        return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, absorption_bias_score=absorption_bias, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad)
 
 class RegimeEngine:
     def analyze(self, ev: EvidenceMetrics, weakness: WeaknessReport, bars_1s: List[Tuple[int, float, float]]) -> RegimeReport:
@@ -318,6 +334,7 @@ class EarlyPredictionEngine:
             + 0.40 * momentum_component
             + 0.20 * structure_component
             + 0.20 * float(np.clip(ev.orderbook_imbalance, -1.0, 1.0))
+            + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
         )
         if weakness.absorption_detected:
             early_logit *= 0.45
@@ -395,7 +412,7 @@ class ForecastEngine:
         if not research_inputs_fresh or not contract_valid:
             rationale = "WAIT: Engine F research inputs or official contract are not fresh."
         elif brti_probability_valid and research_inputs_fresh:
-            raw = 0.65 * z + 0.35 * (float(ev.raw_score) / 100.0)
+            raw = 0.60 * z + 0.30 * (float(ev.raw_score) / 100.0) + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
@@ -419,7 +436,8 @@ class ForecastEngine:
             raw = (
                 0.50 * (float(ev.raw_score) / 100.0)
                 + 0.30 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
-                + 0.20 * flow_component
+                + 0.15 * flow_component
+                + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             # BRTI absence is a disclosure/quality penalty, not permission to
@@ -485,7 +503,10 @@ class FinalDecisionEngine:
         if z_terminal is None:
             up_prob = down_prob = 0.5
         else:
-            micro_drift_z = (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
+            micro_drift_z = (
+                (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
+                + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+            )
             raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
             shrink = min(0.70, weakness.weakness_score / 130.0)
             up_prob = round(0.5 + (raw_up_prob - 0.5) * (1.0 - shrink), 4)
