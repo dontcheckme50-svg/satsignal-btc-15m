@@ -1022,7 +1022,7 @@ def test_early_checkpoint_is_queued_and_graded_independently():
     ledger = PredictionLedger()
     baseline = ledger.get_scoreboard()
     ticker = "KXBTC15M-EARLY-CHECKPOINT-" + uuid.uuid4().hex[:10]
-    ledger.record_early_prediction(
+    first_id = ledger.record_early_prediction(
         contract_ticker=ticker,
         timestamp_iso="2026-11-28 12:05:00 UTC",
         epoch_ts=1_800_000_000.0,
@@ -1033,7 +1033,19 @@ def test_early_checkpoint_is_queued_and_graded_independently():
         up_prob=0.38,
         down_prob=0.62,
     )
+    duplicate_id = ledger.record_early_prediction(
+        contract_ticker=ticker,
+        timestamp_iso="2026-11-28 12:05:01 UTC",
+        epoch_ts=1_800_000_001.0,
+        seconds_remaining=599.0,
+        strike_price=100000.0,
+        signal="UP",
+        confidence=70.0,
+        up_prob=0.70,
+        down_prob=0.30,
+    )
 
+    assert duplicate_id == first_id
     assert ticker in ledger.get_unsettled_contract_tickers()
     assert ledger.settle_contract(
         ticker, settlement_price=None, official_result="UP",
