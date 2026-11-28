@@ -2123,3 +2123,23 @@ def test_structure_detector_requires_progressive_lower_highs_and_lower_lows():
         105, 110, 115, 107, 95, 100, 104, 112, 113, 111
     ] + [100, 105, 110, 102, 90, 95, 98, 104, 108, 106]
     assert EvidenceEngine._detect_structure(valid_bearish) == "BEARISH_LH_LL"
+
+
+
+def test_verified_kalshi_outcome_survives_missing_or_malformed_expiration_value():
+    ticker = "KXBTC15M-SETTLEMENT-PARSER"
+    base = {"market": {"ticker": ticker, "status": "settled", "result": "yes"}}
+
+    assert MarketDataHub._parse_verified_kalshi_settlement(base, ticker) == ("UP", None)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "expiration_value": "not-a-number"}}, ticker
+    ) == ("UP", None)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "expiration_value": "NaN"}}, ticker
+    ) == ("UP", None)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "expiration_value": "90000"}}, ticker
+    ) == ("UP", 90000.0)
+    assert MarketDataHub._parse_verified_kalshi_settlement(
+        {"market": {**base["market"], "ticker": "KXBTC15M-WRONG"}}, ticker
+    ) is None
