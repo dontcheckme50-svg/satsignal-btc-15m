@@ -489,6 +489,22 @@ class FinalDecisionEngine:
             and z_terminal is not None
         )
 
+        # Keep the dashboard's agreement label aligned with actionability.
+        # Raw engine votes may agree while the market-data contract is invalid;
+        # that is diagnostic consensus, not permission to trade or lock.
+        if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
+            agreement = "BLOCKED_CONTRACT"
+            details = ["Engine votes are diagnostic only: verified official Kalshi contract/strike unavailable."] + component_text
+        elif not inputs_fresh or weakness.feed_degraded or not brti_valid:
+            agreement = "BLOCKED_INPUTS"
+            details = ["Engine votes are diagnostic only: fresh spot, matching book, official Kalshi market, and official BRTI are all required."] + component_text
+        elif ev.brti_conflict:
+            agreement = "BLOCKED_BENCHMARK_CONFLICT"
+            details = ["Engine votes are diagnostic only: spot and official BRTI disagree across the strike."] + component_text
+        elif contract.seconds_remaining <= settings.final_lockout_seconds:
+            agreement = "BLOCKED_FINAL_WINDOW"
+            details = ["Directional decisions are disabled during the final settlement window."] + component_text
+
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
             rationale = "WAIT: Verified official Kalshi contract and strike unavailable."
         elif not inputs_fresh or weakness.feed_degraded or not brti_valid:
