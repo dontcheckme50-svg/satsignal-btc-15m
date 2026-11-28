@@ -657,7 +657,7 @@ class PredictionLedger:
                 wins = sum(int(r["won"]) for r in rows)
                 losses = len(rows) - wins
                 return len(rows), wins, losses, round((wins / len(rows)) * 100.0, 2) if rows else 0.0
-            f_n, f_wins, f_losses, f_acc = calc_forecast()
+            ff_n, ff_wins, ff_losses, ff_acc = calc_forecast()
             fb_n, fb_wins, fb_losses, fb_acc = calc_forecast("OFFICIAL_BRTI")
             ft_n, ft_wins, ft_losses, ft_acc = calc_forecast("TAPE_ONLY")
             brier_vals = [(float(r["up_prob"]) - (1.0 if r["actual_outcome"] == "UP" else 0.0)) ** 2 for r in settled_rows if r["actual_outcome"] in ("UP", "DOWN")]
@@ -671,8 +671,8 @@ class PredictionLedger:
                 final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
                 main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
                 early_accuracy_pct=e_acc,
-                forecast_scored=f_n, forecast_wins=f_wins, forecast_losses=f_losses,
-                forecast_accuracy_pct=f_acc,
+                forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
+                forecast_accuracy_pct=ff_acc,
                 forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
                 forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
                 forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
