@@ -25,6 +25,7 @@ class PredictorOrchestrator:
         self._engine_f_lock_candidate_ticker: Optional[str] = None
         self._engine_f_lock_candidate: Signal = Signal.WAIT
         self._engine_f_lock_candidate_count: int = 0
+        self._early_prediction_recorded_ticker: Optional[str] = None
         self.active_contract: Optional[ContractInfo] = None
         # A directional lock requires two consecutive one-second decisions
         # for the same official contract and direction.
@@ -149,6 +150,39 @@ class PredictorOrchestrator:
             "btc_price_at_lock": ev.live_price,
         })
 
+    def _maybe_record_early_prediction(
+        self, contract: ContractInfo, early, inputs_fresh: bool,
+        now: float, record_to_db: bool,
+    ) -> Optional[int]:
+        """Persist one fresh Early Engine vote at the 10-minute checkpoint."""
+        if not record_to_db or not inputs_fresh or not early.active_window:
+            return None
+        if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
+            return None
+        if self._early_prediction_recorded_ticker == contract.ticker:
+            return None
+        elapsed = max(0.0, 900.0 - float(contract.seconds_remaining))
+        # Capture during the final minute of Engine D's first five-minute window:
+        # elapsed 240-300s, or 11:00-10:00 remaining in a 15-minute contract.
+        if not (
+            max(0.0, float(settings.early_window_seconds) - 60.0)
+            <= elapsed <= float(settings.early_window_seconds)
+        ):
+            return None
+        result = self.ledger.record_early_prediction(
+            contract_ticker=contract.ticker,
+            timestamp_iso=iso_now(now),
+            epoch_ts=now,
+            seconds_remaining=round(contract.seconds_remaining, 1),
+            strike_price=contract.strike_price,
+            signal=early.signal.value,
+            confidence=early.confidence,
+            up_prob=early.up_prob,
+            down_prob=early.down_prob,
+        )
+        self._early_prediction_recorded_ticker = contract.ticker
+        return result
+
     def register_listener(self, cb: Callable[[DashboardSnapshot], None]) -> None:
         self._listeners.append(cb)
 
@@ -235,6 +269,7 @@ class PredictorOrchestrator:
             self.last_multi_exchange_logged_ts = 0.0
             self._reset_directional_lock_candidate()
             self._reset_engine_f_lock_candidate()
+            self._early_prediction_recorded_ticker = None
         self.active_contract = new_contract
         spot_age = safe_age_seconds(self.hub.last_spot_ts, ts)
         book_age = safe_age_seconds(self.hub.last_book_ts, ts)
@@ -338,6 +373,9 @@ class PredictorOrchestrator:
         )
         regime = self.regime_engine.analyze(ev, weakness, observed_bars)
         early = self.early_engine.analyze(ev, weakness, new_contract)
+        self._maybe_record_early_prediction(
+            new_contract, early, engine_inputs_fresh, ts, record_to_db
+        )
 
         # Engine F is a separate scoring model on the same validated market
         # inputs, not an independent exchange feed. It can vote only when the
