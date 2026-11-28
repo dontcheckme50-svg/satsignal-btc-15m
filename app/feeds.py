@@ -527,6 +527,27 @@ class MarketDataHub:
             return None
         return ts, price, qty, data["m"]
 
+    @classmethod
+    def _parse_binance_depth(cls, data):
+        if not isinstance(data, dict):
+            return None
+        ts = cls._parse_exchange_timestamp(data.get("E", data.get("T")))
+        if ts is None:
+            return None
+        try:
+            bids = [(float(price), float(size)) for price, size in data["bids"]]
+            asks = [(float(price), float(size)) for price, size in data["asks"]]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        if not bids or not asks:
+            return None
+        values = [v for level in bids + asks for v in level]
+        if not all(math.isfinite(v) and v > 0 for v in values):
+            return None
+        if max(price for price, _ in bids) >= min(price for price, _ in asks):
+            return None
+        return ts, bids, asks
+
     @staticmethod
     def _coinbase_ticker_book(msg):
         try:
@@ -683,7 +704,10 @@ class MarketDataHub:
                             if not accepted:
                                 self.mark_trade_stream_incomplete("BINANCE_SPOT")
                     elif "depth20" in stream:
-                        self.ingest_book(self._parse_exchange_timestamp(data.get("E"), now), [(float(p), float(q)) for p, q in data.get("bids", [])], [(float(p), float(q)) for p, q in data.get("asks", [])], "BINANCE_SPOT")
+                        book = self._parse_binance_depth(data)
+                        if book is not None:
+                            book_ts, bids, asks = book
+                            self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT")
             finally:
                 self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
