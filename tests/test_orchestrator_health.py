@@ -25,6 +25,8 @@ def _health_only_orchestrator():
         active_spot_source="BINANCE_SPOT",
         last_book_source="BINANCE_SPOT",
         brti_status="UNAVAILABLE",
+        last_brti_ts=0.0,
+        official_brti_price=None,
     )
     return orchestrator
 
@@ -106,6 +108,9 @@ def test_market_data_readiness_is_separate_from_worker_health():
     orchestrator.hub.last_spot_ts = now
     orchestrator.hub.last_book_ts = now
     orchestrator.hub.last_kalshi_ts = now
+    orchestrator.hub.last_brti_ts = now
+    orchestrator.hub.brti_status = "LIVE"
+    orchestrator.hub.official_brti_price = 90010.0
     orchestrator.active_contract = ContractInfo(
         ticker="KXBTC15M-HEALTH",
         strike_price=90000.0,
@@ -122,9 +127,9 @@ def test_market_data_readiness_is_separate_from_worker_health():
     assert health["health"] == "HEALTHY"
     assert health["market_data_health"] == "READY"
     assert health["market_data_ready"] is True
-    # BRTI entitlement is optional and must not make otherwise valid spot,
-    # book, and official-contract data appear unavailable.
-    assert health["official_brti_status"] == "UNAVAILABLE"
+    # Actionable market readiness includes fresh official CF Benchmarks BRTI.
+    assert health["official_brti_status"] == "LIVE"
+    assert health["official_brti_fresh"] is True
 
 
 def test_market_data_readiness_degrades_when_order_book_is_stale():
