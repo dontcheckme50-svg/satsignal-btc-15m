@@ -495,9 +495,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const yesAsk = Number(d.contract.yes_ask_dollars);
     const noBid = Number(d.contract.no_bid_dollars);
     const noAsk = Number(d.contract.no_ask_dollars);
-    const hasYesQuotes = Number.isFinite(yesBid) && Number.isFinite(yesAsk)
+    const hasYesQuotes = d.contract.yes_bid_dollars != null && d.contract.yes_ask_dollars != null
+      && Number.isFinite(yesBid) && Number.isFinite(yesAsk)
       && yesBid >= 0 && yesAsk <= 1 && yesBid <= yesAsk;
-    const hasNoQuotes = Number.isFinite(noBid) && Number.isFinite(noAsk)
+    const hasNoQuotes = d.contract.no_bid_dollars != null && d.contract.no_ask_dollars != null
+      && Number.isFinite(noBid) && Number.isFinite(noAsk)
       && noBid >= 0 && noAsk <= 1 && noBid <= noAsk;
     let kalshiYesMid = null;
     if (kalshiQuoteFresh && hasYesQuotes) kalshiYesMid = (yesBid + yesAsk) / 2;
