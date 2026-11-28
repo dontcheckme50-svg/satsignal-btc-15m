@@ -258,6 +258,8 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert 'Lock Engine F Forecast' in DASHBOARD_HTML
     assert 'id="kalshi-up-prob"' in DASHBOARD_HTML
     assert 'id="kalshi-vs-forecast"' in DASHBOARD_HTML
+    assert 'id="forecast-research-status"' in DASHBOARD_HTML
+    assert 'Independent research vote (not an actionable trade)' in DASHBOARD_HTML
     assert 'STALE / UNAVAILABLE' in DASHBOARD_HTML
 
 
