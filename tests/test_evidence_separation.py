@@ -2,6 +2,14 @@ from app.engines import EvidenceEngine
 from app.models import ContractInfo
 
 
+def _observed_price_bars(now: float, base_price: float) -> list:
+    import math
+    return [
+        (int(now - 60 + i), base_price + math.sin(i / 3.0) * 3.0 + i * 0.04, 1.0)
+        for i in range(60)
+    ]
+
+
 def _contract(open_timestamp: float, seconds_remaining: float) -> ContractInfo:
     return ContractInfo(
         ticker="TEST-BTC-15M", strike_price=90000.0,
@@ -18,13 +26,14 @@ def test_valid_brti_changes_strike_probability_not_tape_evidence_score():
     contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
     engine = EvidenceEngine()
 
-    no_brti = engine.analyze(now, 90010.0, contract, [], [], [], [])
+    bars = _observed_price_bars(now, 90010.0)
+    no_brti = engine.analyze(now, 90010.0, contract, [], bars, [], [])
     bullish_brti = engine.analyze(
-        now, 90010.0, contract, [], [], [], [],
+        now, 90010.0, contract, [], bars, [], [],
         official_brti_price=90040.0, official_brti_age_sec=0.5,
     )
     bearish_brti = engine.analyze(
-        now, 90010.0, contract, [], [], [], [],
+        now, 90010.0, contract, [], bars, [], [],
         official_brti_price=89980.0, official_brti_age_sec=0.5,
     )
 
@@ -94,13 +103,14 @@ def test_synthetic_benchmark_cannot_outweigh_fresh_official_brti():
 
     # Keep the spot/reference gap large enough to survive the engine's
     # six-decimal strike_z_score output rounding.
-    baseline = engine.analyze(now, 89000.0, contract, [], [], [], [])
+    bars = _observed_price_bars(now, 89000.0)
+    baseline = engine.analyze(now, 89000.0, contract, [], bars, [], [])
     brti_only = engine.analyze(
-        now, 89000.0, contract, [], [], [], [],
+        now, 89000.0, contract, [], bars, [], [],
         official_brti_price=91000.0, official_brti_age_sec=0.5,
     )
     both = engine.analyze(
-        now, 89000.0, contract, [], [], [], [],
+        now, 89000.0, contract, [], bars, [], [],
         official_brti_price=91000.0, official_brti_age_sec=0.5,
         synthetic_benchmark_price=87000.0,
         synthetic_benchmark_age_sec=1.0,
