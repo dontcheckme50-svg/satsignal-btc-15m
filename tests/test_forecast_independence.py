@@ -184,6 +184,55 @@ def test_engine_f_research_vote_survives_book_degradation_when_spot_and_contract
     assert report.rationale.startswith("Engine F model vote UP")
 
 
+def test_absorption_proxy_has_signed_direction_only_with_adequate_sample():
+    from app.engines import WeaknessEngine
+
+    bearish_absorption = evidence(
+        buying_pressure_pct=75.0,
+        selling_pressure_pct=25.0,
+        momentum_score=-20.0,
+        flow_sample_quality=0.8,
+        momentum_30s_available=True,
+        trade_count_60s=20,
+        trade_volume_60s=0.5,
+    )
+    bullish_absorption = evidence(
+        buying_pressure_pct=25.0,
+        selling_pressure_pct=75.0,
+        momentum_score=20.0,
+        flow_sample_quality=0.8,
+        momentum_30s_available=True,
+        trade_count_60s=20,
+        trade_volume_60s=0.5,
+    )
+    weak = WeaknessEngine()
+    bear = weak.analyze(bearish_absorption, spot_age_sec=0.2, book_age_sec=0.2)
+    bull = weak.analyze(bullish_absorption, spot_age_sec=0.2, book_age_sec=0.2)
+
+    assert bear.absorption_detected is True
+    assert bear.absorption_bias_score == -1.0
+    assert bull.absorption_detected is True
+    assert bull.absorption_bias_score == 1.0
+
+
+def test_absorption_proxy_does_not_trigger_on_unverified_low_quality_flow():
+    from app.engines import WeaknessEngine
+
+    ev = evidence(
+        buying_pressure_pct=90.0,
+        selling_pressure_pct=10.0,
+        momentum_score=-40.0,
+        flow_sample_quality=0.2,
+        momentum_30s_available=True,
+        trade_count_60s=3,
+        trade_volume_60s=0.02,
+    )
+    report = WeaknessEngine().analyze(ev, spot_age_sec=0.2, book_age_sec=0.2)
+
+    assert report.absorption_detected is False
+    assert report.absorption_bias_score == 0.0
+
+
 def test_engine_f_lock_is_persisted_and_immutable_in_supabase():
     ledger = PredictionLedger()
     ticker = "KXBTC15M-ENGINEF-" + uuid.uuid4().hex[:12]
