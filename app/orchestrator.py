@@ -237,13 +237,13 @@ class PredictorOrchestrator:
         # fresh spot, matching live book, fresh official Kalshi market, and
         # fresh official CF Benchmarks BRTI. Binance/synthetic venues cannot
         # substitute for missing official benchmark data.
-        engine_inputs_fresh = bool(
+        research_inputs_fresh = bool(
             spot_age is not None
             and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
             and book_fresh
             and official_contract_fresh
-            and brti_is_fresh
         )
+        engine_inputs_fresh = bool(research_inputs_fresh and brti_is_fresh)
         evidence_bids = list(self.hub.bids) if book_fresh else []
         evidence_asks = list(self.hub.asks) if book_fresh else []
         multi_reference = self.hub.get_multi_exchange_snapshot()
@@ -303,6 +303,7 @@ class PredictorOrchestrator:
             ev, weakness, new_contract,
             inputs_fresh=engine_inputs_fresh,
             calibration=forecast_calibration,
+            research_inputs_fresh=research_inputs_fresh,
         )
         final = self.final_engine.decide(
             ev, weakness, regime, early, new_contract,
@@ -464,8 +465,8 @@ class PredictorOrchestrator:
         }
         engine_block_status = "ACTIVE" if engine_inputs_fresh else "BLOCKED_STALE_INPUT"
         forecast_engine_status = (
-            engine_block_status
-            if not engine_inputs_fresh
+            "BLOCKED_STALE_INPUT" if not research_inputs_fresh
+            else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
             else "WAIT_INSUFFICIENT_EVIDENCE" if forecast.model_signal == Signal.WAIT
             else "ACTIVE" if forecast.signal in (Signal.UP, Signal.DOWN)
             else "WAIT_ARBITRATED"
