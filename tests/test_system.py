@@ -340,6 +340,7 @@ def test_stale_kalshi_refresh_keeps_active_official_contract_for_research_only()
     assert snapshot.contract.strike_source == "KALSHI_OFFICIAL"
     assert snapshot.engines.engine_f_forecast["input_health"]["fresh"] is False
     assert snapshot.engines.engine_f_forecast["status"] != "BLOCKED_STALE_INPUT"
+    assert snapshot.final.signal == Signal.WAIT
 
 
 def test_full_contract_cvd_contributes_directional_weight_only_when_verified():
