@@ -2223,3 +2223,29 @@ def test_coinbase_fallback_is_never_mislabelled_as_sequence_verified_cvd():
     hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "COINBASE_FALLBACK")
 
     assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+
+
+def test_weakness_engine_marks_future_dated_spot_and_book_data_degraded():
+    from app.engines import WeaknessEngine
+    ev = EvidenceEngine().analyze(
+        time.time(), 90000.0, _contract(),
+        [], [], [(89999.0, 1.0)], [(90001.0, 1.0)],
+    )
+    report = WeaknessEngine().analyze(
+        ev, spot_age_sec=-1.0, book_age_sec=-0.5, book_source_matches=True
+    )
+    assert report.feed_degraded is True
+    assert any("future-dated" in flag for flag in report.flags)
+
+
+def test_weakness_engine_discloses_partial_contract_cvd_history():
+    from app.engines import WeaknessEngine
+    ev = EvidenceEngine().analyze(
+        time.time(), 90000.0, _contract(),
+        [], [], [(89999.0, 1.0)], [(90001.0, 1.0)],
+    )
+    report = WeaknessEngine().analyze(
+        ev, spot_age_sec=0.1, book_age_sec=0.1, book_source_matches=True
+    )
+    assert any("CVD history is partial" in flag for flag in report.flags)
