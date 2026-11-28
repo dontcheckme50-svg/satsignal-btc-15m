@@ -83,12 +83,11 @@ class PredictorOrchestrator:
             self._reset_engine_f_lock_candidate()
             return existing
 
+        raw_model_signal = forecast.model_signal
         qualified = (
             inputs_fresh
-            and not weakness.feed_degraded
-            and weakness.weakness_score <= 35.0
-            and forecast.signal in (Signal.UP, Signal.DOWN)
-            and ev.signal == forecast.signal
+            and forecast.research_eligible
+            and raw_model_signal in (Signal.UP, Signal.DOWN)
             and forecast.confidence >= 60.0
             and contract.seconds_remaining > 120.0
         )
@@ -98,12 +97,12 @@ class PredictorOrchestrator:
 
         if (
             self._engine_f_lock_candidate_ticker == contract.ticker
-            and self._engine_f_lock_candidate == forecast.signal
+            and self._engine_f_lock_candidate == raw_model_signal
         ):
             self._engine_f_lock_candidate_count += 1
         else:
             self._engine_f_lock_candidate_ticker = contract.ticker
-            self._engine_f_lock_candidate = forecast.signal
+            self._engine_f_lock_candidate = raw_model_signal
             self._engine_f_lock_candidate_count = 1
 
         if self._engine_f_lock_candidate_count < 3:
@@ -113,7 +112,7 @@ class PredictorOrchestrator:
             "contract_ticker": contract.ticker,
             "timestamp_iso": iso_now(now),
             "epoch_ts": now,
-            "signal": forecast.signal.value,
+            "signal": raw_model_signal.value,
             "confidence": forecast.confidence,
             "up_prob": forecast.up_probability,
             "down_prob": forecast.down_probability,
@@ -365,7 +364,7 @@ class PredictorOrchestrator:
             ),
         })
         self._maybe_auto_lock_engine_f(
-            new_contract, forecast, ev, weakness, engine_inputs_fresh, ts, record_to_db
+            new_contract, forecast, ev, weakness, research_inputs_fresh, ts, record_to_db
         )
         self.latest_baseline_z_prob = (
             float(norm.cdf(EvidenceEngine._strike_z_score(
@@ -486,13 +485,14 @@ class PredictorOrchestrator:
             "official_contract_fresh": official_contract_fresh,
             "official_brti_fresh": brti_is_fresh,
             "fresh": engine_inputs_fresh,
+            "research_fresh": research_inputs_fresh,
         }
         engine_block_status = "ACTIVE" if engine_inputs_fresh else "BLOCKED_STALE_INPUT"
         forecast_engine_status = (
             "BLOCKED_STALE_INPUT" if not research_inputs_fresh
             else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
             else "WAIT_INSUFFICIENT_EVIDENCE" if forecast.model_signal == Signal.WAIT
-            else "ACTIVE" if forecast.signal in (Signal.UP, Signal.DOWN)
+            else "RESEARCH_READY" if forecast.research_eligible
             else "WAIT_ARBITRATED"
         )
         engines_summary = EngineStatusSummary(
@@ -533,17 +533,15 @@ class PredictorOrchestrator:
         ):
             raise ValueError("The active official Kalshi contract has changed; refresh before locking")
         health = snap.engines.engine_f_forecast.get("input_health", {})
-        if not health.get("fresh"):
-            raise ValueError("Forecast inputs, including official BRTI, are stale or degraded")
-        if snap.forecast.signal not in (Signal.UP, Signal.DOWN):
-            raise ValueError("The arbiter has not approved a unified UP/DOWN verdict")
-        if snap.final.signal != snap.forecast.signal:
-            raise ValueError("Engine E and the arbitrated Engine F verdict are not aligned")
+        if not health.get("research_fresh"):
+            raise ValueError("Engine F research inputs or official contract are stale")
+        if not snap.forecast.research_eligible or snap.forecast.model_signal not in (Signal.UP, Signal.DOWN):
+            raise ValueError("Engine F has not produced a qualified independent UP/DOWN research forecast")
         row = self.ledger.record_forecast_lock({
             "contract_ticker": snap.contract.ticker,
             "timestamp_iso": iso_now(),
             "epoch_ts": time.time(),
-            "signal": snap.forecast.signal.value,
+            "signal": snap.forecast.model_signal.value,
             "confidence": snap.forecast.confidence,
             "up_prob": snap.forecast.up_probability,
             "down_prob": snap.forecast.down_probability,
