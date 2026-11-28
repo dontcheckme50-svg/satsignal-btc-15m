@@ -256,6 +256,9 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert "serverClockOffsetMs" not in DASHBOARD_HTML
     assert 'document.getElementById("forecast-badge")' in DASHBOARD_HTML
     assert 'Lock Engine F Forecast' in DASHBOARD_HTML
+    assert 'id="kalshi-up-prob"' in DASHBOARD_HTML
+    assert 'id="kalshi-vs-forecast"' in DASHBOARD_HTML
+    assert 'STALE / UNAVAILABLE' in DASHBOARD_HTML
 
 
 @pytest.mark.asyncio
