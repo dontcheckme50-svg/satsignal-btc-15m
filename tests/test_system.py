@@ -2329,3 +2329,18 @@ def test_short_price_history_does_not_create_rsi_volatility_or_momentum():
 
 def test_constant_price_history_does_not_receive_an_artificial_volatility_floor():
     assert EvidenceEngine._compute_annualized_vol([90000.0] * 120) == 0.0
+
+
+def test_coinbase_ticker_book_parser_rejects_malformed_or_crossed_book_without_crashing():
+    good = {
+        "best_bid": "89999",
+        "best_ask": "90001",
+        "best_bid_size": "1.5",
+        "best_ask_size": "2.0",
+    }
+    assert MarketDataHub._coinbase_ticker_book(good) == (
+        [(89999.0, 1.5)], [(90001.0, 2.0)]
+    )
+    assert MarketDataHub._coinbase_ticker_book({**good, "best_bid": "bad"}) is None
+    assert MarketDataHub._coinbase_ticker_book({**good, "best_ask": "89998"}) is None
+    assert MarketDataHub._coinbase_ticker_book({k: v for k, v in good.items() if k != "best_bid"}) is None
