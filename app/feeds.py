@@ -648,7 +648,11 @@ class MarketDataHub:
                         else:
                             trade_ts, price, qty, buyer_is_maker = trade
                             self.observe_binance_aggregate_trade_id(data.get("a"))
-                            self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT")
+                            accepted = self.ingest_trade(
+                                trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT"
+                            )
+                            if not accepted:
+                                self.mark_trade_stream_incomplete("BINANCE_SPOT")
                     elif "depth20" in stream:
                         self.ingest_book(self._parse_exchange_timestamp(data.get("E"), now), [(float(p), float(q)) for p, q in data.get("bids", [])], [(float(p), float(q)) for p, q in data.get("asks", [])], "BINANCE_SPOT")
             finally:
