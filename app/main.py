@@ -333,12 +333,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
     <div class="card" id="engine-f-card">
       <h3>Engine F — Separate Forecast Model</h3>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-        <span id="forecast-badge" class="badge sig-WAIT">WAIT</span>
-        <span id="forecast-conf" class="big-val">50.0%</span>
-      </div>
-      <div class="kv"><span>UP probability</span><span id="forecast-up">50.0%</span></div>
-      <div class="kv"><span>DOWN probability</span><span id="forecast-down">50.0%</span></div>
+      <div class="kv"><span>Unified actionable verdict</span><span id="forecast-badge" class="badge sig-WAIT">WAIT</span></div>
+      <div class="kv"><span>Raw Engine F vote (diagnostic only)</span><span id="forecast-model-vote">WAIT</span></div>
+      <div class="kv"><span>Model confidence</span><span id="forecast-conf" class="big-val">50.0%</span></div>
+      <div class="kv"><span>Model UP probability</span><span id="forecast-up">50.0%</span></div>
+      <div class="kv"><span>Model DOWN probability</span><span id="forecast-down">50.0%</span></div>
       <div class="kv"><span>Settled F calibration</span><span id="forecast-calibration">0 / 30 locks</span></div>
       <div class="rationale" id="forecast-rationale">Waiting for live inputs.</div>
       <div class="kv"><span>Forecast lock</span><span id="forecast-lock-status">NOT LOCKED</span></div>
@@ -496,6 +495,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const forecastBadge = document.getElementById("forecast-badge");
     forecastBadge.textContent = forecastSignal;
     forecastBadge.className = `badge sig-${forecastSignal}`;
+    const forecastModelSignal = forecast.model_signal || "WAIT";
+    document.getElementById("forecast-model-vote").textContent = `${forecastModelSignal} · DIAGNOSTIC ONLY`;
     document.getElementById("forecast-conf").textContent = `${Number(forecast.confidence || 0).toFixed(1)}%`;
     document.getElementById("forecast-up").textContent = `${(Number(forecast.up_probability ?? 0.5)*100).toFixed(1)}%`;
     document.getElementById("forecast-down").textContent = `${(Number(forecast.down_probability ?? 0.5)*100).toFixed(1)}%`;
