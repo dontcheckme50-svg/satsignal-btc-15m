@@ -332,7 +332,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="engine-notes"></div>
     </div>
     <div class="card" id="engine-f-card">
-      <h3>Engine F — Independent Forecast</h3>
+      <h3>Engine F — Separate Forecast Model</h3>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
         <span id="forecast-badge" class="badge sig-WAIT">WAIT</span>
         <span id="forecast-conf" class="big-val">50.0%</span>
@@ -348,6 +348,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <h3>Order Flow & Microstructure</h3>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--up)">Buying Pressure</span><span id="buy-pct">50%</span></div><div class="bar-track"><div id="buy-bar" class="bar-fill-up" style="width:50%"></div></div></div>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">Selling Pressure</span><span id="sell-pct">50%</span></div><div class="bar-track"><div id="sell-bar" class="bar-fill-down" style="width:50%"></div></div></div>
+      <div class="kv"><span>Trade Sample Quality (60s)</span><span id="flow-sample">--</span></div>
       <div class="kv"><span>60s Delta / Contract CVD</span><span id="delta-cvd">--</span></div>
       <div class="kv"><span>Order-Book Imbalance</span><span id="obi-val">--</span></div>
       <div class="kv"><span>Momentum / RSI(14)</span><span id="mom-rsi">--</span></div>
@@ -511,6 +512,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("engine-notes").textContent = d.final.agreement_details.join(" • ");
     document.getElementById("buy-pct").textContent = `${d.evidence.buying_pressure_pct}%`; document.getElementById("sell-pct").textContent = `${d.evidence.selling_pressure_pct}%`;
     document.getElementById("buy-bar").style.width = `${d.evidence.buying_pressure_pct}%`; document.getElementById("sell-bar").style.width = `${d.evidence.selling_pressure_pct}%`;
+    document.getElementById("flow-sample").textContent = `${d.evidence.trade_count_60s} trades · ${Number(d.evidence.trade_volume_60s || 0).toFixed(4)} BTC · ${Math.round(Number(d.evidence.flow_sample_quality || 0)*100)}% quality`;
     document.getElementById("delta-cvd").textContent = `${d.evidence.trade_delta_60s>=0?"+":""}${d.evidence.trade_delta_60s} / ${d.evidence.cvd_contract>=0?"+":""}${d.evidence.cvd_contract} BTC`;
     document.getElementById("obi-val").textContent = d.evidence.orderbook_imbalance.toFixed(3);
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_14}`;
