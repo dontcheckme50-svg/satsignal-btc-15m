@@ -133,7 +133,7 @@ class PredictorOrchestrator:
             and kc.strike_source == "KALSHI_OFFICIAL"
             and kc.open_timestamp <= now < kc.close_timestamp
             and kalshi_age is not None
-            and kalshi_age <= 12.0
+            and 0.0 <= kalshi_age <= 12.0
         ):
             rem = max(0.0, kc.close_timestamp - now)
             cp_rem = rem % settings.checkpoint_interval_sec
@@ -213,7 +213,7 @@ class PredictorOrchestrator:
         )
         book_fresh = (
             book_age is not None
-            and book_age <= settings.stale_feed_threshold_sec
+            and 0.0 <= book_age <= settings.stale_feed_threshold_sec
             and book_source_matches
         )
         kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, ts)
@@ -354,7 +354,13 @@ class PredictorOrchestrator:
         self._maybe_auto_lock_engine_f(
             new_contract, forecast, ev, weakness, engine_inputs_fresh, ts, record_to_db
         )
-        self.latest_baseline_z_prob = float(norm.cdf(EvidenceEngine._strike_z_score(live_price, new_contract.strike_price, new_contract.seconds_remaining, ev.volatility_annualized)))
+        self.latest_baseline_z_prob = (
+            float(norm.cdf(EvidenceEngine._strike_z_score(
+                official_brti_price, new_contract.strike_price,
+                new_contract.seconds_remaining, ev.volatility_annualized,
+            )))
+            if official_brti_price is not None else 0.5
+        )
         if record_to_db and new_contract.is_official_kalshi and (self.last_logged_ts == 0.0 or ts - self.last_logged_ts >= 30.0):
             # Save changing engine state as an observation, not a scored prediction.
             observation_payload = {
