@@ -186,3 +186,33 @@ def test_market_data_readiness_degrades_when_book_source_differs_from_spot():
     assert health["market_data_ready"] is False
     assert health["order_book_source_matches_spot"] is False
 
+
+
+def test_market_data_readiness_degrades_when_official_brti_is_missing():
+    orchestrator = _health_only_orchestrator()
+    now = time.time()
+    orchestrator.last_cycle_success_ts = now
+    orchestrator.latest_snapshot = object()
+    orchestrator.hub.last_spot_ts = now
+    orchestrator.hub.last_book_ts = now
+    orchestrator.hub.last_kalshi_ts = now
+    orchestrator.hub.brti_status = "UNAVAILABLE"
+    orchestrator.hub.last_brti_ts = 0.0
+    orchestrator.hub.official_brti_price = None
+    orchestrator.active_contract = ContractInfo(
+        ticker="KXBTC15M-NO-BRTI",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+
+    health = orchestrator.get_runtime_health()
+
+    assert health["health"] == "HEALTHY"
+    assert health["market_data_health"] == "DEGRADED"
+    assert health["market_data_ready"] is False
+    assert health["official_brti_fresh"] is False
