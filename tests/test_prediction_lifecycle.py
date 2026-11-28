@@ -32,6 +32,9 @@ def _ready_hub(contract: ContractInfo, now: float, price: float = 90010.0):
     hub.last_book_source = "TEST_LIVE"
     hub.kalshi_contract = contract
     hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = price
+    hub.last_brti_ts = now
     return hub
 
 
@@ -312,7 +315,7 @@ def test_rollover_feed_outage_cannot_carry_lock_confirmation_and_recovers_once(t
     # Keep the test deterministic while preserving the production feed gate:
     # a healthy cycle is directional, but any degraded feed must produce WAIT.
     orchestrator.final_engine.decide = (
-        lambda ev, weakness, regime, early, contract, weights:
+        lambda ev, weakness, regime, early, contract, weights, **kwargs:
         _final_report(Signal.WAIT if weakness.feed_degraded else Signal.UP)
     )
 
@@ -394,7 +397,7 @@ def test_stale_market_inputs_cannot_become_directional_lock_even_if_final_engine
     stale = orchestrator.evaluate_once(now=now)
 
     assert stale is not None
-    assert stale.final.signal == Signal.UP  # the mocked engine's output is visible
+    assert stale.final.signal == Signal.WAIT  # independent interlock hides stale-input directions
     assert stale.engines.engine_e_final["status"] == "BLOCKED_STALE_INPUT"
     assert stale.engines.engine_e_final["input_health"]["fresh"] is False
     assert orchestrator._directional_lock_candidate_count == 0
