@@ -164,9 +164,24 @@ def test_engine_f_waits_when_forecast_inputs_are_degraded():
         weakness(feed_degraded=True, weakness_score=100.0),
         contract(),
         inputs_fresh=True,
+        research_inputs_fresh=False,
     )
 
     assert report.signal == Signal.WAIT
+
+
+def test_engine_f_research_vote_survives_book_degradation_when_spot_and_contract_are_valid():
+    report = ForecastEngine().forecast(
+        evidence(strike_z_score=2.5, raw_score=65.0),
+        weakness(feed_degraded=True, weakness_score=25.0),
+        contract(),
+        inputs_fresh=False,
+        research_inputs_fresh=True,
+    )
+
+    assert report.model_signal == Signal.UP
+    assert report.up_probability > 0.56
+    assert report.rationale.startswith("Engine F model vote UP")
 
 
 def test_engine_f_lock_is_persisted_and_immutable_in_supabase():
