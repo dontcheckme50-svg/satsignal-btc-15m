@@ -211,6 +211,10 @@ class Scoreboard(BaseModel):
     forecast_tape_wins: int = 0
     forecast_tape_losses: int = 0
     forecast_tape_accuracy_pct: float = 0.0
+    kalshi_market_scored: int = 0
+    kalshi_market_wins: int = 0
+    kalshi_market_losses: int = 0
+    kalshi_market_accuracy_pct: float = 0.0
     brier_score: Optional[float] = None
     waits_issued: int = 0
     trading_mode: str = "paper"
