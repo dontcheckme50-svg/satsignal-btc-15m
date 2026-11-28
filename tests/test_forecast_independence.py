@@ -289,6 +289,9 @@ def test_tape_only_research_locks_do_not_contaminate_official_brti_calibration()
         )
 
     assert ledger.get_forecast_calibration()["calibration_samples"] == 0
+    scoreboard = ledger.get_scoreboard()
+    assert scoreboard.forecast_tape_scored >= 30
+    assert scoreboard.forecast_tape_wins + scoreboard.forecast_tape_losses == scoreboard.forecast_tape_scored
 
 
 def test_engine_f_rejects_wait_locks():
