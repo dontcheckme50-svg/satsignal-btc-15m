@@ -119,6 +119,7 @@ class ForecastReport(BaseModel):
     # True only when Engine F's own research evidence supports an immutable
     # research lock; this does not grant trade/actionability permission.
     research_eligible: bool = False
+    research_mode: str = "UNAVAILABLE"
     confidence: float = 0.0
     up_probability: float = 0.5
     down_probability: float = 0.5
