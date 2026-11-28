@@ -513,11 +513,14 @@ class MarketDataHub:
             price, qty = float(data["p"]), float(data["q"])
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
-        if "T" not in data and "E" not in data:
+        # Binance's aggTrade schema provides T as the actual trade time and
+        # E as the event-publication time. Do not substitute E for T when
+        # assigning a trade to a contract or calculating contract flow.
+        if "T" not in data:
             return None
         if isinstance(data.get("a"), bool) or not isinstance(data.get("a"), int):
             return None
-        ts = cls._parse_exchange_timestamp(data.get("T", data.get("E")))
+        ts = cls._parse_exchange_timestamp(data.get("T"))
         if (
             ts is None or not math.isfinite(ts) or ts <= 0
             or ts > current + 0.5 or current - ts > 10.0
