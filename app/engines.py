@@ -94,7 +94,7 @@ class EvidenceEngine:
             -80.0, 80.0,
         ))
         sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1), volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6), synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1), volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
     def _resample_prices_to_seconds(
@@ -438,62 +438,3 @@ class FinalDecisionEngine:
             agreement_details=details,
             rationale=rationale,
         )
-
-class FinalDecisionEngine:
-    def decide(self, ev: EvidenceMetrics, weakness: WeaknessReport, regime: RegimeReport, early: EarlyPredictionReport, contract: ContractInfo, weights: dict) -> FinalDecisionReport:
-        # Use the exact strike-distance evidence produced upstream. This carries
-        # fresh official BRTI confirmation through to the final probability while
-        # retaining spot-only behavior for legacy EvidenceMetrics payloads.
-        z_terminal = (
-            float(ev.strike_z_score)
-            if ev.strike_z_score is not None and math.isfinite(float(ev.strike_z_score))
-            else EvidenceEngine._strike_z_score(
-                ev.live_price, contract.strike_price,
-                contract.seconds_remaining, ev.volatility_annualized,
-            )
-        )
-        # Probability receives one tape-derived microstructure adjustment.
-        # Early is retained as an independent directional confirmation/veto,
-        # not added again as a second copy of the same flow evidence.
-        micro_drift_z = (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
-        raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
-        shrink = min(0.70, weakness.weakness_score / 130.0)
-        up_prob = round(0.5 + (raw_up_prob - 0.5) * (1.0 - shrink), 4)
-
-        # Apply a conservative Platt calibrator fitted only from settled
-        # directional locks. Until the ledger has enough outcomes, the
-        # database supplies the identity transform (slope=1, intercept=0).
-        calibration_slope = float(np.clip(weights.get("calibration_slope", 1.0), 0.25, 2.5))
-        calibration_intercept = float(np.clip(weights.get("calibration_intercept", 0.0), -1.0, 1.0))
-        clipped_prob = float(np.clip(up_prob, 0.02, 0.98))
-        probability_logit = math.log(clipped_prob / (1.0 - clipped_prob))
-        calibrated_logit = calibration_intercept + calibration_slope * probability_logit
-        up_prob = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
-        down_prob = round(1.0 - up_prob, 4)
-        directional_votes = [s for s in (ev.signal, early.signal) if s != Signal.WAIT]
-        details: List[str] = []
-        if len(directional_votes) == 2 and directional_votes[0] == directional_votes[1]:
-            agreement = "STRONG_CONSENSUS"; details.append(f"Evidence & Early engines both confirm {directional_votes[0].value}.")
-        elif len(directional_votes) == 2:
-            agreement = "CONFLICTED"; details.append(f"Engine disagreement: Evidence={ev.signal.value} vs Early={early.signal.value}.")
-        elif len(directional_votes) == 1:
-            agreement = "PARTIAL_ALIGNMENT"; details.append(f"One engine directional ({directional_votes[0].value}), other neutral.")
-        else:
-            agreement = "CONFLICTED"; details.append("Both Evidence and Early engines report insufficient directional edge.")
-        if weakness.flags: details.extend(weakness.flags[:2])
-        confidence = round(max(up_prob, down_prob) * 100.0, 1)
-        if weakness.feed_degraded:
-            final_sig, rationale = Signal.WAIT, "WAIT: Live market feed is stale or degraded."
-        elif not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
-            final_sig, rationale = Signal.WAIT, "WAIT: Verified official Kalshi contract and strike unavailable; proxy contract is non-actionable."
-        elif contract.seconds_remaining < settings.final_lockout_seconds:
-            final_sig, rationale = Signal.WAIT, "WAIT: Final 65s settlement averaging window active; avoiding late entry."
-        elif agreement == "CONFLICTED" and len(directional_votes) == 2:
-            final_sig, rationale = Signal.WAIT, "WAIT: Independent engines disagree on direction."
-        elif confidence < regime.min_confidence_required:
-            final_sig, rationale = Signal.WAIT, f"WAIT: Calibrated probability {confidence}% below {regime.regime.value} hurdle ({regime.min_confidence_required}%)."
-        elif up_prob > 0.5:
-            final_sig, rationale = Signal.UP, f"UP ({confidence:.1f}% prob): Price ${ev.distance_from_strike:+.2f} vs strike under {regime.regime.value}."
-        else:
-            final_sig, rationale = Signal.DOWN, f"DOWN ({confidence:.1f}% prob): Price ${ev.distance_from_strike:+.2f} vs strike under {regime.regime.value}."
-        return FinalDecisionReport(signal=final_sig, confidence=confidence, up_probability=up_prob, down_probability=down_prob, agreement_status=agreement, agreement_details=details, rationale=rationale)
