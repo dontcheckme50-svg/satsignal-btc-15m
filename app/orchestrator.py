@@ -67,7 +67,12 @@ class PredictorOrchestrator:
     ) -> Optional[float]:
         """Return a two-sided, fresh Kalshi YES midpoint for benchmark scoring only."""
         age = safe_age_seconds(self.hub.last_kalshi_ts, now)
-        if age is None or age > 12.0:
+        active_market = self.hub.kalshi_contract
+        if (
+            age is None or age > 12.0
+            or active_market is None
+            or active_market.ticker != contract.ticker
+        ):
             return None
         values = (
             contract.yes_bid_dollars, contract.yes_ask_dollars,
