@@ -367,6 +367,51 @@ def test_full_contract_cvd_contributes_directional_weight_only_when_verified():
     assert verified.raw_score > partial.raw_score
 
 
+def test_live_brti_stale_kalshi_and_missing_book_still_allow_f_research_but_not_trade():
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    for index in range(60):
+        hub.ingest_trade(
+            now - 59.0 + index,
+            90000.0 + index * 10.0,
+            0.05,
+            False,
+            "BINANCE_SPOT",
+        )
+    # 40 seconds of real bars: enough for short-horizon momentum, but not
+    # enough observed span for annualized volatility / official strike z-score.
+    hub.bars_1s.clear()
+    hub.bars_1s.extend([
+        (int(now - 39.0 + index), 90000.0 + index * 15.0, 1.0)
+        for index in range(40)
+    ])
+    hub.kalshi_contract = _contract(
+        ticker="KXBTC15M-F-RESEARCH-DEGRADED",
+        open_timestamp=now - 100.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+    )
+    hub.last_kalshi_ts = now - 29.0
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now
+
+    snapshot = PredictorOrchestrator(
+        hub, PredictionLedger()
+    ).evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert snapshot.contract.is_official_kalshi is True
+    assert snapshot.evidence.volatility_history_sufficient is False
+    assert snapshot.forecast.research_mode == "TAPE_ONLY"
+    assert snapshot.forecast.model_signal in (Signal.UP, Signal.DOWN)
+    assert snapshot.engines.engine_f_forecast["input_health"]["research_fresh"] is True
+    assert snapshot.engines.engine_f_forecast["input_health"]["fresh"] is False
+    assert snapshot.final.signal == Signal.WAIT
+
+
 def test_fresh_official_brti_contributes_independent_strike_evidence():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
