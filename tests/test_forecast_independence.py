@@ -338,6 +338,38 @@ def test_tape_only_research_locks_do_not_contaminate_official_brti_calibration()
     assert scoreboard.forecast_tape_wins + scoreboard.forecast_tape_losses == scoreboard.forecast_tape_scored
 
 
+def test_forecast_scoreboard_compares_engine_f_to_fresh_kalshi_market():
+    ledger = PredictionLedger()
+    for index, outcome, market_probability in (
+        (1, "UP", 0.80),
+        (2, "DOWN", 0.20),
+    ):
+        ticker = f"KXBTC15M-MARKET-COMP-{uuid.uuid4().hex[:10]}"
+        up_prob = 0.80 if outcome == "UP" else 0.20
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": "2026-11-28 12:00:00 UTC",
+            "epoch_ts": 1795867300.0 + index,
+            "signal": outcome,
+            "forecast_mode": "OFFICIAL_BRTI",
+            "kalshi_yes_probability": market_probability,
+            "confidence": 80.0,
+            "up_prob": up_prob,
+            "down_prob": 1.0 - up_prob,
+            "strike_price": 100000.0,
+            "btc_price_at_lock": 100010.0,
+        })
+        ledger.settle_contract(
+            ticker, settlement_price=None, official_result=outcome,
+            settlement_source="KALSHI_VERIFIED",
+        )
+
+    scoreboard = ledger.get_scoreboard()
+    assert scoreboard.kalshi_market_scored >= 2
+    assert scoreboard.kalshi_market_wins >= 2
+    assert scoreboard.kalshi_market_accuracy_pct == 100.0
+
+
 def test_engine_f_rejects_wait_locks():
     ledger = PredictionLedger()
     with pytest.raises(ValueError, match="Only directional"):
