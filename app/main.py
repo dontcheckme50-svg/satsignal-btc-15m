@@ -291,6 +291,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   .bar-track { height:10px; background:#1e293b; border-radius:99px; overflow:hidden; }
   .bar-fill-up { height:100%; background:var(--up); transition:width .25s ease; }
   .bar-fill-down { height:100%; background:var(--down); transition:width .25s ease; }
+  .contribution-row { display:grid; grid-template-columns:minmax(92px,1fr) minmax(90px,1.25fr) 48px; gap:9px; align-items:center; margin:9px 0; font-size:.8rem; }
+  .contribution-label { color:var(--muted); }
+  .contribution-value { text-align:right; font-variant-numeric:tabular-nums; font-weight:700; }
+  .contribution-track { position:relative; height:9px; border-radius:99px; overflow:hidden; background:#1e293b; }
+  .contribution-track::after { content:""; position:absolute; left:50%; top:0; bottom:0; width:1px; background:#94a3b8; opacity:.85; }
+  .contribution-fill { position:absolute; top:0; height:100%; transition:all .25s ease; }
+  .contribution-fill.positive { background:var(--up); }
+  .contribution-fill.negative { background:var(--down); }
+  .contribution-fill.neutral { background:#64748b; }
   .kv { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px solid rgba(255,255,255,.04); font-size:.84rem; gap:8px; }
   .kv:last-child { border-bottom:none; } .kv span:first-child { color:var(--muted); } .kv span:last-child { font-weight:600; text-align:right; }
   .feed-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }
@@ -365,6 +374,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Momentum / RSI(14)</span><span id="mom-rsi">--</span></div>
       <div class="kv"><span>Annualized Volatility</span><span id="vol-val">--</span></div>
     </div>
+    <div class="card" id="radar-score-attribution">
+      <h3>Radar Evidence Score Attribution <span id="radar-score-signal" class="badge sig-WAIT">WAIT</span></h3>
+      <div class="kv"><span>Unclipped component total</span><span id="radar-score-unclipped">0.000</span></div>
+      <div class="kv"><span>Applied Engine A score (capped)</span><span id="radar-score-applied">0.0 / 80</span></div>
+      <div class="contribution-row"><span class="contribution-label">Trade pressure</span><div class="contribution-track"><div id="radar-pressure-fill" class="contribution-fill neutral"></div></div><span id="radar-pressure-value" class="contribution-value">0.000</span></div>
+      <div class="contribution-row"><span class="contribution-label">Order book</span><div class="contribution-track"><div id="radar-orderbook-fill" class="contribution-fill neutral"></div></div><span id="radar-orderbook-value" class="contribution-value">0.000</span></div>
+      <div class="contribution-row"><span class="contribution-label">Large orders</span><div class="contribution-track"><div id="radar-large-fill" class="contribution-fill neutral"></div></div><span id="radar-large-value" class="contribution-value">0.000</span></div>
+      <div class="contribution-row"><span class="contribution-label">Momentum</span><div class="contribution-track"><div id="radar-momentum-fill" class="contribution-fill neutral"></div></div><span id="radar-momentum-value" class="contribution-value">0.000</span></div>
+      <div class="contribution-row"><span class="contribution-label">Verified CVD</span><div class="contribution-track"><div id="radar-cvd-fill" class="contribution-fill neutral"></div></div><span id="radar-cvd-value" class="contribution-value">0.000</span></div>
+      <div class="rationale" id="radar-score-notes">Waiting for live evidence.</div>
+      <div class="rationale">These bars expose the existing Engine A formula; they do not change its weights. Delta is not scored twice because it is derived from the same aggressive trade volumes as pressure. RSI and price structure remain contextual inputs, not additions to this raw score.</div>
+    </div>
   </div>
   <div class="grid">
     <div class="card">
@@ -429,6 +450,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <script>
   const fmtUSD = (v) => v == null ? "--" : "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2});
   const sigBadge = (s) => `<span class="badge sig-${s}" style="padding:2px 7px;font-size:.74rem;">${s}</span>`;
+  function setRadarContribution(key, rawValue, maxAbs) {
+    const value = Number(rawValue || 0);
+    const safeValue = Number.isFinite(value) ? value : 0;
+    const extent = Math.min(50, Math.abs(safeValue) / maxAbs * 50);
+    const fill = document.getElementById(`radar-${key}-fill`);
+    fill.style.left = safeValue < 0 ? `${50 - extent}%` : "50%";
+    fill.style.width = `${extent}%`;
+    fill.className = `contribution-fill ${safeValue > 0 ? "positive" : safeValue < 0 ? "negative" : "neutral"}`;
+    document.getElementById(`radar-${key}-value`).textContent = `${safeValue > 0 ? "+" : ""}${safeValue.toFixed(3)}`;
+  }
   const fmtClock = (sec) => { const s = Math.max(0, Math.floor(sec || 0)); return `${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`; };
   // Contract timers run from absolute server timestamps and a monotonic local
   // clock. The server anchor is refreshed independently; WebSocket snapshots
@@ -590,6 +621,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
       : "N/A — history building";
+    const radarComponents = d.evidence;
+    const radarSignal = document.getElementById("radar-score-signal");
+    radarSignal.textContent = radarComponents.signal || "WAIT";
+    radarSignal.className = `badge sig-${radarComponents.signal || "WAIT"}`;
+    document.getElementById("radar-score-unclipped").textContent = `${Number(radarComponents.raw_score_unclipped || 0) > 0 ? "+" : ""}${Number(radarComponents.raw_score_unclipped || 0).toFixed(3)}`;
+    document.getElementById("radar-score-applied").textContent = `${Number(radarComponents.raw_score || 0).toFixed(1)} / 80`;
+    setRadarContribution("pressure", radarComponents.pressure_score_component, 30);
+    setRadarContribution("orderbook", radarComponents.orderbook_score_component, 16.25);
+    setRadarContribution("large", radarComponents.large_order_score_component, 8.75);
+    setRadarContribution("momentum", radarComponents.momentum_score_component, 25);
+    setRadarContribution("cvd", radarComponents.cvd_score_component, 10);
+    document.getElementById("radar-score-notes").textContent =
+      `Pressure sample ${Math.round(Number(radarComponents.flow_sample_quality || 0)*100)}% · ${radarComponents.cvd_contract_complete ? "CVD complete" : "CVD partial — zero score contribution"} · ${radarComponents.momentum_30s_available ? "momentum observed" : "momentum history insufficient"}`;
     document.getElementById("sb-mode").textContent = d.scoreboard.trading_mode.toUpperCase();
     const pnlSign = d.scoreboard.realized_pnl_usd >= 0 ? "+" : "";
     document.getElementById("sb-pnl").textContent = `${fmtUSD(d.scoreboard.bankroll_usd)} (${pnlSign}${fmtUSD(d.scoreboard.realized_pnl_usd)})`;
