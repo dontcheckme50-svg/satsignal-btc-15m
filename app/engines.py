@@ -152,15 +152,22 @@ class EvidenceEngine:
         # Evidence raw_score is deliberately tape/microstructure-only.
         # Strike distance (including official BRTI) is supplied separately to
         # FinalDecisionEngine; mixing it here would count location twice.
-        raw_score = float(np.clip(
-            ((buy_pct - 50.0) / 50.0) * 30.0 * flow_sample_quality
-            + (0.65 * obi + 0.35 * large_bias) * 25.0
-            + (mom_score / 100.0) * 25.0
-            + cvd_bias_score * 10.0,
-            -80.0, 80.0,
-        ))
+        # Keep the established score weights unchanged, but expose each term
+        # separately for Radar attribution and regression testing. Delta is not
+        # added as a separate term because it is derived from the same 60s
+        # aggressor volumes as buying/selling pressure.
+        pressure_component = ((buy_pct - 50.0) / 50.0) * 30.0 * flow_sample_quality
+        orderbook_component = (0.65 * obi) * 25.0
+        large_order_component = (0.35 * large_bias) * 25.0
+        momentum_component = (mom_score / 100.0) * 25.0
+        cvd_component = cvd_bias_score * 10.0
+        raw_score_unclipped = (
+            pressure_component + orderbook_component + large_order_component
+            + momentum_component + cvd_component
+        )
+        raw_score = float(np.clip(raw_score_unclipped, -80.0, 80.0))
         sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, pressure_score_component=round(pressure_component, 3), orderbook_score_component=round(orderbook_component, 3), large_order_score_component=round(large_order_component, 3), momentum_score_component=round(momentum_component, 3), cvd_score_component=round(cvd_component, 3), raw_score_unclipped=round(raw_score_unclipped, 3), trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
     def _resample_prices_to_seconds(
