@@ -50,6 +50,11 @@ class EvidenceMetrics(BaseModel):
     structure_bias: str
     raw_score: float
     signal: Signal
+    # Quality of the 60-second aggressive trade sample; 0..1. This prevents
+    # small-sample buy/sell percentages from being treated as decisive flow.
+    trade_count_60s: int = 0
+    trade_volume_60s: float = 0.0
+    flow_sample_quality: float = 0.0
     official_brti_price: Optional[float] = None
     official_brti_age_seconds: Optional[float] = None
     brti_distance_from_strike: Optional[float] = None
