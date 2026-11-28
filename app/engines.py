@@ -115,7 +115,7 @@ class EvidenceEngine:
             -80.0, 80.0,
         ))
         sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1), volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=round(ann_vol, 4), orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
     def _resample_prices_to_seconds(
@@ -292,8 +292,8 @@ class EarlyPredictionEngine:
         up_prob = round(float(np.clip(norm.cdf(early_logit), 0.05, 0.95)), 4)
         down_prob = round(1.0 - up_prob, 4)
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
-        if weakness.feed_degraded or not ev.volatility_history_sufficient or confidence < 55.0:
-            sig, rationale = Signal.WAIT, "Early flow or active-contract volatility history is insufficient, or market feeds are degraded."
+        if weakness.feed_degraded or not ev.momentum_30s_available or ev.flow_sample_quality < 0.5 or confidence < 55.0:
+            sig, rationale = Signal.WAIT, "Early flow sample or 30-second momentum history is insufficient, or market feeds are degraded."
         elif up_prob > 0.5:
             sig, rationale = Signal.UP, (
                 f"Independent early tape evidence favors upside "
@@ -335,15 +335,16 @@ class ForecastEngine:
         rationale = "WAIT: Engine F has no valid market evidence."
 
         brti_age = ev.official_brti_age_seconds
-        brti_valid = (
+        brti_feed_valid = (
             ev.official_brti_price is not None
             and math.isfinite(float(ev.official_brti_price))
             and float(ev.official_brti_price) > 0
             and brti_age is not None
             and math.isfinite(float(brti_age))
             and 0.0 <= float(brti_age) <= settings.stale_feed_threshold_sec
-            and z is not None
         )
+        brti_probability_valid = brti_feed_valid and z is not None and ev.volatility_history_sufficient
+        directional_research_allowed = False
         contract_valid = bool(
             contract.is_official_kalshi
             and contract.strike_source == "KALSHI_OFFICIAL"
@@ -356,7 +357,7 @@ class ForecastEngine:
         # requires the complete official input contract before UP/DOWN can pass.
         if not research_inputs_fresh or not contract_valid:
             rationale = "WAIT: Engine F research inputs or official contract are not fresh."
-        elif brti_valid and inputs_fresh and not weakness.feed_degraded:
+        elif brti_probability_valid and inputs_fresh and not weakness.feed_degraded:
             raw = 0.65 * z + 0.35 * (float(ev.raw_score) / 100.0)
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
@@ -372,7 +373,8 @@ class ForecastEngine:
             up = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
             calibration_samples = int(calibration.get("calibration_samples", 0))
             rationale_prefix = "Engine F model vote"
-        elif not brti_valid:
+        elif not brti_feed_valid:
+            directional_research_allowed = True
             # No BRTI: use only observed tape/microstructure for research.
             # Do not apply BRTI-trained calibration to this different model.
             flow_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
@@ -388,23 +390,30 @@ class ForecastEngine:
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 160.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
             rationale_prefix = "Engine F tape-only research vote (NOT ACTIONABLE: official BRTI unavailable)"
+        elif brti_feed_valid and not brti_probability_valid:
+            rationale = "WAIT: Official BRTI is fresh, but observed volatility history is insufficient for a strike probability."
         else:
             rationale = "WAIT: Engine F has degraded or stale official market inputs."
 
-        down = round(1.0 - up, 4)
-        confidence = round(max(up, down) * 100.0, 1)
-        if up >= 0.56:
-            model_signal = Signal.UP
-            rationale = f"{rationale_prefix} UP ({confidence:.1f}%): observed market evidence."
-        elif up <= 0.44:
-            model_signal = Signal.DOWN
-            rationale = f"{rationale_prefix} DOWN ({confidence:.1f}%): observed market evidence."
+        if directional_research_allowed or (brti_probability_valid and inputs_fresh and not weakness.feed_degraded):
+            down = round(1.0 - up, 4)
+            confidence = round(max(up, down) * 100.0, 1)
+            if up >= 0.56:
+                model_signal = Signal.UP
+                rationale = f"{rationale_prefix} UP ({confidence:.1f}%): observed market evidence."
+            elif up <= 0.44:
+                model_signal = Signal.DOWN
+                rationale = f"{rationale_prefix} DOWN ({confidence:.1f}%): observed market evidence."
+            else:
+                rationale = (
+                    "WAIT: Engine F edge is below its directional threshold."
+                    if brti_feed_valid else
+                    "WAIT: BRTI unavailable and tape-only evidence has no directional edge."
+                )
         else:
-            rationale = (
-                "WAIT: Engine F edge is below its directional threshold."
-                if brti_valid else
-                "WAIT: BRTI unavailable and tape-only evidence has no directional edge."
-            )
+            up = down = 0.5
+            confidence = 50.0
+            model_signal = Signal.WAIT
 
         return ForecastReport(
             signal=model_signal,
@@ -499,14 +508,19 @@ class FinalDecisionEngine:
         final_sig = Signal.WAIT
         rationale = "WAIT: No single direction is supported by all required engines."
         brti_age = ev.official_brti_age_seconds
-        brti_valid = (
+        brti_feed_valid = (
             ev.official_brti_price is not None
             and math.isfinite(float(ev.official_brti_price))
             and float(ev.official_brti_price) > 0
             and brti_age is not None
             and math.isfinite(float(brti_age))
             and 0.0 <= float(brti_age) <= settings.stale_feed_threshold_sec
-            and z_terminal is not None
+        )
+        volatility_probability_ready = (
+            brti_feed_valid and z_terminal is not None
+            and ev.volatility_history_sufficient
+            and math.isfinite(float(ev.volatility_annualized))
+            and float(ev.volatility_annualized) > 0
         )
 
         # Keep the dashboard's agreement label aligned with actionability.
@@ -515,9 +529,12 @@ class FinalDecisionEngine:
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
             agreement = "BLOCKED_CONTRACT"
             details = ["Engine votes are diagnostic only: verified official Kalshi contract/strike unavailable."] + component_text
-        elif not inputs_fresh or weakness.feed_degraded or not brti_valid:
+        elif not inputs_fresh or weakness.feed_degraded or not brti_feed_valid:
             agreement = "BLOCKED_INPUTS"
             details = ["Engine votes are diagnostic only: fresh spot, matching book, official Kalshi market, and official BRTI are all required."] + component_text
+        elif not volatility_probability_ready:
+            agreement = "BLOCKED_VOLATILITY_HISTORY"
+            details = ["Official BRTI is fresh, but active-contract volatility history is insufficient for a directional probability."] + component_text
         elif ev.brti_conflict:
             agreement = "BLOCKED_BENCHMARK_CONFLICT"
             details = ["Engine votes are diagnostic only: spot and official BRTI disagree across the strike."] + component_text
@@ -527,8 +544,10 @@ class FinalDecisionEngine:
 
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
             rationale = "WAIT: Verified official Kalshi contract and strike unavailable."
-        elif not inputs_fresh or weakness.feed_degraded or not brti_valid:
+        elif not inputs_fresh or weakness.feed_degraded or not brti_feed_valid:
             rationale = "WAIT: Live inputs are stale or degraded (or missing); official BRTI cannot be substituted."
+        elif not volatility_probability_ready:
+            rationale = "WAIT: Official BRTI is available, but observed active-contract volatility history is insufficient."
         elif ev.brti_conflict:
             rationale = "WAIT: Primary spot and official BRTI disagree across the contract strike."
         elif contract.seconds_remaining <= settings.final_lockout_seconds:
