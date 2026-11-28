@@ -122,6 +122,8 @@ class MarketDataHub:
         # or Binance/Coinbase reconnect makes the current contract's CVD partial.
         self.trade_stream_source: str = "NONE"
         self.trade_stream_connected_since_ts: Optional[float] = None
+        self.trade_stream_integrity_ok: bool = False
+        self._last_binance_aggregate_trade_id: Optional[int] = None
         self.bars_1s: Deque[Tuple[int, float, float]] = deque(maxlen=3600)
         self._current_sec: int = 0
         self._current_sec_vol: float = 0.0
@@ -232,11 +234,32 @@ class MarketDataHub:
     def mark_trade_stream_connected(self, source: str, now: Optional[float] = None) -> None:
         self.trade_stream_source = str(source or "NONE")
         self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
+        # Only Binance aggregate-trade IDs are used as a strict sequence
+        # integrity check. Coinbase fallback remains usable market data,
+        # but is not labelled as fully verified contract CVD history.
+        self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
+        self._last_binance_aggregate_trade_id = None
+
+    def mark_trade_stream_incomplete(self, source: str) -> None:
+        if self.trade_stream_source == source:
+            self.trade_stream_integrity_ok = False
+
+    def observe_binance_aggregate_trade_id(self, trade_id) -> bool:
+        if isinstance(trade_id, bool) or not isinstance(trade_id, int) or trade_id < 0:
+            self.mark_trade_stream_incomplete("BINANCE_SPOT")
+            return False
+        previous = self._last_binance_aggregate_trade_id
+        if previous is not None and trade_id != previous + 1:
+            self.mark_trade_stream_incomplete("BINANCE_SPOT")
+        self._last_binance_aggregate_trade_id = trade_id
+        return self.trade_stream_integrity_ok
 
     def mark_trade_stream_disconnected(self, source: str) -> None:
         if self.trade_stream_source == source:
             self.trade_stream_source = "NONE"
             self.trade_stream_connected_since_ts = None
+            self.trade_stream_integrity_ok = False
+            self._last_binance_aggregate_trade_id = None
 
     def is_contract_cvd_history_complete(self, contract_open_ts: float, now: Optional[float] = None) -> bool:
         """Whether the in-memory trade tape can represent the full active-contract CVD."""
@@ -252,6 +275,7 @@ class MarketDataHub:
             connected_since is None
             or not math.isfinite(float(connected_since))
             or float(connected_since) > opened
+            or not self.trade_stream_integrity_ok
             or self.trade_stream_source != self.active_spot_source
         ):
             return False
@@ -619,8 +643,11 @@ class MarketDataHub:
                     stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
                     if "aggTrade" in stream:
                         trade = self._parse_binance_agg_trade(data, now)
-                        if trade is not None:
+                        if trade is None:
+                            self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                        else:
                             trade_ts, price, qty, buyer_is_maker = trade
+                            self.observe_binance_aggregate_trade_id(data.get("a"))
                             self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT")
                     elif "depth20" in stream:
                         self.ingest_book(self._parse_exchange_timestamp(data.get("E"), now), [(float(p), float(q)) for p, q in data.get("bids", [])], [(float(p), float(q)) for p, q in data.get("asks", [])], "BINANCE_SPOT")
@@ -638,7 +665,9 @@ class MarketDataHub:
                     msg, now = json.loads(raw), time.time()
                     if msg.get("type") == "match":
                         trade = self._parse_coinbase_match(msg, now)
-                        if trade is not None:
+                        if trade is None:
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                        else:
                             trade_ts, price, qty, buyer_is_maker = trade
                             self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
                     elif msg.get("type") == "ticker":
