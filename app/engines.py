@@ -434,40 +434,35 @@ class FinalDecisionEngine:
         components.append(("Forecast", forecast_signal))
         component_text = [f"{name}={signal.value}" for name, signal in components]
 
-        # Evidence and F are the two core directional engines. Early is a
-        # time-bounded veto when it detects an opposing direction; a neutral
-        # Early reading is not fabricated into a counter-signal.
+        # Evidence and Forecast are the core engines. During the configured
+        # early window, Engine D is also required to cast the same directional
+        # vote. A neutral WAIT is insufficient evidence, not silent approval.
         core_agrees = (
             ev.signal in (Signal.UP, Signal.DOWN)
             and forecast_signal in (Signal.UP, Signal.DOWN)
             and ev.signal == forecast_signal
         )
-        early_opposes = bool(
-            early.active_window
-            and early.signal in (Signal.UP, Signal.DOWN)
-            and core_agrees
-            and early.signal != ev.signal
-        )
-        core_conflicts = (
-            ev.signal in (Signal.UP, Signal.DOWN)
-            and forecast_signal in (Signal.UP, Signal.DOWN)
-            and ev.signal != forecast_signal
-        )
-        has_opposing_votes = core_conflicts or early_opposes
-        actionable_consensus = core_agrees and not early_opposes
+        early_required_but_neutral = early.active_window and early.signal == Signal.WAIT
+        directional_votes = [
+            signal for signal in (ev.signal, forecast_signal, early.signal if early.active_window else Signal.WAIT)
+            if signal in (Signal.UP, Signal.DOWN)
+        ]
+        has_opposing_votes = len(set(directional_votes)) > 1
+        early_agrees = not early.active_window or early.signal == ev.signal
+        actionable_consensus = core_agrees and early_agrees
 
-        if actionable_consensus and early.active_window and early.signal == ev.signal:
+        if actionable_consensus and early.active_window:
             agreement = "STRONG_CONSENSUS"
             details = ["Evidence, Early, and Forecast engines agree: " + ev.signal.value + "."]
-        elif actionable_consensus and early.active_window and early.signal == Signal.WAIT:
-            agreement = "CORE_CONSENSUS_EARLY_NEUTRAL"
-            details = ["Evidence and Forecast agree: " + ev.signal.value + "; Early is neutral, not opposed."]
         elif actionable_consensus:
             agreement = "STRONG_CONSENSUS"
             details = ["Evidence and Forecast agree: " + ev.signal.value + "."]
         elif has_opposing_votes:
             agreement = "CONFLICTED"
             details = ["Opposing directional engine votes; arbiter withheld a directional verdict."]
+        elif early_required_but_neutral:
+            agreement = "INSUFFICIENT_EARLY_EVIDENCE"
+            details = ["Engine D is active but has no directional vote; all active engines must agree."]
         else:
             agreement = "INSUFFICIENT_EVIDENCE"
             details = ["Evidence or Forecast lacks a directional vote; arbiter withheld a verdict."]
