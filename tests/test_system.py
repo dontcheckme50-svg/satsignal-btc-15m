@@ -2344,3 +2344,41 @@ def test_coinbase_ticker_book_parser_rejects_malformed_or_crossed_book_without_c
     assert MarketDataHub._coinbase_ticker_book({**good, "best_bid": "bad"}) is None
     assert MarketDataHub._coinbase_ticker_book({**good, "best_ask": "89998"}) is None
     assert MarketDataHub._coinbase_ticker_book({k: v for k, v in good.items() if k != "best_bid"}) is None
+
+
+def test_clustered_recent_observations_do_not_masquerade_as_full_minute_volatility():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 150.0, close_timestamp=now + 750.0)
+    # Thirty distinct one-second observations, but all concentrated in the
+    # final thirty seconds of the nominal 60-second volatility window.
+    clustered = [
+        (int(now - 30 + i), 90000.0 + ((i % 4) * 0.5) + i * 0.02, 1.0)
+        for i in range(30)
+    ]
+    ev = EvidenceEngine().analyze(
+        now, 90001.0, contract, [], clustered, [], [],
+        official_brti_price=90005.0, official_brti_age_sec=0.5,
+    )
+
+    assert ev.volatility_observed_bars == 30
+    assert ev.volatility_observed_span_seconds == 29.0
+    assert ev.volatility_history_sufficient is False
+    assert ev.strike_z_score is None
+    assert ev.momentum_30s_available is True
+
+
+def test_observed_history_windows_require_recent_timestamp_coverage():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 180.0, close_timestamp=now + 720.0)
+    # Older history has enough points and span, but no current trade-bar
+    # observation in the final feed-freshness interval.
+    old = [
+        (int(now - 90 + i * 2), 90000.0 + i * 0.1, 1.0)
+        for i in range(30)
+    ]
+    ev = EvidenceEngine().analyze(
+        now, 90005.0, contract, [], old, [], [],
+        official_brti_price=90010.0, official_brti_age_sec=0.5,
+    )
+    assert ev.volatility_history_sufficient is False
+    assert ev.momentum_30s_available is False
