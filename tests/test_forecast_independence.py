@@ -500,6 +500,24 @@ def test_engine_f_auto_lock_does_not_persist_during_observation_only_evaluation(
         ) is None
     assert ledger.write_count == 0
 
+def test_kalshi_market_midpoint_is_saved_only_from_fresh_valid_two_sided_quotes():
+    now = 1_800_000_000.0
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.hub = SimpleNamespace(last_kalshi_ts=now)
+    yes_contract = contract().model_copy(update={
+        "yes_bid_dollars": 0.60, "yes_ask_dollars": 0.80,
+    })
+    no_contract = contract().model_copy(update={
+        "no_bid_dollars": 0.20, "no_ask_dollars": 0.40,
+    })
+
+    assert orchestrator._fresh_kalshi_yes_probability(yes_contract, now) == 0.70
+    assert orchestrator._fresh_kalshi_yes_probability(no_contract, now) == 0.70
+
+    orchestrator.hub.last_kalshi_ts = now - 30.0
+    assert orchestrator._fresh_kalshi_yes_probability(yes_contract, now) is None
+
+
 def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus():
     from types import SimpleNamespace
 
