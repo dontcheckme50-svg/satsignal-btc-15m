@@ -108,6 +108,7 @@ class ForecastReport(BaseModel):
     up_probability: float = 0.5
     down_probability: float = 0.5
     rationale: str = "Forecast engine warming up"
+    calibration_samples: int = 0
     locked: bool = False
     locked_signal: Optional[Signal] = None
     locked_at_iso: Optional[str] = None
