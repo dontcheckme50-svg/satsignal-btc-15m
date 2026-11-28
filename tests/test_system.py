@@ -2386,3 +2386,57 @@ def test_observed_history_windows_require_recent_timestamp_coverage():
     )
     assert ev.volatility_history_sufficient is False
     assert ev.momentum_30s_available is False
+
+
+def test_trade_flow_window_requires_continuous_fresh_binance_source_for_full_window():
+    hub = MarketDataHub()
+    now = 1_000_000.0
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 90.0)
+    hub.trade_stream_integrity_ok = True
+    hub._first_binance_aggregate_trade_ts = now - 90.0
+    hub._last_binance_aggregate_trade_id = 500
+    hub.active_spot_source = "BINANCE_SPOT"
+    hub.active_spot_source_since_ts = now - 90.0
+    hub.last_spot_ts = now - 1.0
+
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is True
+
+    hub.mark_trade_stream_incomplete("BINANCE_SPOT")
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 15.0)
+    hub.active_spot_source_since_ts = now - 15.0
+    hub.last_spot_ts = now - 1.0
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+
+def test_trade_flow_window_is_not_verified_on_coinbase_fallback_or_stale_spot():
+    hub = MarketDataHub()
+    now = 1_000_000.0
+    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=now - 90.0)
+    hub.active_spot_source = "COINBASE_FALLBACK"
+    hub.active_spot_source_since_ts = now - 90.0
+    hub.last_spot_ts = now - 1.0
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+    hub.mark_trade_stream_connected("BINANCE_SPOT", now=now - 90.0)
+    hub.trade_stream_integrity_ok = True
+    hub.active_spot_source = "BINANCE_SPOT"
+    hub.active_spot_source_since_ts = now - 90.0
+    hub.last_spot_ts = now - settings.stale_feed_threshold_sec - 1.0
+    assert hub.is_trade_flow_window_complete(60.0, now=now) is False
+
+
+def test_unverified_trade_flow_remains_visible_but_has_no_directional_sample_weight():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 120.0, close_timestamp=now + 780.0)
+    trades = [(now - offset, 90010.0, 0.02, False) for offset in range(5)]
+    ev = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], [],
+        trade_flow_history_complete=False,
+    )
+    assert ev.trade_count_60s == 5
+    assert ev.buying_pressure_pct == 100.0
+    assert ev.trade_flow_history_complete is False
+    assert ev.flow_sample_quality == 0.0
+    assert ev.signal == Signal.WAIT
