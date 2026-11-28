@@ -294,6 +294,7 @@ class ForecastEngine:
         contract: ContractInfo,
         inputs_fresh: bool = False,
         calibration: Optional[dict] = None,
+        research_inputs_fresh: bool = False,
     ) -> ForecastReport:
         z = (
             float(ev.strike_z_score)
@@ -303,7 +304,7 @@ class ForecastEngine:
         model_signal = Signal.WAIT
         up = down = 0.5
         confidence = 50.0
-        rationale = "WAIT: Engine F has no valid official benchmark evidence."
+        rationale = "WAIT: Engine F has no valid market evidence."
 
         brti_age = ev.official_brti_age_seconds
         brti_valid = (
@@ -320,19 +321,20 @@ class ForecastEngine:
             and contract.strike_source == "KALSHI_OFFICIAL"
             and contract.seconds_remaining > settings.final_lockout_seconds
         )
-        if not inputs_fresh or not contract_valid or not brti_valid or weakness.feed_degraded:
-            rationale = "WAIT: Engine F requires fresh spot, matching book, official Kalshi contract, and fresh official BRTI."
-        else:
-            # F remains a separate model vote, but its location reference is
-            # exclusively official BRTI. It never reconstructs a missing value
-            # from spot or a synthetic multi-venue estimate.
+
+        # Keep Engine F's research calculation alive when only official BRTI is
+        # unavailable. This is a tape-only diagnostic vote, never an actionable
+        # replacement for the official benchmark. The central arbiter still
+        # requires the complete official input contract before UP/DOWN can pass.
+        if not research_inputs_fresh or not contract_valid:
+            rationale = "WAIT: Engine F research inputs or official contract are not fresh."
+        elif brti_valid and inputs_fresh and not weakness.feed_degraded:
             raw = 0.65 * z + 0.35 * (float(ev.raw_score) / 100.0)
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
 
-            # Calibrate F only from its own settled Forecast Locks. Before
-            # 30 verified outcomes, the database supplies the identity map.
+            # Calibration is trained on official-BRTI forecast locks only.
             calibration = calibration or {}
             slope = float(np.clip(calibration.get("calibration_slope", 1.0), 0.25, 2.5))
             intercept = float(np.clip(calibration.get("calibration_intercept", 0.0), -1.0, 1.0))
@@ -340,16 +342,38 @@ class ForecastEngine:
             probability_logit = math.log(clipped_up / (1.0 - clipped_up))
             calibrated_logit = intercept + slope * probability_logit
             up = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
-            down = round(1.0 - up, 4)
-            confidence = round(max(up, down) * 100.0, 1)
-            if up >= 0.56:
-                model_signal = Signal.UP
-                rationale = f"Engine F model vote UP ({confidence:.1f}%): official BRTI strike-distance plus tape evidence."
-            elif up <= 0.44:
-                model_signal = Signal.DOWN
-                rationale = f"Engine F model vote DOWN ({confidence:.1f}%): official BRTI strike-distance plus tape evidence."
-            else:
-                rationale = "WAIT: Engine F edge is below its directional threshold."
+            rationale_prefix = "Engine F model vote"
+        else:
+            # No BRTI: use only observed tape/microstructure for research.
+            # Do not apply BRTI-trained calibration to this different model.
+            flow_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
+            flow_component = math.tanh(ev.trade_delta_60s / flow_scale) * ev.flow_sample_quality
+            raw = (
+                0.50 * (float(ev.raw_score) / 100.0)
+                + 0.30 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
+                + 0.20 * flow_component
+            )
+            probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
+            # BRTI absence is a disclosure/quality penalty, not permission to
+            # pretend another price feed is the official benchmark.
+            shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 160.0))
+            up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
+            rationale_prefix = "Engine F tape-only research vote (NOT ACTIONABLE: official BRTI unavailable)"
+
+        down = round(1.0 - up, 4)
+        confidence = round(max(up, down) * 100.0, 1)
+        if up >= 0.56:
+            model_signal = Signal.UP
+            rationale = f"{rationale_prefix} UP ({confidence:.1f}%): observed market evidence."
+        elif up <= 0.44:
+            model_signal = Signal.DOWN
+            rationale = f"{rationale_prefix} DOWN ({confidence:.1f}%): observed market evidence."
+        else:
+            rationale = (
+                "WAIT: Engine F edge is below its directional threshold."
+                if brti_valid else
+                "WAIT: BRTI unavailable and tape-only evidence has no directional edge."
+            )
 
         return ForecastReport(
             signal=model_signal,
