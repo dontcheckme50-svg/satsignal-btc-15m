@@ -488,10 +488,11 @@ class PredictorOrchestrator:
         engine_block_status = "ACTIVE" if engine_inputs_fresh else "BLOCKED_STALE_INPUT"
         forecast_engine_status = (
             "BLOCKED_STALE_INPUT" if not research_inputs_fresh
-            else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
             else "WAIT_INSUFFICIENT_EVIDENCE" if forecast.model_signal == Signal.WAIT
+            else "TAPE_ONLY_RESEARCH_READY" if forecast.research_eligible and forecast.research_mode == "TAPE_ONLY"
             else "RESEARCH_READY" if forecast.research_eligible
-            else "WAIT_ARBITRATED"
+            else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
+            else "WAIT_BELOW_RESEARCH_THRESHOLD"
         )
         engines_summary = EngineStatusSummary(
             engine_a_evidence={"status": engine_block_status, "signal": ev.signal.value, "raw_score": ev.raw_score, "structure": ev.structure_bias, "input_health": engine_input_health},
@@ -499,7 +500,7 @@ class PredictorOrchestrator:
             engine_c_regime={"status": engine_block_status, "regime": regime.regime.value, "min_confidence_required": regime.min_confidence_required, "chop_index": regime.chop_index, "input_health": engine_input_health},
             engine_d_early={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else ("ACTIVE_WINDOW" if early.active_window else "MONITORING"), "signal": early.signal.value, "confidence": early.confidence, "input_health": engine_input_health},
             engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": final.signal.value, "confidence": final.confidence, "agreement": final.agreement_status, "input_health": engine_input_health},
-            engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
+            engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "research_eligible": forecast.research_eligible, "research_mode": forecast.research_mode, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
         )
         stored_forecast_lock = self.ledger.get_forecast_lock(new_contract.ticker) if new_contract.is_official_kalshi else None
         if stored_forecast_lock:
