@@ -305,8 +305,8 @@ def test_engine_f_auto_locks_after_three_qualified_evaluations_and_persists_immu
     orchestrator = _auto_lock_orchestrator(ledger)
     ev = evidence(signal=Signal.UP)
     report = ForecastReport(
-        signal=Signal.UP, confidence=64.0,
-        up_probability=0.64, down_probability=0.36,
+        signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True,
+        confidence=64.0, up_probability=0.64, down_probability=0.36,
     )
 
     assert orchestrator._maybe_auto_lock_engine_f(
@@ -323,8 +323,8 @@ def test_engine_f_auto_locks_after_three_qualified_evaluations_and_persists_immu
     assert ledger.write_count == 1
     later = orchestrator._maybe_auto_lock_engine_f(
         contract(), ForecastReport(
-            signal=Signal.DOWN, confidence=80.0,
-            up_probability=0.2, down_probability=0.8,
+            signal=Signal.WAIT, model_signal=Signal.DOWN, research_eligible=True,
+            confidence=80.0, up_probability=0.2, down_probability=0.8,
         ), evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_003.0, True
     )
     assert later["signal"] == "UP"
@@ -332,11 +332,11 @@ def test_engine_f_auto_locks_after_three_qualified_evaluations_and_persists_immu
 
 
 @pytest.mark.parametrize("forecast,ev,weak,remaining,fresh", [
-    (ForecastReport(signal=Signal.UP, confidence=59.9, up_probability=0.599, down_probability=0.401), Signal.UP, 0.0, 600.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.DOWN, 0.0, 600.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 35.1, 600.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 120.0, True),
-    (ForecastReport(signal=Signal.UP, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, False),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True, confidence=59.9, up_probability=0.599, down_probability=0.401), Signal.UP, 0.0, 600.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.WAIT, research_eligible=False, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=False, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 120.0, True),
+    (ForecastReport(signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True, confidence=70.0, up_probability=0.7, down_probability=0.3), Signal.UP, 0.0, 600.0, False),
 ])
 def test_engine_f_auto_lock_rejects_unqualified_or_late_forecast(forecast, ev, weak, remaining, fresh):
     ledger = _ForecastLockLedger()
@@ -351,12 +351,37 @@ def test_engine_f_auto_lock_rejects_unqualified_or_late_forecast(forecast, ev, w
     assert ledger.write_count == 0
 
 
+def test_engine_f_research_lock_uses_raw_model_vote_even_when_arbiter_waits_or_evidence_disagrees():
+    ledger = _ForecastLockLedger()
+    orchestrator = _auto_lock_orchestrator(ledger)
+    report = ForecastReport(
+        signal=Signal.WAIT,
+        model_signal=Signal.UP,
+        research_eligible=True,
+        confidence=70.0,
+        up_probability=0.70,
+        down_probability=0.30,
+    )
+
+    assert orchestrator._maybe_auto_lock_engine_f(
+        contract(), report, evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_000.0, True
+    ) is None
+    assert orchestrator._maybe_auto_lock_engine_f(
+        contract(), report, evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_001.0, True
+    ) is None
+    locked = orchestrator._maybe_auto_lock_engine_f(
+        contract(), report, evidence(signal=Signal.DOWN), weakness(), True, 1_800_000_002.0, True
+    )
+
+    assert locked["signal"] == "UP"
+    assert ledger.write_count == 1
+
 def test_engine_f_auto_lock_does_not_persist_during_observation_only_evaluation():
     ledger = _ForecastLockLedger()
     orchestrator = _auto_lock_orchestrator(ledger)
     report = ForecastReport(
-        signal=Signal.UP, confidence=70.0,
-        up_probability=0.7, down_probability=0.3,
+        signal=Signal.WAIT, model_signal=Signal.UP, research_eligible=True,
+        confidence=70.0, up_probability=0.7, down_probability=0.3,
     )
 
     for n in range(5):
