@@ -382,7 +382,7 @@ def test_arbiter_never_turns_two_wait_votes_into_a_direction():
     assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
 
 
-def test_early_window_neutral_vote_does_not_veto_aligned_core_engines():
+def test_early_window_neutral_vote_blocks_actionable_direction():
     from app.engines import FinalDecisionEngine
     from app.models import MarketRegime, RegimeReport
 
@@ -405,8 +405,8 @@ def test_early_window_neutral_vote_does_not_veto_aligned_core_engines():
         ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
     )
 
-    assert final.signal == Signal.UP
-    assert final.agreement_status == "CORE_CONSENSUS_EARLY_NEUTRAL"
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EARLY_EVIDENCE"
 
 
 def test_early_window_opposing_direction_vetoes_core_consensus():
@@ -443,8 +443,8 @@ def test_arbiter_releases_one_direction_only_when_all_active_engines_align():
     c = contract()
     ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
     early = EarlyPredictionReport(
-        active_window=False, signal=Signal.WAIT, confidence=50.0,
-        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+        active_window=True, signal=Signal.UP, confidence=70.0,
+        up_prob=0.7, down_prob=0.3, rationale="early engine agrees",
     )
     forecast = ForecastReport(
         signal=Signal.UP, confidence=90.0,
