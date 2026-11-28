@@ -483,7 +483,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("strike-src").textContent = d.contract.strike_source;
     document.getElementById("strike-dist").textContent = `${d.evidence.distance_from_strike>=0?"+":""}${d.evidence.distance_from_strike.toFixed(2)} (${d.evidence.distance_pct.toFixed(3)}%)`;
     const brtiDistance = d.evidence.brti_distance_from_strike;
-    document.getElementById("brti-strike-dist").textContent = Number.isFinite(Number(brtiDistance))
+    document.getElementById("brti-strike-dist").textContent = brtiDistance !== null && brtiDistance !== undefined && Number.isFinite(Number(brtiDistance))
       ? `${Number(brtiDistance)>=0?"+":""}${Number(brtiDistance).toFixed(2)}`
       : "UNAVAILABLE — no substitute";
     document.getElementById("regime-val").textContent = d.regime.regime;
