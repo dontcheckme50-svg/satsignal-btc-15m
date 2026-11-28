@@ -117,6 +117,11 @@ class MarketDataHub:
         self.active_spot_source: str = "NONE"
         self.last_spot_ts: float = 0.0
         self.trades: Deque[Tuple[float, float, float, bool]] = deque(maxlen=50000)
+        # CVD is complete only when one uninterrupted trade stream has been
+        # connected since before the active contract opened. A process restart
+        # or Binance/Coinbase reconnect makes the current contract's CVD partial.
+        self.trade_stream_source: str = "NONE"
+        self.trade_stream_connected_since_ts: Optional[float] = None
         self.bars_1s: Deque[Tuple[int, float, float]] = deque(maxlen=3600)
         self._current_sec: int = 0
         self._current_sec_vol: float = 0.0
@@ -223,6 +228,44 @@ class MarketDataHub:
         else:
             sig = self._private_key.sign(msg, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH), hashes.SHA256())
         return base64.b64encode(sig).decode("utf-8")
+
+    def mark_trade_stream_connected(self, source: str, now: Optional[float] = None) -> None:
+        self.trade_stream_source = str(source or "NONE")
+        self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
+
+    def mark_trade_stream_disconnected(self, source: str) -> None:
+        if self.trade_stream_source == source:
+            self.trade_stream_source = "NONE"
+            self.trade_stream_connected_since_ts = None
+
+    def is_contract_cvd_history_complete(self, contract_open_ts: float, now: Optional[float] = None) -> bool:
+        """Whether the in-memory trade tape can represent the full active-contract CVD."""
+        try:
+            opened = float(contract_open_ts)
+            current = time.time() if now is None else float(now)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(opened) or opened <= 0 or not math.isfinite(current):
+            return False
+        connected_since = self.trade_stream_connected_since_ts
+        if (
+            connected_since is None
+            or not math.isfinite(float(connected_since))
+            or float(connected_since) > opened
+            or self.trade_stream_source != self.active_spot_source
+        ):
+            return False
+        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        if spot_age is None or spot_age > settings.stale_feed_threshold_sec:
+            return False
+        if (
+            self.trades.maxlen is not None
+            and len(self.trades) >= self.trades.maxlen
+            and self.trades
+            and self.trades[0][0] > opened
+        ):
+            return False
+        return True
 
     def ingest_trade(self, ts: float, price: float, qty: float, is_buyer_maker: bool, source: str) -> bool:
         """Accept only finite, positive, non-future, non-regressing market trades."""
@@ -568,34 +611,42 @@ class MarketDataHub:
 
     async def _run_binance_ws(self) -> None:
         async with websockets.connect(settings.binance_ws_url, ping_interval=20, open_timeout=8) as ws:
-            async for raw in ws:
-                if not self._running: break
-                payload = json.loads(raw)
-                stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
-                if "aggTrade" in stream:
-                    trade = self._parse_binance_agg_trade(data, now)
-                    if trade is not None:
-                        trade_ts, price, qty, buyer_is_maker = trade
-                        self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT")
-                elif "depth20" in stream:
-                    self.ingest_book(self._parse_exchange_timestamp(data.get("E"), now), [(float(p), float(q)) for p, q in data.get("bids", [])], [(float(p), float(q)) for p, q in data.get("asks", [])], "BINANCE_SPOT")
+            self.mark_trade_stream_connected("BINANCE_SPOT")
+            try:
+                async for raw in ws:
+                    if not self._running: break
+                    payload = json.loads(raw)
+                    stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
+                    if "aggTrade" in stream:
+                        trade = self._parse_binance_agg_trade(data, now)
+                        if trade is not None:
+                            trade_ts, price, qty, buyer_is_maker = trade
+                            self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT")
+                    elif "depth20" in stream:
+                        self.ingest_book(self._parse_exchange_timestamp(data.get("E"), now), [(float(p), float(q)) for p, q in data.get("bids", [])], [(float(p), float(q)) for p, q in data.get("asks", [])], "BINANCE_SPOT")
+            finally:
+                self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
     async def _run_coinbase_ws(self) -> None:
         sub = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["matches", "ticker"]}
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
-            await ws.send(json.dumps(sub))
-            async for raw in ws:
-                if not self._running: break
-                msg, now = json.loads(raw), time.time()
-                if msg.get("type") == "match":
-                    trade = self._parse_coinbase_match(msg, now)
-                    if trade is not None:
-                        trade_ts, price, qty, buyer_is_maker = trade
-                        self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
-                elif msg.get("type") == "ticker":
-                    parsed_book = self._coinbase_ticker_book(msg)
-                    if parsed_book:
-                        self.ingest_book(self._parse_exchange_timestamp(msg.get("time"), now), parsed_book[0], parsed_book[1], "COINBASE_FALLBACK")
+            self.mark_trade_stream_connected("COINBASE_FALLBACK")
+            try:
+                await ws.send(json.dumps(sub))
+                async for raw in ws:
+                    if not self._running: break
+                    msg, now = json.loads(raw), time.time()
+                    if msg.get("type") == "match":
+                        trade = self._parse_coinbase_match(msg, now)
+                        if trade is not None:
+                            trade_ts, price, qty, buyer_is_maker = trade
+                            self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
+                    elif msg.get("type") == "ticker":
+                        parsed_book = self._coinbase_ticker_book(msg)
+                        if parsed_book:
+                            self.ingest_book(self._parse_exchange_timestamp(msg.get("time"), now), parsed_book[0], parsed_book[1], "COINBASE_FALLBACK")
+            finally:
+                self.mark_trade_stream_disconnected("COINBASE_FALLBACK")
 
     @staticmethod
     def _parse_kalshi_time(value: str) -> float:
