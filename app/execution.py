@@ -60,7 +60,7 @@ class ExecutionManager:
             return None
         spot_age = safe_age_seconds(self.hub.last_spot_ts, execution_now)
         kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, execution_now)
-        if spot_age is None or spot_age > settings.stale_feed_threshold_sec:
+        if spot_age is None or not 0.0 <= spot_age <= settings.stale_feed_threshold_sec:
             return None
         book_age = safe_age_seconds(self.hub.last_book_ts, execution_now)
         book_source_matches = bool(
@@ -69,7 +69,7 @@ class ExecutionManager:
         )
         if (
             book_age is None
-            or book_age > settings.stale_feed_threshold_sec
+            or not 0.0 <= book_age <= settings.stale_feed_threshold_sec
             or not book_source_matches
             or not self.hub.bids
             or not self.hub.asks
@@ -81,6 +81,8 @@ class ExecutionManager:
         if (
             self.hub.brti_status != "LIVE"
             or self.hub.official_brti_price is None
+            or not math.isfinite(float(self.hub.official_brti_price))
+            or float(self.hub.official_brti_price) <= 0
             or brti_age is None
             or not 0.0 <= brti_age <= settings.stale_feed_threshold_sec
         ):
