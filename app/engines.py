@@ -434,8 +434,8 @@ class ForecastEngine:
             flow_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
             flow_component = math.tanh(ev.trade_delta_60s / flow_scale) * ev.flow_sample_quality
             raw = (
-                0.50 * (float(ev.raw_score) / 100.0)
-                + 0.30 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
+                0.45 * (float(ev.raw_score) / 100.0)
+                + 0.25 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
                 + 0.15 * flow_component
                 + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
