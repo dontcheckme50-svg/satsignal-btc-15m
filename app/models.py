@@ -47,6 +47,7 @@ class EvidenceMetrics(BaseModel):
     volatility_observed_bars: int = 0
     momentum_30s_available: bool = False
     momentum_120s_available: bool = False
+    structure_history_sufficient: bool = False
     volume_ratio: float
     momentum_score: float
     rsi_14: Optional[float] = None
