@@ -422,6 +422,45 @@ def test_engine_f_auto_lock_does_not_persist_during_observation_only_evaluation(
         ) is None
     assert ledger.write_count == 0
 
+def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus():
+    from types import SimpleNamespace
+
+    class ManualLockLedger:
+        def __init__(self):
+            self.row = None
+
+        def record_forecast_lock(self, row):
+            self.row = dict(row)
+            return self.row
+
+    c = contract()
+    ledger = ManualLockLedger()
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = ledger
+    orchestrator.hub = SimpleNamespace(kalshi_contract=c)
+    orchestrator.latest_snapshot = SimpleNamespace(
+        contract=c,
+        engines=SimpleNamespace(engine_f_forecast={"input_health": {"research_fresh": True}}),
+        forecast=ForecastReport(
+            signal=Signal.WAIT,
+            model_signal=Signal.DOWN,
+            research_eligible=True,
+            research_mode="OFFICIAL_BRTI",
+            confidence=72.0,
+            up_probability=0.28,
+            down_probability=0.72,
+        ),
+        evidence=SimpleNamespace(live_price=89990.0),
+    )
+
+    row = orchestrator.lock_forecast()
+
+    assert row["signal"] == "DOWN"
+    assert row["forecast_mode"] == "OFFICIAL_BRTI"
+    assert orchestrator.latest_snapshot.forecast.locked is True
+    assert orchestrator.latest_snapshot.forecast.locked_signal == Signal.DOWN
+
+
 def test_engine_f_lock_is_in_settlement_queue_and_graded_by_verified_outcome():
     ledger = PredictionLedger()
     ticker = "KXBTC15M-ENGINEF-SETTLE-" + uuid.uuid4().hex[:10]
