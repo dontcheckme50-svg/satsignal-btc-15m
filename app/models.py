@@ -59,6 +59,14 @@ class EvidenceMetrics(BaseModel):
     structure_bias: str
     raw_score: float
     signal: Signal
+    # Signed point contributions to the existing Engine A raw score. These
+    # fields expose the current formula; they do not introduce new weights.
+    pressure_score_component: float = 0.0
+    orderbook_score_component: float = 0.0
+    large_order_score_component: float = 0.0
+    momentum_score_component: float = 0.0
+    cvd_score_component: float = 0.0
+    raw_score_unclipped: float = 0.0
     # Quality of the 60-second aggressive trade sample; 0..1. This prevents
     # small-sample buy/sell percentages from being treated as decisive flow.
     trade_count_60s: int = 0
