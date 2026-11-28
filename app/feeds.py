@@ -288,6 +288,10 @@ class MarketDataHub:
             self.trade_stream_source != "BINANCE_SPOT"
             or self.active_spot_source != "BINANCE_SPOT"
             or not self.trade_stream_integrity_ok
+            or self._last_binance_aggregate_trade_id is None
+            or self._first_binance_aggregate_trade_ts is None
+            or not math.isfinite(float(self._first_binance_aggregate_trade_ts))
+            or float(self._first_binance_aggregate_trade_ts) > window_start
             or connected_since is None
             or not math.isfinite(float(connected_since))
             or float(connected_since) > window_start
