@@ -316,6 +316,7 @@ class PredictorOrchestrator:
             "rationale": (
                 forecast_model.rationale
                 if final.signal in (Signal.UP, Signal.DOWN)
+                or forecast_model.signal == Signal.WAIT
                 else f"ARBITRATED WAIT: {final.rationale} Engine F raw model vote={forecast_model.signal.value}."
             ),
         })
@@ -435,8 +436,8 @@ class PredictorOrchestrator:
         forecast_engine_status = (
             engine_block_status
             if not engine_inputs_fresh
-            else "ACTIVE" if forecast.model_signal in (Signal.UP, Signal.DOWN)
-                and forecast.signal in (Signal.UP, Signal.DOWN)
+            else "WAIT_INSUFFICIENT_EVIDENCE" if forecast.model_signal == Signal.WAIT
+            else "ACTIVE" if forecast.signal in (Signal.UP, Signal.DOWN)
             else "WAIT_ARBITRATED"
         )
         engines_summary = EngineStatusSummary(
