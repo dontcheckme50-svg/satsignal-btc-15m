@@ -527,8 +527,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? "COMPLETE"
       : "PARTIAL — NOT FULL CONTRACT HISTORY";
     document.getElementById("obi-val").textContent = d.evidence.orderbook_imbalance.toFixed(3);
-    document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_14}`;
-    document.getElementById("vol-val").textContent = `${(d.evidence.volatility_annualized*100).toFixed(1)}%`;
+    document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
+    document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
+      ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
+      : "N/A — history building";
     document.getElementById("sb-mode").textContent = d.scoreboard.trading_mode.toUpperCase();
     const pnlSign = d.scoreboard.realized_pnl_usd >= 0 ? "+" : "";
     document.getElementById("sb-pnl").textContent = `${fmtUSD(d.scoreboard.bankroll_usd)} (${pnlSign}${fmtUSD(d.scoreboard.realized_pnl_usd)})`;
