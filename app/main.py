@@ -317,7 +317,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Live BTC Price</span><span id="live-price">--</span></div>
       <div class="kv"><span>Official Strike Price</span><span id="strike-price">--</span></div>
       <div class="kv"><span>Strike Source</span><span id="strike-src">--</span></div>
-      <div class="kv"><span>Distance vs Strike</span><span id="strike-dist">--</span></div>
+      <div class="kv"><span>Spot distance vs strike</span><span id="strike-dist">--</span></div>
+      <div class="kv"><span>Official BRTI distance vs strike</span><span id="brti-strike-dist">UNAVAILABLE</span></div>
       <div class="kv"><span>Market Regime</span><span id="regime-val">--</span></div>
       <div class="kv"><span>Engine Agreement</span><span id="agreement-val">--</span></div>
     </div>
@@ -481,6 +482,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);
     document.getElementById("strike-src").textContent = d.contract.strike_source;
     document.getElementById("strike-dist").textContent = `${d.evidence.distance_from_strike>=0?"+":""}${d.evidence.distance_from_strike.toFixed(2)} (${d.evidence.distance_pct.toFixed(3)}%)`;
+    const brtiDistance = d.evidence.brti_distance_from_strike;
+    document.getElementById("brti-strike-dist").textContent = Number.isFinite(Number(brtiDistance))
+      ? `${Number(brtiDistance)>=0?"+":""}${Number(brtiDistance).toFixed(2)}`
+      : "UNAVAILABLE — no substitute";
     document.getElementById("regime-val").textContent = d.regime.regime;
     document.getElementById("agreement-val").textContent = d.final.agreement_status;
     document.getElementById("eng-a").innerHTML = `${sigBadge(d.evidence.signal)} Score ${d.evidence.raw_score} · ${d.engines.engine_a_evidence.status}`;
