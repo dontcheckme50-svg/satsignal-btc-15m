@@ -272,6 +272,42 @@ class MarketDataHub:
             self._last_binance_aggregate_trade_id = None
             self._first_binance_aggregate_trade_ts = None
 
+    def is_trade_flow_window_complete(self, window_seconds: float = 60.0, now: Optional[float] = None) -> bool:
+        """Whether aggressor-flow samples cover an uninterrupted, fresh Binance window."""
+        try:
+            current = time.time() if now is None else float(now)
+            duration = float(window_seconds)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(current) or not math.isfinite(duration) or duration <= 0:
+            return False
+        window_start = current - duration
+        connected_since = self.trade_stream_connected_since_ts
+        source_since = self.active_spot_source_since_ts
+        if (
+            self.trade_stream_source != "BINANCE_SPOT"
+            or self.active_spot_source != "BINANCE_SPOT"
+            or not self.trade_stream_integrity_ok
+            or connected_since is None
+            or not math.isfinite(float(connected_since))
+            or float(connected_since) > window_start
+            or source_since is None
+            or not math.isfinite(float(source_since))
+            or float(source_since) > window_start
+        ):
+            return False
+        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        if spot_age is None or not 0.0 <= spot_age <= settings.stale_feed_threshold_sec:
+            return False
+        if (
+            self.trades.maxlen is not None
+            and len(self.trades) >= self.trades.maxlen
+            and self.trades
+            and self.trades[0][0] > window_start
+        ):
+            return False
+        return True
+
     def is_contract_cvd_history_complete(self, contract_open_ts: float, now: Optional[float] = None) -> bool:
         """Whether the in-memory trade tape can represent the full active-contract CVD."""
         try:
