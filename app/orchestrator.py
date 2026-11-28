@@ -220,7 +220,7 @@ class PredictorOrchestrator:
         official_contract_fresh = bool(
             new_contract.is_official_kalshi
             and kalshi_age is not None
-            and kalshi_age <= 12.0
+            and 0.0 <= kalshi_age <= 12.0
         )
         brti_age = safe_age_seconds(self.hub.last_brti_ts, ts)
         brti_is_fresh = (
@@ -581,14 +581,14 @@ class PredictorOrchestrator:
         spot_age = safe_age_seconds(self.hub.last_spot_ts, now)
         book_age = safe_age_seconds(self.hub.last_book_ts, now)
         kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, now)
-        spot_fresh = spot_age is not None and spot_age <= settings.stale_feed_threshold_sec
+        spot_fresh = spot_age is not None and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
         book_source_matches = bool(
             self.hub.active_spot_source
             and self.hub.last_book_source == self.hub.active_spot_source
         )
         book_fresh = (
             book_age is not None
-            and book_age <= settings.stale_feed_threshold_sec
+            and 0.0 <= book_age <= settings.stale_feed_threshold_sec
             and book_source_matches
         )
         kalshi_fresh = kalshi_age is not None and 0.0 <= kalshi_age <= 12.0
