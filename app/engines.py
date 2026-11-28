@@ -476,10 +476,16 @@ class ForecastEngine:
             and model_signal in (Signal.UP, Signal.DOWN)
             and confidence >= 60.0
         )
+        research_mode = (
+            "OFFICIAL_BRTI" if brti_probability_valid
+            else "TAPE_ONLY" if directional_research_allowed
+            else "UNAVAILABLE"
+        )
         return ForecastReport(
             signal=model_signal,
             model_signal=model_signal,
             research_eligible=research_eligible,
+            research_mode=research_mode,
             confidence=confidence,
             up_probability=up,
             down_probability=down,
