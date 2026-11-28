@@ -338,7 +338,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="card" id="engine-f-card">
       <h3>Engine F — Separate Forecast Model</h3>
       <div class="kv"><span>Unified actionable verdict</span><span id="forecast-badge" class="badge sig-WAIT">WAIT</span></div>
-      <div class="kv"><span>Raw Engine F vote (diagnostic only)</span><span id="forecast-model-vote">WAIT</span></div>
+      <div class="kv"><span>Independent research vote (not an actionable trade)</span><span id="forecast-model-vote">WAIT</span></div>
+      <div class="kv"><span>Research lock eligibility</span><span id="forecast-research-status">--</span></div>
       <div class="kv"><span>Model confidence</span><span id="forecast-conf" class="big-val">50.0%</span></div>
       <div class="kv"><span>Model UP probability</span><span id="forecast-up">50.0%</span></div>
       <div class="kv"><span>Model DOWN probability</span><span id="forecast-down">50.0%</span></div>
@@ -536,7 +537,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     forecastBadge.textContent = forecastSignal;
     forecastBadge.className = `badge sig-${forecastSignal}`;
     const forecastModelSignal = forecast.model_signal || "WAIT";
-    document.getElementById("forecast-model-vote").textContent = `${forecastModelSignal} · DIAGNOSTIC ONLY`;
+    document.getElementById("forecast-model-vote").textContent = `${forecastModelSignal} · ${forecast.research_mode || "UNAVAILABLE"}`;
+    document.getElementById("forecast-research-status").textContent = forecast.research_eligible === true
+      ? "QUALIFIED — INDEPENDENT RESEARCH LOCK"
+      : "NOT QUALIFIED — INSUFFICIENT / DEGRADED EVIDENCE";
     document.getElementById("forecast-conf").textContent = `${Number(forecast.confidence || 0).toFixed(1)}%`;
     document.getElementById("forecast-up").textContent = `${(Number(forecast.up_probability ?? 0.5)*100).toFixed(1)}%`;
     document.getElementById("forecast-down").textContent = `${(Number(forecast.down_probability ?? 0.5)*100).toFixed(1)}%`;
