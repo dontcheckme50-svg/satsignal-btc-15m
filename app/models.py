@@ -95,7 +95,10 @@ class FinalDecisionReport(BaseModel):
     rationale: str
 
 class ForecastReport(BaseModel):
+    # signal is the externally actionable, arbitrated verdict; model_signal
+    # preserves Engine F's unfiltered research vote for diagnostics.
     signal: Signal = Signal.WAIT
+    model_signal: Optional[Signal] = None
     confidence: float = 0.0
     up_probability: float = 0.5
     down_probability: float = 0.5
