@@ -39,7 +39,16 @@ class EvidenceEngine:
             flow_sample_quality = round(flow_sample_quality * partial_integrity_factor, 3)
         delta_60s = round(buy_vol_60s - sell_vol_60s, 4)
         # Only use observed trades within this contract and at/before the snapshot time.
-        cvd = sum((t[2] if not t[3] else -t[2]) for t in trades if contract.open_timestamp <= t[0] <= now)
+        contract_trades = [t for t in trades if contract.open_timestamp <= t[0] <= now]
+        cvd = sum((t[2] if not t[3] else -t[2]) for t in contract_trades)
+        contract_total_volume = sum(t[2] for t in contract_trades)
+        # Full-contract CVD is directional only when the stream proves complete
+        # continuity from before contract open; partial CVD remains visible but
+        # cannot masquerade as the contract's cumulative aggressor balance.
+        cvd_bias_score = (
+            math.tanh((cvd / contract_total_volume) * 2.0)
+            if cvd_history_complete and contract_total_volume > 0 else 0.0
+        )
         trades_10m = [t for t in trades if contract.open_timestamp <= t[0] and now - 600.0 <= t[0] <= now]
         # Normalize against the amount of observed history. A short startup
         # sample must not be divided by a full ten minutes and create a false
@@ -145,11 +154,12 @@ class EvidenceEngine:
         raw_score = float(np.clip(
             ((buy_pct - 50.0) / 50.0) * 30.0 * flow_sample_quality
             + (0.65 * obi + 0.35 * large_bias) * 25.0
-            + (mom_score / 100.0) * 25.0,
+            + (mom_score / 100.0) * 25.0
+            + cvd_bias_score * 10.0,
             -80.0, 80.0,
         ))
         sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
     def _resample_prices_to_seconds(
@@ -256,7 +266,7 @@ class WeaknessEngine:
         # The signed bias records the direction of the passive side absorbing
         # aggressive flow; it is not inferred from a single large print.
         absorption_sample_valid = (
-            ev.flow_sample_quality >= 0.5
+            ev.flow_sample_quality >= 0.4
             and ev.momentum_30s_available
             and ev.trade_count_60s >= 5
             and ev.trade_volume_60s >= 0.05
