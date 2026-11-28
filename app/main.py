@@ -378,6 +378,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Engine F Research (W / L / Accuracy)</span><span id="sb-forecast">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Official BRTI Cohort</span><span id="sb-forecast-brti">0 / 0 / --</span></div>
       <div class="kv"><span>Engine F Tape-only Cohort</span><span id="sb-forecast-tape">0 / 0 / --</span></div>
+      <div class="kv"><span>Kalshi Market at F Lock</span><span id="sb-kalshi-market">Awaiting matched settlements</span></div>
       <div class="kv"><span>Brier Calibration Score</span><span id="sb-brier">Awaiting verified settlements</span></div>
       <div class="kv"><span>Protective WAITs</span><span id="sb-waits">0</span></div>
     </div>
@@ -599,6 +600,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("sb-forecast").textContent = `${d.scoreboard.forecast_wins} / ${d.scoreboard.forecast_losses} / ${d.scoreboard.forecast_accuracy_pct}% (${d.scoreboard.forecast_scored} scored)`;
     document.getElementById("sb-forecast-brti").textContent = `${d.scoreboard.forecast_brti_wins} / ${d.scoreboard.forecast_brti_losses} / ${d.scoreboard.forecast_brti_accuracy_pct}% (${d.scoreboard.forecast_brti_scored} scored)`;
     document.getElementById("sb-forecast-tape").textContent = `${d.scoreboard.forecast_tape_wins} / ${d.scoreboard.forecast_tape_losses} / ${d.scoreboard.forecast_tape_accuracy_pct}% (${d.scoreboard.forecast_tape_scored} scored)`;
+    document.getElementById("sb-kalshi-market").textContent = `${d.scoreboard.kalshi_market_wins} / ${d.scoreboard.kalshi_market_losses} / ${d.scoreboard.kalshi_market_accuracy_pct}% (${d.scoreboard.kalshi_market_scored} matched)`;
     document.getElementById("sb-brier").textContent = d.scoreboard.brier_score != null ? d.scoreboard.brier_score.toFixed(4) : "Awaiting settlements";
     document.getElementById("sb-waits").textContent = d.scoreboard.waits_issued;
     renderFeedStatuses(d.feeds);
