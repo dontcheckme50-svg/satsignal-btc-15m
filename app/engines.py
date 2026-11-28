@@ -26,7 +26,17 @@ class EvidenceEngine:
         # fallback without heartbeat/backfill, startup, reconnect, or sequence
         # gap), keep the raw prints visible but remove their directional weight.
         if trade_flow_history_complete is False:
-            flow_sample_quality = 0.0
+            # A sequence gap means this is not a verified complete 60-second
+            # window, but it does not make every observed trade disappear.
+            # Retain a capped, coverage-adjusted research weight while keeping
+            # the integrity flag separate for actionability and disclosure.
+            observed_span = (
+                max(t[0] for t in recent_trades) - min(t[0] for t in recent_trades)
+                if len(recent_trades) >= 2 else 0.0
+            )
+            observed_coverage = float(np.clip(observed_span / 60.0, 0.0, 1.0))
+            partial_integrity_factor = 0.50 * observed_coverage
+            flow_sample_quality = round(flow_sample_quality * partial_integrity_factor, 3)
         delta_60s = round(buy_vol_60s - sell_vol_60s, 4)
         # Only use observed trades within this contract and at/before the snapshot time.
         cvd = sum((t[2] if not t[3] else -t[2]) for t in trades if contract.open_timestamp <= t[0] <= now)
@@ -384,7 +394,7 @@ class ForecastEngine:
         # requires the complete official input contract before UP/DOWN can pass.
         if not research_inputs_fresh or not contract_valid:
             rationale = "WAIT: Engine F research inputs or official contract are not fresh."
-        elif brti_probability_valid and inputs_fresh and not weakness.feed_degraded:
+        elif brti_probability_valid and research_inputs_fresh:
             raw = 0.65 * z + 0.35 * (float(ev.raw_score) / 100.0)
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
@@ -422,7 +432,7 @@ class ForecastEngine:
         else:
             rationale = "WAIT: Engine F has degraded or stale official market inputs."
 
-        if directional_research_allowed or (brti_probability_valid and inputs_fresh and not weakness.feed_degraded):
+        if directional_research_allowed or (brti_probability_valid and research_inputs_fresh):
             down = round(1.0 - up, 4)
             confidence = round(max(up, down) * 100.0, 1)
             if up >= 0.56:
