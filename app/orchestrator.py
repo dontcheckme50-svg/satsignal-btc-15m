@@ -289,6 +289,9 @@ class PredictorOrchestrator:
             cvd_history_complete=self.hub.is_contract_cvd_history_complete(
                 new_contract.open_timestamp, now=ts
             ),
+            trade_flow_history_complete=self.hub.is_trade_flow_window_complete(
+                window_seconds=60.0, now=ts
+            ),
         )
         weakness = self.weakness_engine.analyze(
             ev, spot_age, book_age,
