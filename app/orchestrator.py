@@ -286,6 +286,9 @@ class PredictorOrchestrator:
             synthetic_benchmark_price=reference_price if synthetic_eligible else None,
             synthetic_benchmark_age_sec=float(synthetic_age) if synthetic_eligible else None,
             synthetic_benchmark_eligible=synthetic_eligible,
+            cvd_history_complete=self.hub.is_contract_cvd_history_complete(
+                new_contract.open_timestamp, now=ts
+            ),
         )
         weakness = self.weakness_engine.analyze(
             ev, spot_age, book_age,
