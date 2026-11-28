@@ -382,12 +382,54 @@ class MarketDataHub:
 
     @staticmethod
     def _coinbase_is_buyer_maker(side):
+        # The Exchange "match" message's side is the maker side.
         normalized = str(side or "").strip().lower()
         if normalized == "buy":
             return True
         if normalized == "sell":
             return False
         return None
+
+    @classmethod
+    def _parse_coinbase_match(cls, msg, now: Optional[float] = None):
+        if not isinstance(msg, dict) or msg.get("type") != "match":
+            return None
+        buyer_is_maker = cls._coinbase_is_buyer_maker(msg.get("side"))
+        if buyer_is_maker is None:
+            return None
+        current = time.time() if now is None else float(now)
+        try:
+            price, qty = float(msg["price"]), float(msg["size"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        ts = cls._parse_exchange_timestamp(msg.get("time"), current)
+        if (
+            ts is None or not math.isfinite(ts) or ts <= 0
+            or ts > current + 0.5 or current - ts > 10.0
+            or not math.isfinite(price) or price <= 0
+            or not math.isfinite(qty) or qty <= 0
+        ):
+            return None
+        return ts, price, qty, buyer_is_maker
+
+    @classmethod
+    def _parse_binance_agg_trade(cls, data, now: Optional[float] = None):
+        if not isinstance(data, dict) or not isinstance(data.get("m"), bool):
+            return None
+        current = time.time() if now is None else float(now)
+        try:
+            price, qty = float(data["p"]), float(data["q"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        ts = cls._parse_exchange_timestamp(data.get("T", data.get("E")), current)
+        if (
+            ts is None or not math.isfinite(ts) or ts <= 0
+            or ts > current + 0.5 or current - ts > 10.0
+            or not math.isfinite(price) or price <= 0
+            or not math.isfinite(qty) or qty <= 0
+        ):
+            return None
+        return ts, price, qty, data["m"]
 
     @staticmethod
     def _coinbase_ticker_book(msg):
@@ -511,7 +553,10 @@ class MarketDataHub:
                 payload = json.loads(raw)
                 stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
                 if "aggTrade" in stream:
-                    self.ingest_trade(self._parse_exchange_timestamp(data.get("T", data.get("E")), now), float(data["p"]), float(data["q"]), data.get("m") is True, "BINANCE_SPOT")
+                    trade = self._parse_binance_agg_trade(data, now)
+                    if trade is not None:
+                        trade_ts, price, qty, buyer_is_maker = trade
+                        self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT")
                 elif "depth20" in stream:
                     self.ingest_book(self._parse_exchange_timestamp(data.get("E"), now), [(float(p), float(q)) for p, q in data.get("bids", [])], [(float(p), float(q)) for p, q in data.get("asks", [])], "BINANCE_SPOT")
 
@@ -523,7 +568,10 @@ class MarketDataHub:
                 if not self._running: break
                 msg, now = json.loads(raw), time.time()
                 if msg.get("type") == "match":
-                    self.ingest_trade(self._parse_exchange_timestamp(msg.get("time"), now), float(msg["price"]), float(msg["size"]), self._coinbase_is_buyer_maker(msg.get("side")) is True, "COINBASE_FALLBACK")
+                    trade = self._parse_coinbase_match(msg, now)
+                    if trade is not None:
+                        trade_ts, price, qty, buyer_is_maker = trade
+                        self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
                 elif msg.get("type") == "ticker":
                     parsed_book = self._coinbase_ticker_book(msg)
                     if parsed_book:
