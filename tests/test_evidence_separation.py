@@ -29,6 +29,8 @@ def test_valid_brti_changes_strike_probability_not_tape_evidence_score():
     )
 
     assert no_brti.raw_score == bullish_brti.raw_score == bearish_brti.raw_score
+    assert no_brti.strike_z_score is None
+    assert bullish_brti.strike_z_score is not None
     assert bullish_brti.strike_z_score > bearish_brti.strike_z_score
 
 
@@ -53,10 +55,11 @@ def test_eligible_synthetic_benchmark_is_supplemental_and_explicit():
 
     assert synthetic_up.synthetic_benchmark_used is True
     assert synthetic_up.synthetic_benchmark_price == 90040.0
-    assert synthetic_up.strike_z_score > baseline.strike_z_score > synthetic_down.strike_z_score
+    assert baseline.strike_z_score is None
+    assert synthetic_up.strike_z_score is None
     assert synthetic_up.raw_score == baseline.raw_score
-    expected_without_brti = 0.90 * EvidenceEngine._strike_z_score(90010.0, contract.strike_price, contract.seconds_remaining, baseline.volatility_annualized) + 0.10 * EvidenceEngine._strike_z_score(90040.0, contract.strike_price, contract.seconds_remaining, baseline.volatility_annualized)
-    assert synthetic_up.strike_z_score == round(expected_without_brti, 6)
+    # Synthetic venues remain visible as observer evidence but never replace
+    # the authoritative official BRTI strike reference.
 
 
 def test_ineligible_or_stale_synthetic_benchmark_is_ignored():
@@ -80,8 +83,8 @@ def test_ineligible_or_stale_synthetic_benchmark_is_ignored():
 
     assert ineligible.synthetic_benchmark_used is False
     assert stale.synthetic_benchmark_used is False
-    assert ineligible.strike_z_score == baseline.strike_z_score
-    assert stale.strike_z_score == baseline.strike_z_score
+    assert ineligible.strike_z_score is None
+    assert stale.strike_z_score is None
 
 
 def test_synthetic_benchmark_cannot_outweigh_fresh_official_brti():
@@ -104,9 +107,8 @@ def test_synthetic_benchmark_cannot_outweigh_fresh_official_brti():
         synthetic_benchmark_eligible=True,
     )
 
-    # Give the synthetic reference a deliberately opposing value so its
-    # 10% weight is measurable; official BRTI retains 25% weight.
-    synthetic_increment = abs(both.strike_z_score - brti_only.strike_z_score)
-    brti_increment = abs(brti_only.strike_z_score - baseline.strike_z_score)
+    # A conflicting synthetic venue is recorded but cannot shift the
+    # official-BRTI strike-distance value.
     assert both.synthetic_benchmark_used is True
-    assert 0.0 < synthetic_increment < brti_increment
+    assert both.strike_z_score == brti_only.strike_z_score
+    assert baseline.strike_z_score is None
