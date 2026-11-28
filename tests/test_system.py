@@ -287,6 +287,48 @@ async def test_orchestrator_survives_prediction_cycle_exception(monkeypatch, tmp
 
 
 
+def test_partial_trade_window_retains_capped_observed_pressure_weight():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 100.0)
+    trades = [
+        (now - 59.0 + i, 90000.0 + i * 0.1, 0.02, False)
+        for i in range(60)
+    ]
+    evidence = EvidenceEngine().analyze(
+        now, 90006.0, contract, trades, [], [], [],
+        trade_flow_history_complete=False,
+    )
+
+    assert evidence.trade_count_60s == 60
+    assert evidence.buying_pressure_pct == 100.0
+    assert evidence.trade_flow_history_complete is False
+    assert 0.0 < evidence.flow_sample_quality <= 0.5
+    assert evidence.raw_score > 0.0
+
+
+def test_stale_kalshi_refresh_keeps_active_official_contract_for_research_only():
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    hub.ingest_trade(now - 1.0, 90010.0, 0.02, False, "BINANCE_SPOT")
+    hub.kalshi_contract = _contract(
+        open_timestamp=now - 100.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+    )
+    hub.last_kalshi_ts = now - 29.0
+    orchestrator = PredictorOrchestrator(hub, PredictionLedger())
+
+    snapshot = orchestrator.evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert snapshot.contract.is_official_kalshi is True
+    assert snapshot.contract.strike_source == "KALSHI_OFFICIAL"
+    assert snapshot.engines.engine_f_forecast["input_health"]["fresh"] is False
+    assert snapshot.engines.engine_f_forecast["status"] != "BLOCKED_STALE_INPUT"
+
+
 def test_fresh_official_brti_contributes_independent_strike_evidence():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
