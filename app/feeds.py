@@ -138,6 +138,7 @@ class MarketDataHub:
         self.last_book_source: str = "NONE"
         self.kalshi_contract: Optional[ContractInfo] = None
         self.last_kalshi_ts: float = 0.0
+        self.last_kalshi_ws_heartbeat_ts: float = 0.0
         self.kalshi_status_detail: str = "Initializing..."
         self.official_brti_price: Optional[float] = None
         self.last_brti_ts: float = 0.0
@@ -1074,7 +1075,7 @@ class MarketDataHub:
                     try:
                         async with session.ws_connect(
                             url, headers=headers, heartbeat=15.0,
-                            receive_timeout=20.0, timeout=10.0, autoping=True,
+                            receive_timeout=25.0, timeout=10.0, autoping=False,
                         ) as ws:
                             stage = "ticker subscription acknowledgement"
                             await ws.send_json({
@@ -1097,7 +1098,15 @@ class MarketDataHub:
                                 timeout = 5.0 if not acknowledged else 20.0
                                 stage = "ticker subscription acknowledgement" if not acknowledged else "ticker update"
                                 frame = await ws.receive(timeout=timeout)
+                                if frame.type == aiohttp.WSMsgType.PING:
+                                    await ws.pong(frame.data)
+                                    self.last_kalshi_ws_heartbeat_ts = time.time()
+                                    continue
+                                if frame.type == aiohttp.WSMsgType.PONG:
+                                    self.last_kalshi_ws_heartbeat_ts = time.time()
+                                    continue
                                 if frame.type == aiohttp.WSMsgType.TEXT:
+                                    self.last_kalshi_ws_heartbeat_ts = time.time()
                                     try:
                                         event = json.loads(frame.data)
                                     except (TypeError, ValueError):
@@ -1541,6 +1550,16 @@ class MarketDataHub:
         if book_status in ("LIVE", "FALLBACK") and self.active_spot_source and self.last_book_source != self.active_spot_source:
             book_status = "SOURCE_MISMATCH"
         kalshi_status, kalshi_age = status_for(self.last_kalshi_ts)
+        ws_heartbeat_age = safe_age_seconds(self.last_kalshi_ws_heartbeat_ts, now)
+        if (
+            kalshi_status != "LIVE"
+            and ws_heartbeat_age is not None
+            and ws_heartbeat_age <= 25.0
+            and self.kalshi_contract is not None
+            and self.kalshi_contract.is_official_kalshi
+            and self.kalshi_contract.close_timestamp > now
+        ):
+            kalshi_status, kalshi_age = "LIVE", ws_heartbeat_age
         if kalshi_status == "LIVE" and (self.kalshi_contract is None or self.kalshi_contract.close_timestamp <= now):
             kalshi_status = "UNAVAILABLE"
         brti_status, brti_age = status_for(self.last_brti_ts)
@@ -1566,7 +1585,7 @@ class MarketDataHub:
         statuses = [
             FeedStatus(name="Primary Spot Feed", status=spot_status, last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None, age_seconds=round(spot_age, 2) if spot_age is not None else None, detail=self.active_spot_source),
             FeedStatus(name="Order Book Depth", status=book_status, last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None, age_seconds=round(book_age, 2) if book_age is not None else None, detail=f"{len(self.bids)} bid / {len(self.asks)} ask levels; source={self.last_book_source}"),
-            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=self.kalshi_status_detail),
+            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else ""))),
             FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail),
         ]
         for name, runtime in self._feed_runtime.items():
