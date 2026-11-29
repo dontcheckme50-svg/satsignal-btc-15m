@@ -26,5 +26,5 @@ jobs:
           python-version: "3.12"
       - name: Probe live Hostless endpoints and critical market feeds
         env:
-          HOSTLESS_BASE_URL: ${{ secrets.HOSTLESS_BASE_URL }}
+          HOSTLESS_BASE_URL: https://satsignal-v2.hostless.app
         run: python scripts/live_hostless_smoke.py
