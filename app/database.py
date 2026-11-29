@@ -812,18 +812,13 @@ class PredictionLedger:
                 )
 
             win_radar_rows = conn.execute(
-                """SELECT id, signal, up_probability FROM settlement_win_radar_observations
+                """SELECT id, signal, up_probability, strike_price FROM settlement_win_radar_observations
                    WHERE contract_ticker = ? AND settled = 0""",
                 (contract_ticker,),
             ).fetchall()
             for observation in win_radar_rows:
                 actual_up = 1.0 if official_result == "UP" else 0.0 if official_result == "DOWN" else (
-                    1.0 if settlement_price >= float(
-                        conn.execute(
-                            "SELECT strike_price FROM settlement_win_radar_observations WHERE id = ?",
-                            (observation["id"],),
-                        ).fetchone()["strike_price"]
-                    ) else 0.0
+                    1.0 if settlement_price >= float(observation["strike_price"]) else 0.0
                 )
                 actual_outcome_for_radar = "UP" if actual_up == 1.0 else "DOWN"
                 direction_correct = (
