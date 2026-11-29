@@ -1,0 +1,128 @@
+import inspect
+
+import pytest
+
+from app.models import ContractInfo, Signal
+from app.win_radar import SettlementWinRadarEngine
+
+
+def _contract(**overrides):
+    values = dict(
+        ticker="KXBTC15M-WIN-RADAR",
+        strike_price=100000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=1000.0,
+        close_timestamp=1900.0,
+        seconds_remaining=300.0,
+        checkpoint_seconds_remaining=50.0,
+        is_official_kalshi=True,
+    )
+    values.update(overrides)
+    return ContractInfo(**values)
+
+
+def _history(now=1600.0, start=1540.0, price=100500.0):
+    return [(float(ts), price + (ts - start) * 0.15) for ts in range(int(start), int(now) + 1)]
+
+
+def test_win_radar_uses_official_brti_and_strike_to_identify_up():
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=_history(),
+        official_brti_price=100509.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+
+    assert report.status == "READY"
+    assert report.signal == Signal.UP
+    assert report.up_probability > report.down_probability
+    assert report.brti_price == 100509.0
+    assert report.distance_from_strike == 509.0
+
+
+def test_win_radar_identifies_down_when_official_brti_is_below_strike():
+    history = [(ts, 99500.0 - ((ts - 1540) * 0.15)) for ts in range(1540, 1601)]
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=history,
+        official_brti_price=99491.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+
+    assert report.status == "READY"
+    assert report.signal == Signal.DOWN
+    assert report.down_probability > report.up_probability
+
+
+def test_win_radar_has_no_trade_flow_or_order_book_inputs():
+    parameters = inspect.signature(SettlementWinRadarEngine.analyze).parameters
+    assert "trades" not in parameters
+    assert "buying_pressure_pct" not in parameters
+    assert "selling_pressure_pct" not in parameters
+    assert "trade_delta_60s" not in parameters
+    assert "cvd" not in parameters
+    assert "bids" not in parameters
+    assert "asks" not in parameters
+
+
+def test_win_radar_does_not_substitute_spot_or_synthetic_price_for_missing_brti():
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=_history(),
+        official_brti_price=None,
+        official_brti_age_sec=None,
+        volatility_annualized=0.25,
+    )
+
+    assert report.status == "WAITING_FOR_OFFICIAL_BRTI"
+    assert report.signal == Signal.WAIT
+    assert report.up_probability == pytest.approx(0.5)
+
+
+def test_win_radar_waits_for_contract_specific_history():
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=[(1598.0, 100500.0), (1599.0, 100501.0), (1600.0, 100502.0)],
+        official_brti_price=100502.0,
+        official_brti_age_sec=0.1,
+        volatility_annualized=0.25,
+    )
+
+    assert report.status == "BUILDING_HISTORY"
+    assert report.signal == Signal.WAIT
+
+
+def test_win_radar_blocks_nonofficial_contracts():
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(is_official_kalshi=False, strike_source="SYNTHETIC_OPEN_PROXY"),
+        brti_observations=_history(),
+        official_brti_price=100509.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+
+    assert report.status == "BLOCKED_NON_OFFICIAL_CONTRACT"
+    assert report.signal == Signal.WAIT
+
+
+def test_win_radar_filters_history_before_active_contract_open():
+    old_and_current = [(900.0 + i, 110000.0) for i in range(61)] + _history()
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=old_and_current,
+        official_brti_price=100509.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+
+    assert report.status == "READY"
+    assert report.observation_count == 61
+    assert report.signal == Signal.UP
