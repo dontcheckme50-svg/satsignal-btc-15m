@@ -450,3 +450,32 @@ def test_kalshi_ticker_parser_rejects_crossed_or_invalid_quotes():
     assert MarketDataHub._parse_kalshi_ticker_message(
         invalid, "KXBTC15M-TEST", now=1_800_000_000.25
     ) is None
+
+
+
+def test_kalshi_websocket_heartbeat_keeps_active_market_feed_healthy_without_new_ticker_change(monkeypatch):
+    from types import SimpleNamespace
+    import app.feeds as feeds
+    from app.models import ContractInfo
+
+    monkeypatch.setattr(feeds, "settings", SimpleNamespace(stale_feed_threshold_sec=5.0))
+    hub = MarketDataHub()
+    now = time.time()
+    hub.last_kalshi_ts = now - 30.0
+    hub.last_kalshi_ws_heartbeat_ts = now - 2.0
+    hub.kalshi_contract = ContractInfo(
+        ticker="KXBTC15M-HEARTBEAT",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+
+    statuses = {item.name: item for item in hub.get_feed_statuses()}
+
+    assert statuses["Kalshi KXBTC15M"].status == "LIVE"
+    assert statuses["Kalshi KXBTC15M"].age_seconds == pytest.approx(2.0, abs=0.1)
+    assert "WebSocket heartbeat" in statuses["Kalshi KXBTC15M"].detail
