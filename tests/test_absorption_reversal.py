@@ -290,3 +290,71 @@ def test_absorption_observation_rejects_proxy_tickers_and_invalid_signals():
             reversal_confirmed=False,
             payload={},
         )
+
+
+
+def test_proxy_settlements_are_excluded_from_official_absorption_accuracy():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-ABSORB-PROXY-STATS-" + uuid.uuid4().hex[:10]
+    ledger.record_absorption_reversal_observation(
+        contract_ticker=ticker,
+        epoch_ts=1_800_000_021.0,
+        seconds_remaining=60.0,
+        strike_price=100000.0,
+        classification="BUYER_ABSORPTION",
+        signal="UP",
+        strength=70.0,
+        confidence=75.0,
+        reversal_confirmed=False,
+        payload={"test": "proxy cohort separation"},
+    )
+
+    ledger.settle_contract(
+        ticker,
+        settlement_price=100001.0,
+        official_result=None,
+        settlement_source="SPOT_CLOSE_PROXY",
+    )
+    stats = ledger.get_absorption_reversal_stats()
+
+    assert stats["directional_scored"] == 0
+    assert stats["directional_accuracy_pct"] is None
+    assert stats["price_proxy_scored"] == 1
+    assert stats["price_proxy_correct"] == 1
+
+
+def test_absorption_observation_settlement_is_idempotent():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-ABSORB-IDEMPOTENT-" + uuid.uuid4().hex[:10]
+    ledger.record_absorption_reversal_observation(
+        contract_ticker=ticker,
+        epoch_ts=1_800_000_031.0,
+        seconds_remaining=45.0,
+        strike_price=100000.0,
+        classification="SELLER_ABSORPTION",
+        signal="DOWN",
+        strength=65.0,
+        confidence=72.0,
+        reversal_confirmed=False,
+        payload={"test": "settlement idempotency"},
+    )
+
+    first = ledger.settle_contract(
+        ticker,
+        settlement_price=None,
+        official_result="DOWN",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    second = ledger.settle_contract(
+        ticker,
+        settlement_price=None,
+        official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    row = ledger.get_absorption_reversal_history(5, ticker)[0]
+
+    assert first == 0
+    assert second == 0
+    assert row["actual_outcome"] == "DOWN"
+    assert row["direction_correct"] == 1
+    assert row["settlement_source"] == "KALSHI_VERIFIED"
