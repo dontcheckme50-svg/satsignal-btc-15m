@@ -132,7 +132,7 @@ async def get_prediction():
 async def get_engines():
     if orchestrator.latest_snapshot is None: return {"status": "warming_up"}
     s = orchestrator.latest_snapshot
-    return {"summary": s.engines.model_dump(), "evidence": s.evidence.model_dump(), "weakness": s.weakness.model_dump(), "regime": s.regime.model_dump(), "early": s.early.model_dump(), "final": s.final.model_dump(), "forecast": s.forecast.model_dump()}
+    return {"summary": s.engines.model_dump(), "evidence": s.evidence.model_dump(), "weakness": s.weakness.model_dump(), "absorption_reversal": s.absorption_reversal.model_dump(), "regime": s.regime.model_dump(), "early": s.early.model_dump(), "final": s.final.model_dump(), "forecast": s.forecast.model_dump()}
 
 @app.get("/api/forecast")
 async def get_forecast():
@@ -232,6 +232,22 @@ async def get_history(limit: int = Query(default=50, ge=1, le=500)):
 async def get_prediction_observations(limit: int = Query(default=100, ge=1, le=1000), contract_ticker: Optional[str] = None):
     observations = await asyncio.to_thread(ledger.get_recent_prediction_observations, limit, contract_ticker)
     return {"observations": observations}
+
+@app.get("/api/absorption-reversal/history")
+async def get_absorption_reversal_history(
+    limit: int = Query(default=100, ge=1, le=2000),
+    contract_ticker: Optional[str] = None,
+):
+    observations = await asyncio.to_thread(
+        ledger.get_absorption_reversal_history, limit, contract_ticker
+    )
+    return {"observations": observations}
+
+
+@app.get("/api/absorption-reversal/stats")
+async def get_absorption_reversal_stats():
+    return await asyncio.to_thread(ledger.get_absorption_reversal_stats)
+
 
 @app.get("/api/scoreboard")
 async def get_scoreboard():
@@ -365,6 +381,21 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Momentum / RSI(14)</span><span id="mom-rsi">--</span></div>
       <div class="kv"><span>Annualized Volatility</span><span id="vol-val">--</span></div>
     </div>
+    <div class="card" id="absorption-reversal-intelligence">
+      <h3>Absorption & Reversal Intelligence <span id="ar-status" class="badge sig-WAIT">WARMING</span></h3>
+      <div class="kv"><span>Classification</span><span id="ar-classification">INSUFFICIENT HISTORY</span></div>
+      <div class="kv"><span>Research directional bias</span><span id="ar-bias">WAIT</span></div>
+      <div class="kv"><span>Absorption strength / confidence</span><span id="ar-strength">0 / 0</span></div>
+      <div class="kv"><span>15s aggressive buys / sells</span><span id="ar-flow">--</span></div>
+      <div class="kv"><span>Trade count / flow dominance</span><span id="ar-quality">--</span></div>
+      <div class="kv"><span>Prior / current price response</span><span id="ar-price-response">--</span></div>
+      <div class="kv"><span>Price response vs aggressor</span><span id="ar-aligned-response">--</span></div>
+      <div class="kv"><span>Reversal confirmation</span><span id="ar-confirmation">WAITING</span></div>
+      <div class="rationale" id="ar-rationale">Waiting for aligned 15-second aggressor-flow and price-response history.</div>
+      <div class="rationale">Absorption hypotheses graded: <span id="ar-scored">Awaiting settlements</span></div>
+      <div class="rationale">Confirmed reversals graded: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
+      <div class="rationale">Research only. Detection uses actual trades and observed spot-price response; order-book imbalance alone cannot trigger an event. It does not change UP/DOWN/WAIT or authorize a trade.</div>
+    </div>
   </div>
   <div class="grid">
     <div class="card">
@@ -418,6 +449,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div>
         <div class="kv"><span>Prediction Records</span><span id="storage-predictions">--</span></div>
         <div class="kv"><span>Radar Observations</span><span id="storage-observations">--</span></div>
+        <div class="kv"><span>Absorption / Reversal Events</span><span id="storage-absorption-observations">--</span></div>
         <div class="kv"><span>Engine F Locks</span><span id="storage-forecast-locks">--</span></div>
         <div class="kv"><span>Paper Trades / Exchange</span><span id="storage-trades-exchange">--</span></div>
       </div>
@@ -586,6 +618,25 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("absorption-response").textContent = d.weakness.absorption_detected
       ? (absorptionBias > 0 ? "BULLISH — SELLERS ABSORBED" : absorptionBias < 0 ? "BEARISH — BUYERS ABSORBED" : "PRESSURE DIVERGENCE")
       : "NONE / INSUFFICIENT EVIDENCE";
+    const ar = d.absorption_reversal || {};
+    const arStatus = document.getElementById("ar-status");
+    arStatus.textContent = ar.status || "WARMING";
+    arStatus.className = "badge " + (ar.reversal_confirmed ? "sig-" + (ar.reversal_signal || "WAIT") : "sig-WAIT");
+    document.getElementById("ar-classification").textContent = ar.classification || "INSUFFICIENT HISTORY";
+    const arBias = ar.directional_bias || "WAIT";
+    const arBiasEl = document.getElementById("ar-bias");
+    arBiasEl.textContent = arBias;
+    arBiasEl.className = arBias === "UP" || arBias === "DOWN" ? "badge sig-" + arBias : "";
+    document.getElementById("ar-strength").textContent = `${Number(ar.strength || 0).toFixed(1)} / ${Number(ar.confidence || 0).toFixed(1)}`;
+    document.getElementById("ar-flow").textContent = `${Number(ar.buy_volume_15s || 0).toFixed(4)} / ${Number(ar.sell_volume_15s || 0).toFixed(4)} BTC`;
+    document.getElementById("ar-quality").textContent = `${Number(ar.trade_count_15s || 0)} trades / ${(Number(ar.flow_dominance || 0) * 100).toFixed(1)}%`;
+    const priceFmt = (v) => v == null || !Number.isFinite(Number(v)) ? "--" : `${Number(v) > 0 ? "+" : ""}${Number(v).toFixed(2)} bps`;
+    document.getElementById("ar-price-response").textContent = `${priceFmt(ar.prior_price_return_bps)} / ${priceFmt(ar.price_return_bps)}`;
+    document.getElementById("ar-aligned-response").textContent = priceFmt(ar.aligned_response_bps);
+    document.getElementById("ar-confirmation").textContent = ar.reversal_confirmed
+      ? `CONFIRMED — ${ar.reversal_signal}`
+      : ar.reversal_watch ? "WATCH — waiting for price confirmation" : "NOT CONFIRMED";
+    document.getElementById("ar-rationale").textContent = ar.rationale || "Waiting for market observations.";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
@@ -699,6 +750,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       marketEl.style.color = "var(--wait)";
     }
   }
+  async function fetchAbsorptionReversalStats() {
+    try {
+      const res = await fetch("/api/absorption-reversal/stats", {cache:"no-store"});
+      if (!res.ok) return;
+      const stats = await res.json();
+      const accuracy = (value) => value == null ? "--" : `${Number(value).toFixed(1)}%`;
+      document.getElementById("ar-scored").textContent =
+        `${stats.directional_correct} / ${stats.directional_incorrect} / ${accuracy(stats.directional_accuracy_pct)} (${stats.directional_scored} settled)`;
+      document.getElementById("ar-confirmed-scored").textContent =
+        `${stats.confirmed_reversals_correct} / ${stats.confirmed_reversals_incorrect} / ${accuracy(stats.confirmed_reversal_accuracy_pct)} (${stats.confirmed_reversals_scored} settled)`;
+    } catch (error) {}
+  }
   async function fetchStorageHealth() {
     const statusEl = document.getElementById("storage-health-status");
     const set = (id, value) => { document.getElementById(id).textContent = value == null ? "--" : String(value); };
@@ -719,6 +782,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       set("storage-size", h.database_size_bytes != null ? (Number(h.database_size_bytes)/1048576).toFixed(2)+" MB" : "--");
       set("storage-predictions", counts.predictions ?? 0);
       set("storage-observations", counts.prediction_observations ?? 0);
+      set("storage-absorption-observations", counts.absorption_reversal_observations ?? 0);
       set("storage-forecast-locks", counts.forecast_locks ?? 0);
       set("storage-trades-exchange", (counts.trades ?? 0)+" / "+(counts.multi_exchange_reference ?? 0));
       document.getElementById("storage-note").textContent = h.provider === "SUPABASE" && h.connection_check === "ok"
@@ -757,6 +821,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   scheduleNoOverlap(fetchMultiExchange, 10000);
   scheduleNoOverlap(fetchOrchestratorHealth, 10000);
   scheduleNoOverlap(fetchStorageHealth, 30000);
+  scheduleNoOverlap(fetchAbsorptionReversalStats, 30000);
 </script>
 </body>
 </html>"""
