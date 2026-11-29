@@ -286,7 +286,7 @@ class MultiExchangeReference:
                     while self._running:
                         raw = await asyncio.wait_for(ws.recv(), timeout=7.0)
                         if raw is None:
-                            raise RuntimeError("Coinbase WebSocket closed")
+                            raise RuntimeError("WebSocket closed cleanly; reconnecting")
                         msg = json.loads(raw)
                         now = time.time()
                         self.coinbase.last_message_ts = now
@@ -403,7 +403,7 @@ class MultiExchangeReference:
                     while self._running:
                         raw = await asyncio.wait_for(ws.recv(), timeout=8.0)
                         if raw is None:
-                            raise RuntimeError("Kraken WebSocket closed")
+                            raise RuntimeError("WebSocket closed cleanly; reconnecting")
                         msg = json.loads(raw)
                         now = time.time()
                         self.kraken.last_message_ts = now
