@@ -157,6 +157,18 @@ async def get_radar_leadership():
     }
 
 
+@app.get("/api/radar/win-probability")
+async def get_settlement_win_radar():
+    if orchestrator.latest_snapshot is None:
+        return {"status": "warming_up", "settlement_win_radar": None}
+    snap = orchestrator.latest_snapshot
+    return {
+        "contract_ticker": snap.contract.ticker,
+        "seconds_remaining": snap.contract.seconds_remaining,
+        "settlement_win_radar": snap.settlement_win_radar.model_dump(),
+    }
+
+
 @app.get("/api/forecast")
 async def get_forecast():
     if orchestrator.latest_snapshot is None:
@@ -387,6 +399,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Forecast lock</span><span id="forecast-lock-status">NOT LOCKED</span></div>
       <button id="forecast-lock-button" type="button" disabled style="width:100%;margin-top:12px;padding:11px;border:1px solid #38bdf8;border-radius:8px;background:#0c4a6e;color:#e0f2fe;font-weight:800;cursor:pointer;">Lock Engine F Forecast</button>
       <div class="rationale" id="forecast-lock-note">Manual Engine F lock is separate from Engine E and does not place a trade.</div>
+    </div>
+    <div class="card" id="settlement-win-radar">
+      <h3>Settlement Win Radar <span id="win-radar-status" class="badge sig-WAIT">WAITING</span></h3>
+      <div class="kv"><span>Most likely settlement winner</span><span id="win-radar-signal" class="badge sig-WAIT">WAIT</span></div>
+      <div class="kv"><span>UP win probability</span><span id="win-radar-up">50.0%</span></div>
+      <div class="kv"><span>DOWN win probability</span><span id="win-radar-down">50.0%</span></div>
+      <div class="kv"><span>Official BRTI / strike</span><span id="win-radar-prices">--</span></div>
+      <div class="kv"><span>Distance / expected remaining move</span><span id="win-radar-risk">--</span></div>
+      <div class="kv"><span>BRTI trend (15s / 60s)</span><span id="win-radar-trend">--</span></div>
+      <div class="kv"><span>Confidence / evidence quality</span><span id="win-radar-quality">--</span></div>
+      <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
+      <div class="rationale">Independent settlement-outcome research. Uses official BRTI, strike distance, remaining time and BRTI movement only. Does not read buying/selling pressure, trades, CVD, order book, or change Engine E/F decisions. Probabilities are model estimates, not calibrated until verified settlements are scored.</div>
     </div>
     <div class="card">
       <h3>Order Flow & Microstructure</h3>
@@ -678,6 +702,28 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       + " / " + Math.round(Number(leadership.evidence_quality || 0) * 100) + "%";
     document.getElementById("radar-control-rationale").textContent =
       leadership.rationale || "Waiting for verified trade flow and price response.";
+    const winRadar = d.settlement_win_radar || {};
+    const winStatus = winRadar.status || "WARMING";
+    const winSignal = winRadar.signal || "WAIT";
+    const winStatusEl = document.getElementById("win-radar-status");
+    winStatusEl.textContent = winStatus;
+    winStatusEl.className = "badge sig-" + (winSignal === "UP" || winSignal === "DOWN" ? winSignal : "WAIT");
+    const winSignalEl = document.getElementById("win-radar-signal");
+    winSignalEl.textContent = winSignal;
+    winSignalEl.className = "badge sig-" + (winSignal === "UP" || winSignal === "DOWN" ? winSignal : "WAIT");
+    document.getElementById("win-radar-up").textContent = (Number(winRadar.up_probability ?? 0.5) * 100).toFixed(1) + "%";
+    document.getElementById("win-radar-down").textContent = (Number(winRadar.down_probability ?? 0.5) * 100).toFixed(1) + "%";
+    const winNum = (v, digits=2) => v == null || !Number.isFinite(Number(v)) ? "--" : Number(v).toFixed(digits);
+    document.getElementById("win-radar-prices").textContent = winNum(winRadar.brti_price) + " / " + winNum(winRadar.strike_price);
+    document.getElementById("win-radar-risk").textContent =
+      (winRadar.distance_from_strike == null ? "--" : (Number(winRadar.distance_from_strike) >= 0 ? "+" : "") + winNum(winRadar.distance_from_strike))
+      + " / " + winNum(winRadar.expected_remaining_move);
+    document.getElementById("win-radar-trend").textContent =
+      winNum(winRadar.trend_15s_bps, 3) + " / " + winNum(winRadar.trend_60s_bps, 3) + " bps";
+    document.getElementById("win-radar-quality").textContent =
+      winNum(winRadar.confidence, 1) + "% / " + Math.round(Number(winRadar.evidence_quality || 0) * 100) + "%";
+    document.getElementById("win-radar-rationale").textContent =
+      winRadar.rationale || "Waiting for official BRTI observations.";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
