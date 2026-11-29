@@ -70,6 +70,7 @@ The synthetic price reference may contribute to strike-distance evidence only wh
 ## Reliability safeguards
 
 - Primary trades/books reject malformed, non-finite, crossed, future-dated and out-of-order data; source switching can recover across small exchange-clock offsets.
+- Binance partial depth snapshots are timestamped at local receipt only when the documented `lastUpdateId` payload omits an exchange timestamp. A moving depth stream cannot keep a silent aggregate-trade price stream marked healthy: after the five-second trade-silence deadline, the existing Coinbase fallback is activated.
 - Primary feeds use exchange event timestamps when available. Closed one-second bars use the actual final trade price from that second.
 - Stale order-book depth is excluded from evidence and forces a degraded WAIT state.
 - Order-book depth must match the active spot-feed source; after a Binance/Coinbase source switch, mismatched depth is excluded and the forecast waits for a matching book.
