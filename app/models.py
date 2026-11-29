@@ -110,6 +110,26 @@ class AbsorptionReversalReport(BaseModel):
     rationale: str = "Waiting for sufficient aligned trade-flow and price history."
 
 
+class SettlementWinRadarReport(BaseModel):
+    status: str = "WAITING_FOR_OFFICIAL_BRTI"
+    signal: Signal = Signal.WAIT
+    up_probability: float = 0.5
+    down_probability: float = 0.5
+    confidence: float = 0.0
+    brti_price: Optional[float] = None
+    strike_price: Optional[float] = None
+    distance_from_strike: Optional[float] = None
+    distance_bps: Optional[float] = None
+    expected_remaining_move: Optional[float] = None
+    z_score: Optional[float] = None
+    seconds_remaining: Optional[float] = None
+    trend_15s_bps: Optional[float] = None
+    trend_60s_bps: Optional[float] = None
+    evidence_quality: float = 0.0
+    observation_count: int = 0
+    observation_span_seconds: float = 0.0
+    rationale: str = "Waiting for official BRTI observations."
+
 class RadarLeadershipReport(BaseModel):
     status: str = "INSUFFICIENT_HISTORY"
     dominant_aggressor: Signal = Signal.WAIT
