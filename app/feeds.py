@@ -1,4 +1,4 @@
-import asyncio, base64, json, math, re, time
+import asyncio, base64, json, math, random, re, time
 from collections import deque
 from datetime import datetime, timezone
 from typing import Deque, List, Optional, Tuple
@@ -883,125 +883,224 @@ class MarketDataHub:
             return None
         return number if 0.0 <= number <= 1.0 else None
 
+    async def _fetch_kalshi_markets_from_host(
+        self, session, base_url: str, params: dict, request_timeout
+    ) -> dict:
+        """Fetch and validate the active official BTC 15m contract from one Kalshi host."""
+        host = base_url.split("://", 1)[-1].split("/", 1)[0]
+        url = f"{base_url}/markets"
+        started = asyncio.get_running_loop().time()
+        try:
+            async with session.get(
+                url, params=params, timeout=request_timeout
+            ) as response:
+                elapsed = asyncio.get_running_loop().time() - started
+                if response.status != 200:
+                    try:
+                        body = (await response.text())[:180]
+                    except Exception:
+                        body = ""
+                    suffix = f": {body}" if body else ""
+                    return {
+                        "ok": False,
+                        "host": host,
+                        "detail": f"{host} HTTP {response.status} after {elapsed:.2f}s{suffix}",
+                    }
+
+                payload = await response.json()
+                if not isinstance(payload, dict) or not isinstance(payload.get("markets"), list):
+                    return {
+                        "ok": False,
+                        "host": host,
+                        "detail": f"{host} returned HTTP 200 with an invalid markets response",
+                    }
+
+                now = time.time()
+                candidates = []
+                for market in payload["markets"]:
+                    if not isinstance(market, dict):
+                        continue
+                    try:
+                        open_ts = self._parse_kalshi_time(market["open_time"])
+                        close_ts = self._parse_kalshi_time(market["close_time"])
+                        strike = float(market.get("floor_strike"))
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        continue
+                    ticker = str(market.get("ticker", ""))
+                    if not (open_ts <= now < close_ts):
+                        continue
+                    if (
+                        not math.isfinite(strike)
+                        or strike <= 0
+                        or not ticker.startswith("KXBTC15M")
+                    ):
+                        continue
+                    candidates.append((close_ts, open_ts, strike, market))
+
+                if not candidates:
+                    return {
+                        "ok": True,
+                        "host": host,
+                        "received_ts": now,
+                        "contract": None,
+                        "detail": (
+                            "No currently active KXBTC15M contract with an official strike "
+                            f"(checked {host})"
+                        ),
+                    }
+
+                close_ts, open_ts, strike, market = min(
+                    candidates, key=lambda item: item[0]
+                )
+                remaining = close_ts - now
+                contract = ContractInfo(
+                    ticker=market["ticker"],
+                    strike_price=strike,
+                    strike_source="KALSHI_OFFICIAL",
+                    open_timestamp=open_ts,
+                    close_timestamp=close_ts,
+                    seconds_remaining=remaining,
+                    checkpoint_seconds_remaining=remaining % settings.checkpoint_interval_sec,
+                    is_official_kalshi=True,
+                    yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
+                    yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
+                    no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
+                    no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
+                )
+                return {
+                    "ok": True,
+                    "host": host,
+                    "received_ts": now,
+                    "contract": contract,
+                    "detail": f"Active official contract: {market['ticker']} via {host}",
+                }
+        except asyncio.CancelledError:
+            raise
+        except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
+            elapsed = asyncio.get_running_loop().time() - started
+            detail = self._kalshi_request_exception_detail(exc, "Kalshi market")
+            return {
+                "ok": False,
+                "host": host,
+                "detail": f"{host} after {elapsed:.2f}s: {detail}",
+            }
+        except Exception as exc:
+            elapsed = asyncio.get_running_loop().time() - started
+            detail = self._kalshi_request_exception_detail(exc, "Kalshi market")
+            return {
+                "ok": False,
+                "host": host,
+                "detail": f"{host} after {elapsed:.2f}s: {detail}",
+            }
+
+    async def _fetch_active_kalshi_contract(
+        self, session, params: dict, request_timeout
+    ) -> tuple[Optional[ContractInfo], Optional[float], str, bool]:
+        """Race supported Kalshi production hosts; accept the first valid official result."""
+        bases = self._kalshi_rest_base_urls(settings.kalshi_public_base_url)
+        if not bases:
+            return None, None, "No Kalshi production REST endpoints are configured", False
+
+        tasks = {
+            asyncio.create_task(
+                self._fetch_kalshi_markets_from_host(
+                    session, base_url, params, request_timeout
+                )
+            )
+            for base_url in bases
+        }
+        pending = set(tasks)
+        empty_success = None
+        errors = []
+        try:
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    result = await task
+                    if result.get("ok"):
+                        if result.get("contract") is not None:
+                            for unfinished in pending:
+                                unfinished.cancel()
+                            if pending:
+                                await asyncio.gather(*pending, return_exceptions=True)
+                            detail = result["detail"]
+                            if errors:
+                                detail += "; alternate endpoint issue: " + " | ".join(errors)
+                            return (
+                                result["contract"],
+                                result["received_ts"],
+                                detail,
+                                True,
+                            )
+                        # A valid 200 with no active contract is not an outage.
+                        # Wait for the other host in case its market cache is fresher.
+                        empty_success = result
+                    else:
+                        errors.append(result.get("detail", f"{result.get('host')} failed"))
+
+            if empty_success is not None:
+                detail = empty_success["detail"]
+                if errors:
+                    detail += "; alternate endpoint issue: " + " | ".join(errors)
+                return None, empty_success["received_ts"], detail, True
+
+            detail = (
+                "Kalshi market request failed on all supported hosts: "
+                + (" | ".join(errors) if errors else "no valid response")
+            )
+            return None, None, detail, False
+        finally:
+            for unfinished in pending:
+                unfinished.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
     async def _kalshi_market_loop(self) -> None:
         params = {"series_ticker": "KXBTC15M", "status": "open", "limit": 100}
         request_timeout = aiohttp.ClientTimeout(
-            total=8.0, connect=3.0, sock_connect=3.0, sock_read=5.0
+            total=4.5, connect=2.0, sock_connect=2.0, sock_read=3.5
         )
+        failure_streak = 0
         async with aiohttp.ClientSession() as session:
             while self._running:
                 try:
-                    bases = self._kalshi_rest_base_urls(settings.kalshi_public_base_url)
-                    attempt_details = []
-                    response_received = False
-                    for base_index, base_url in enumerate(bases):
-                        url = f"{base_url}/markets"
-                        host = base_url.split("://", 1)[-1].split("/", 1)[0]
-                        started = asyncio.get_running_loop().time()
-                        try:
-                            async with session.get(
-                                url, params=params, timeout=request_timeout
-                            ) as resp:
-                                elapsed = asyncio.get_running_loop().time() - started
-                                if resp.status == 200:
-                                    markets = (await resp.json()).get("markets", [])
-                                    now = time.time()
-                                    candidates = []
-                                    for market in markets:
-                                        try:
-                                            open_ts = self._parse_kalshi_time(market["open_time"])
-                                            close_ts = self._parse_kalshi_time(market["close_time"])
-                                            raw_strike = market.get("floor_strike")
-                                            strike = float(raw_strike)
-                                        except (KeyError, TypeError, ValueError):
-                                            continue
-                                        if not (open_ts <= now < close_ts):
-                                            continue
-                                        if (
-                                            not math.isfinite(strike)
-                                            or strike <= 0
-                                            or not str(market.get("ticker", "")).startswith("KXBTC15M")
-                                        ):
-                                            continue
-                                        candidates.append((close_ts, open_ts, strike, market))
-
-                                    self.last_kalshi_ts = now
-                                    if candidates:
-                                        close_ts, open_ts, strike, market = min(
-                                            candidates, key=lambda item: item[0]
-                                        )
-                                        rem = close_ts - now
-                                        self.kalshi_contract = ContractInfo(
-                                            ticker=market["ticker"],
-                                            strike_price=strike,
-                                            strike_source="KALSHI_OFFICIAL",
-                                            open_timestamp=open_ts,
-                                            close_timestamp=close_ts,
-                                            seconds_remaining=rem,
-                                            checkpoint_seconds_remaining=rem % settings.checkpoint_interval_sec,
-                                            is_official_kalshi=True,
-                                            yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
-                                            yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
-                                            no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
-                                            no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
-                                        )
-                                        self.kalshi_status_detail = (
-                                            f"Active official contract: {market['ticker']} via {host}"
-                                        )
-                                    else:
-                                        self.kalshi_contract = None
-                                        self.kalshi_status_detail = (
-                                            "No currently active KXBTC15M contract with an official strike"
-                                        )
-                                    response_received = True
-                                    break
-
-                                try:
-                                    body = (await resp.text())[:200]
-                                except Exception:
-                                    body = ""
-                                suffix = f": {body}" if body else ""
-                                attempt_details.append(
-                                    f"{host} HTTP {resp.status} after {elapsed:.2f}s{suffix}"
-                                )
-                                # Public market-data errors may be host-specific. Try
-                                # the supported alternate host before marking it stale.
-                                retryable = resp.status in (
-                                    401, 403, 408, 429, 500, 502, 503, 504
-                                )
-                                if not retryable or base_index == len(bases) - 1:
-                                    self.kalshi_status_detail = (
-                                        "Kalshi market request failed: " + " | ".join(attempt_details)
-                                    )
-                                    response_received = True
-                                    break
-                        except asyncio.CancelledError:
-                            raise
-                        except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
-                            elapsed = asyncio.get_running_loop().time() - started
-                            detail = self._kalshi_request_exception_detail(exc, 'Kalshi market')
-                            attempt_details.append(
-                                f"{host} after {elapsed:.2f}s: {detail}"
-                            )
-                            if base_index == len(bases) - 1:
-                                self.kalshi_status_detail = (
-                                    "Kalshi market request failed on all supported hosts: "
-                                    + " | ".join(attempt_details)
-                                )
-                        except Exception as exc:
-                            elapsed = asyncio.get_running_loop().time() - started
-                            self.kalshi_status_detail = (
-                                f"{host} after {elapsed:.2f}s: {self._kalshi_request_exception_detail(exc, 'Kalshi market')}"
-                            )
-                            response_received = True
-                            break
-                    if not response_received and not attempt_details:
-                        self.kalshi_status_detail = "Kalshi market request did not receive a response"
+                    contract, received_ts, detail, ok = (
+                        await self._fetch_active_kalshi_contract(
+                            session, params, request_timeout
+                        )
+                    )
+                    if ok and received_ts is not None:
+                        self.last_kalshi_ts = received_ts
+                        self.kalshi_contract = contract
+                        self.kalshi_status_detail = detail
+                        failure_streak = 0
+                        delay = 3.0
+                    else:
+                        failure_streak += 1
+                        self.kalshi_status_detail = detail
+                        # Recover quickly from the first miss, then back off
+                        # with jitter to avoid synchronized retry storms.
+                        base_delay = min(
+                            1.5 * (2 ** min(failure_streak - 1, 3)),
+                            6.0,
+                        )
+                        delay = base_delay * random.uniform(0.85, 1.15)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    self.kalshi_status_detail = self._kalshi_request_exception_detail(exc, 'Kalshi market')
-                await asyncio.sleep(3.0)
+                    failure_streak += 1
+                    self.kalshi_status_detail = self._kalshi_request_exception_detail(
+                        exc, "Kalshi market loop"
+                    )
+                    base_delay = min(
+                        1.5 * (2 ** min(failure_streak - 1, 3)),
+                        6.0,
+                    )
+                    delay = base_delay * random.uniform(0.85, 1.15)
+                await asyncio.sleep(delay)
+
     @staticmethod
     def _kalshi_rest_base_urls(configured_base_url: str) -> List[str]:
         """Return the configured production host plus Kalshi's supported compatibility host."""
