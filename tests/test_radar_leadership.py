@@ -277,3 +277,23 @@ def test_balanced_early_flow_does_not_invent_a_leader():
 
     assert report.provisional_leader == Signal.WAIT
     assert report.leadership_state == "NO_CLEAR_LEADER"
+
+
+
+def test_absorption_warning_keeps_aggressor_as_developing_leader_when_price_still_rises():
+    early = _absorption(
+        aligned_response_bps=0.25,
+        trade_sample_quality=0.70,
+        buy_volume_15s=0.07,
+        sell_volume_15s=0.01,
+        directional_bias=Signal.DOWN,
+    )
+    report = RadarLeadershipEngine().analyze(
+        _evidence(flow_sample_quality=0.10, momentum_30s_available=False),
+        early,
+        _contract(),
+    )
+
+    assert report.provisional_leader == Signal.UP
+    assert report.leadership_state == "ABSORPTION_WARNING"
+    assert report.effective_control == Signal.WAIT
