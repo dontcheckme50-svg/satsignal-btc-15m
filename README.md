@@ -53,15 +53,15 @@ Supabase PostgreSQL is the only supported persistence backend. Set `DATABASE_URL
 
 The multi-exchange layer builds a clearly labeled synthetic BTC reference from independent public venues. It is **not official CF Benchmarks BRTI** and cannot replace or impersonate that feed.
 
-- Coinbase BTC/USD Level 2 book and matches stream.
-- Kraken BTC/USD book and trades WebSocket.
-- Bitstamp BTC/USD public order-book and ticker polling.
+- Coinbase BTC/USD Level 2, matches, and one-second heartbeat channels. The venue is eligible only after its BTC-USD subscriptions are confirmed and a valid initial snapshot is received; heartbeat messages maintain connection freshness while an unchanged book emits no updates.
+- Kraken BTC/USD WebSocket v2 book and trade channels. The collector validates the book subscription acknowledgement and initial BTC/USD snapshot; Kraken heartbeat messages maintain freshness for unchanged books. A trade-channel error is reported separately and does not discard a valid order book.
+- Bitstamp BTC/USD public order-book and ticker polling. The order-book and ticker requests are evaluated independently, so a ticker endpoint error cannot make a valid order book unavailable. A valid fresh HTTP order-book snapshot is required.
 - Binance BTC/USDT is displayed as a comparison venue only and is not mixed into the USD reference.
 
 The composite uses USD-quoted venue mid-prices, rejects venues more than 0.35% from the median, then calculates a capped depth-weighted mid-price from accepted venues. Near-market liquidity and imbalance are measured within 0.25% of mid. A composite is marked LIVE only when at least two accepted USD venues are fresh; otherwise it is PARTIAL or UNAVAILABLE. This is an independent estimate, **not official CF Benchmarks BRTI**.
 - Coinbase and Kraken trade prints are normalized to aggressor-side BUY/SELL flow (Coinbase maker-side is inverted). Rolling 15s, 60s, and 180s windows expose buy volume, sell volume, net BTC delta, delta ratio, trade count, and unclassified volume. Quiet windows are distinguished from unclassified flow. These trade-flow measurements remain shadow-only and are not prediction inputs.
 
-The synthetic price reference may contribute to strike-distance evidence only when at least two independent USD venues agree, the composite is LIVE, and its age is at most five seconds. When official BRTI is also fresh, spot/BRTI/synthetic weights are 65%/25%/10%; without fresh BRTI, spot/synthetic weights are 90%/10%. Ineligible or stale synthetic data is excluded. The synthetic feed never substitutes for official BRTI, changes tape/microstructure raw score, authorizes execution, or makes synthetic fallback contracts actionable. The dashboard and API also expose the shadow venue and trade-flow observations through:
+The synthetic price reference is a supplemental shadow observer only. It requires at least two independent, fresh USD venues that agree within 0.35%; Binance BTC/USDT is comparison-only and never counts as a USD venue. The Evidence Engine uses official BRTI as the sole strike-distance probability input; the synthetic reference does not replace BRTI, change the tape/microstructure raw score, or supply a strike probability. If BRTI is unavailable, Forecast and FinalDecision remain non-actionable regardless of synthetic-reference availability. The dashboard and API also expose the shadow venue and trade-flow observations through:
 
 - `/api/multi-exchange` — current venue/reference snapshot and comparison versus primary spot, official BRTI (when fresh), and strike.
 - `/api/multi-exchange/history` — persisted observations.
@@ -69,6 +69,8 @@ The synthetic price reference may contribute to strike-distance evidence only wh
 
 ## Reliability safeguards
 
+- Coinbase and Kraken book freshness uses the venue heartbeat only after a valid level2 snapshot is loaded on the current confirmed subscription; the actual time since the last book change remains exposed separately. Reconnecting or missing the initial snapshot invalidates the prior book until a new snapshot is received.
+- Bitstamp order-book polling is independent from ticker polling. The reference counts only a valid two-sided, non-crossed BTC/USD order book; a ticker failure is diagnostic and does not discard a successful book fetch.
 - Primary trades/books reject malformed, non-finite, crossed, future-dated and out-of-order data; source switching can recover across small exchange-clock offsets.
 - Binance partial depth snapshots are timestamped at local receipt only when the documented `lastUpdateId` payload omits an exchange timestamp. A moving depth stream cannot keep a silent aggregate-trade price stream marked healthy: after the five-second trade-silence deadline, the existing Coinbase fallback is activated.
 - Primary feeds use exchange event timestamps when available. Closed one-second bars use the actual final trade price from that second.
