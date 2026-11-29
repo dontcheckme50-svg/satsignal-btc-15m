@@ -206,3 +206,74 @@ def test_low_quality_confirmed_absorption_cannot_force_reversal_control():
     assert report.reversal_confirmed is False
     assert report.effective_control == Signal.WAIT
     assert "control is unconfirmed" in report.rationale
+
+
+
+def test_early_flow_aligned_sample_shows_developing_leader_before_60s_window():
+    early = AbsorptionReversalReport(
+        status="READY",
+        classification="FLOW_ALIGNED",
+        buy_volume_15s=0.08,
+        sell_volume_15s=0.01,
+        aligned_response_bps=1.2,
+        trade_sample_quality=0.62,
+    )
+    report = RadarLeadershipEngine().analyze(
+        _evidence(flow_sample_quality=0.10, momentum_30s_available=False),
+        early,
+        _contract(),
+    )
+
+    assert report.status == "EARLY_READ"
+    assert report.provisional_leader == Signal.UP
+    assert report.leadership_state == "BUILDING"
+    assert report.effective_control == Signal.WAIT
+
+
+def test_absorption_warning_does_not_call_aggressor_the_leader_without_price_progress():
+    early = _absorption(
+        aligned_response_bps=0.0,
+        trade_sample_quality=0.70,
+    )
+    report = RadarLeadershipEngine().analyze(
+        _evidence(flow_sample_quality=0.10, momentum_30s_available=False),
+        early,
+        _contract(),
+    )
+
+    assert report.provisional_leader == Signal.WAIT
+    assert report.leadership_state == "ABSORPTION_WARNING"
+    assert report.effective_control == Signal.WAIT
+
+
+def test_absorption_can_show_passive_side_developing_when_price_moves_against_aggressor():
+    early = _absorption(
+        aligned_response_bps=-0.35,
+        trade_sample_quality=0.70,
+        directional_bias=Signal.DOWN,
+    )
+    report = RadarLeadershipEngine().analyze(
+        _evidence(flow_sample_quality=0.10, momentum_30s_available=False),
+        early,
+        _contract(),
+    )
+
+    assert report.provisional_leader == Signal.DOWN
+    assert report.leadership_state == "ABSORPTION_WARNING"
+    assert report.effective_control == Signal.WAIT
+
+
+def test_balanced_early_flow_does_not_invent_a_leader():
+    early = AbsorptionReversalReport(
+        status="READY",
+        classification="BALANCED_FLOW",
+        trade_sample_quality=0.80,
+    )
+    report = RadarLeadershipEngine().analyze(
+        _evidence(flow_sample_quality=0.10, momentum_30s_available=False),
+        early,
+        _contract(),
+    )
+
+    assert report.provisional_leader == Signal.WAIT
+    assert report.leadership_state == "NO_CLEAR_LEADER"

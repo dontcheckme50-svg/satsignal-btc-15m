@@ -96,6 +96,8 @@ def test_dashboard_renders_live_radar_leadership_fields():
 
     for element_id in (
         "radar-aggressor",
+        "radar-developing-leader",
+        "radar-leadership-state",
         "radar-control",
         "radar-control-scores",
         "radar-control-quality",
@@ -103,6 +105,7 @@ def test_dashboard_renders_live_radar_leadership_fields():
     ):
         assert f'id="{element_id}"' in DASHBOARD_HTML
     assert "d.radar_leadership" in DASHBOARD_HTML
+    assert "leadership.provisional_leader" in DASHBOARD_HTML
     assert "d.absorption_reversal" in DASHBOARD_HTML
 
 def test_absorption_reversal_history_api_forwards_limit_and_contract_filter(monkeypatch):
