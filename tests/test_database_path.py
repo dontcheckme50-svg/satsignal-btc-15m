@@ -14,6 +14,7 @@ def test_ledger_uses_supabase_postgres_without_local_database_path():
         "predictions",
         "prediction_observations",
         "absorption_reversal_observations",
+        "settlement_win_radar_observations",
         "forecast_locks",
         "trades",
         "multi_exchange_reference",

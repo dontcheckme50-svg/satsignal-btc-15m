@@ -141,6 +141,8 @@ class MarketDataHub:
         self.kalshi_status_detail: str = "Initializing..."
         self.official_brti_price: Optional[float] = None
         self.last_brti_ts: float = 0.0
+        # Timestamped official BRTI-only history; never populated from spot proxies.
+        self.brti_history: Deque[Tuple[float, float]] = deque(maxlen=12000)
         self.brti_status: str = "UNAVAILABLE"
         self.brti_detail: str = "No Kalshi/CFB BRTI entitlement configured"
         self.brti_rest_detail: str = "REST fallback has not attempted a request"
@@ -154,6 +156,14 @@ class MarketDataHub:
         }
         self._last_brti_value = None
         self._last_brti_source_ts = None
+
+    def _record_official_brti_tick(self, value: float, source_ts: float) -> None:
+        value, source_ts = float(value), float(source_ts)
+        if not math.isfinite(value) or value <= 0 or not math.isfinite(source_ts) or source_ts <= 0:
+            return
+        if self.brti_history and source_ts <= self.brti_history[-1][0]:
+            return
+        self.brti_history.append((source_ts, value))
 
     def _load_kalshi_key(self):
         """Load a Kalshi RSA or Ed25519 key from either supported secret source.
@@ -1202,6 +1212,7 @@ class MarketDataHub:
                     ):
                         self.official_brti_price = value
                         self.last_brti_ts = source_ts
+                        self._record_official_brti_tick(value, source_ts)
                         self.brti_status = "LIVE"
                         self._last_brti_source_ts = source_ts
                         self._last_brti_value = value
@@ -1325,6 +1336,7 @@ class MarketDataHub:
                                             continue
                                         self.official_brti_price = value
                                         self.last_brti_ts = source_ts
+                                        self._record_official_brti_tick(value, source_ts)
                                         self.brti_status = "LIVE"
                                         label = "5Hz" if channel == "cfbenchmarks_value_5hz" else "1Hz fallback"
                                         self.brti_detail = f"Official CF Benchmarks BRTI {label} via {host}"

@@ -4,9 +4,10 @@ from scipy.stats import norm
 from app.config import settings
 from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
+from app.win_radar import SettlementWinRadarEngine
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Signal
+from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, SettlementWinRadarReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,7 @@ class PredictorOrchestrator:
         self.weakness_engine = WeaknessEngine()
         self.absorption_reversal_engine = AbsorptionReversalEngine()
         self.radar_leadership_engine = RadarLeadershipEngine()
+        self.settlement_win_radar_engine = SettlementWinRadarEngine()
         self.regime_engine = RegimeEngine()
         self.early_engine = EarlyPredictionEngine()
         self.final_engine = FinalDecisionEngine()
@@ -413,6 +415,49 @@ class PredictorOrchestrator:
         absorption_reversal, radar_leadership = self._analyze_radar_diagnostics(
             ts, new_contract, spot_age, observed_bars, ev
         )
+        # Independent settlement-outcome radar: official BRTI path + strike +
+        # remaining time only. It is intentionally not passed to Engine E/F.
+        try:
+            settlement_win_radar = self.settlement_win_radar_engine.analyze(
+                now=ts,
+                contract=new_contract,
+                brti_observations=list(self.hub.brti_history),
+                official_brti_price=official_brti_price,
+                official_brti_age_sec=brti_age if brti_is_fresh else None,
+                volatility_annualized=(
+                    ev.volatility_annualized if ev.volatility_history_sufficient else None
+                ),
+            )
+        except Exception as exc:
+            logger.exception("Settlement win radar failed; core prediction cycle continues")
+            settlement_win_radar = SettlementWinRadarReport(
+                status="UNAVAILABLE",
+                rationale=f"Win-radar diagnostic error isolated: {type(exc).__name__}",
+            )
+        if (
+            record_to_db
+            and new_contract.is_official_kalshi
+            and new_contract.strike_source == "KALSHI_OFFICIAL"
+            and settlement_win_radar.status == "READY"
+            and settlement_win_radar.brti_price is not None
+            and settlement_win_radar.strike_price is not None
+        ):
+            try:
+                self.ledger.record_settlement_win_radar_observation(
+                    contract_ticker=new_contract.ticker,
+                    epoch_ts=ts,
+                    seconds_remaining=max(0.0, new_contract.seconds_remaining),
+                    strike_price=settlement_win_radar.strike_price,
+                    brti_price=settlement_win_radar.brti_price,
+                    up_probability=settlement_win_radar.up_probability,
+                    down_probability=settlement_win_radar.down_probability,
+                    signal=settlement_win_radar.signal.value,
+                    evidence_quality=settlement_win_radar.evidence_quality,
+                    status=settlement_win_radar.status,
+                    payload=settlement_win_radar.model_dump(),
+                )
+            except Exception:
+                logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
         if (
             record_to_db
             and new_contract.is_official_kalshi
@@ -644,7 +689,7 @@ class PredictorOrchestrator:
                 "locked_at_iso": stored_forecast_lock["timestamp_iso"],
                 "lock_ticker": stored_forecast_lock["contract_ticker"],
             })
-        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, radar_leadership=radar_leadership, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
+        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, radar_leadership=radar_leadership, settlement_win_radar=settlement_win_radar, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:

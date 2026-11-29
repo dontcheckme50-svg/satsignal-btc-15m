@@ -130,6 +130,17 @@ class PredictionLedger:
                     payload_json TEXT NOT NULL,
                     UNIQUE (contract_ticker, observation_bucket)
                 );
+                CREATE TABLE IF NOT EXISTS settlement_win_radar_observations (
+                    id BIGSERIAL PRIMARY KEY, contract_ticker TEXT NOT NULL,
+                    observation_bucket BIGINT NOT NULL, epoch_ts DOUBLE PRECISION NOT NULL,
+                    seconds_remaining DOUBLE PRECISION NOT NULL, strike_price DOUBLE PRECISION NOT NULL,
+                    brti_price DOUBLE PRECISION NOT NULL, up_probability DOUBLE PRECISION NOT NULL,
+                    down_probability DOUBLE PRECISION NOT NULL, signal TEXT NOT NULL CHECK (signal IN ('UP','DOWN','WAIT')),
+                    evidence_quality DOUBLE PRECISION NOT NULL, status TEXT NOT NULL,
+                    settled INTEGER NOT NULL DEFAULT 0, settlement_source TEXT, actual_outcome TEXT,
+                    direction_correct INTEGER, brier_score DOUBLE PRECISION, payload_json TEXT NOT NULL,
+                    UNIQUE (contract_ticker, observation_bucket)
+                );
                 CREATE TABLE IF NOT EXISTS trades (
                     id BIGSERIAL PRIMARY KEY,
                     mode TEXT NOT NULL,
@@ -175,6 +186,8 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_observation_contract_epoch ON prediction_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_absorption_contract_epoch ON absorption_reversal_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_absorption_unsettled ON absorption_reversal_observations(settled);
+                CREATE INDEX IF NOT EXISTS idx_win_radar_contract_epoch ON settlement_win_radar_observations(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_win_radar_unsettled ON settlement_win_radar_observations(settled);
                 CREATE INDEX IF NOT EXISTS idx_trades_ticker ON trades(contract_ticker);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_epoch ON multi_exchange_reference(epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_contract ON multi_exchange_reference(contract_ticker);
@@ -233,7 +246,7 @@ class PredictionLedger:
             with self._connection() as conn:
                 conn.execute("SELECT 1").fetchone()
                 counts = {}
-                for table in ("predictions", "prediction_observations", "absorption_reversal_observations", "forecast_locks", "trades", "multi_exchange_reference"):
+                for table in ("predictions", "prediction_observations", "absorption_reversal_observations", "settlement_win_radar_observations", "forecast_locks", "trades", "multi_exchange_reference"):
                     counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             return {
                 "status": "HEALTHY",
@@ -495,6 +508,240 @@ class PredictionLedger:
             return result
 
 
+    def record_settlement_win_radar_observation(self, contract_ticker: str, epoch_ts: float,
+            seconds_remaining: float, strike_price: float, brti_price: float,
+            up_probability: float, down_probability: float, signal: str,
+            evidence_quality: float, status: str, payload: dict) -> int:
+        """Persist one deduplicated settlement-probability observation per 10s bucket."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Settlement win radar requires an official BTC 15-minute contract")
+        if signal not in ("UP", "DOWN", "WAIT"):
+            raise ValueError("Settlement win radar signal must be UP, DOWN, or WAIT")
+        values = (epoch_ts, seconds_remaining, strike_price, brti_price, up_probability, down_probability, evidence_quality)
+        if not all(math.isfinite(float(v)) for v in values):
+            raise ValueError("Settlement win radar contains a non-finite numeric value")
+        if float(seconds_remaining) < 0 or float(strike_price) <= 0 or float(brti_price) <= 0:
+            raise ValueError("Settlement win radar contains invalid contract or price values")
+        if not (0 <= float(up_probability) <= 1 and 0 <= float(down_probability) <= 1
+                and abs(float(up_probability) + float(down_probability) - 1) <= 0.002
+                and 0 <= float(evidence_quality) <= 1):
+            raise ValueError("Settlement win radar probabilities or quality are outside valid bounds")
+        bucket = int(float(epoch_ts) // 10.0)
+        encoded = json.dumps(payload, default=lambda v: getattr(v, "value", str(v)), allow_nan=False)
+        with self._connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO settlement_win_radar_observations (
+                    contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                    strike_price, brti_price, up_probability, down_probability,
+                    signal, evidence_quality, status, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING RETURNING id""",
+                (contract_ticker, bucket, float(epoch_ts), float(seconds_remaining), float(strike_price),
+                 float(brti_price), float(up_probability), float(down_probability), signal,
+                 float(evidence_quality), str(status), encoded))
+            row = cur.fetchone()
+            if row is not None:
+                return int(row["id"])
+            row = conn.execute(
+                "SELECT id FROM settlement_win_radar_observations WHERE contract_ticker = ? AND observation_bucket = ?",
+                (contract_ticker, bucket)).fetchone()
+            return int(row["id"])
+
+    def get_settlement_win_radar_history(self, limit: int = 100, contract_ticker: Optional[str] = None) -> List[dict]:
+        limit = max(1, min(int(limit), 2000))
+        with self._connection() as conn:
+            if contract_ticker:
+                rows = conn.execute("SELECT * FROM settlement_win_radar_observations WHERE contract_ticker = ? ORDER BY epoch_ts DESC LIMIT ?", (contract_ticker, limit)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM settlement_win_radar_observations ORDER BY epoch_ts DESC LIMIT ?", (limit,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            result.append(item)
+        return result
+
+    def get_settlement_win_radar_stats(
+        self, contract_tickers: Optional[List[str]] = None
+    ) -> dict:
+        """Return observation metrics and equal-weight contract/checkpoint metrics.
+
+        Optional ticker filtering supports focused diagnostics and isolated
+        tests; the dashboard default remains the full verified/proxy ledger.
+
+        Observation rows are repeated samples from the same 15-minute contract.
+        They remain useful for measuring the probability path, but must not be
+        presented as independent contract outcomes. Contract summaries first
+        aggregate rows within each ticker, then give every ticker equal weight.
+        """
+        with self._connection() as conn:
+            ticker_filter = ""
+            params = ()
+            if contract_tickers is not None:
+                tickers = list(dict.fromkeys(str(t) for t in contract_tickers))
+                if not tickers:
+                    ticker_filter = " AND 1=0"
+                else:
+                    ticker_filter = " AND contract_ticker IN (" + ",".join("?" for _ in tickers) + ")"
+                    params = tuple(tickers)
+            rows = conn.execute(
+                """SELECT contract_ticker, epoch_ts, seconds_remaining, signal,
+                          brier_score, direction_correct, settlement_source
+                   FROM settlement_win_radar_observations
+                   WHERE settled = 1 AND actual_outcome IN ('UP','DOWN')""" + ticker_filter +
+                " ORDER BY contract_ticker, epoch_ts",
+                params,
+            ).fetchall()
+            total = conn.execute(
+                "SELECT COUNT(*) AS count FROM settlement_win_radar_observations WHERE 1=1" + ticker_filter,
+                params,
+            ).fetchone()
+
+        scored = [dict(row) for row in rows]
+        official = [r for r in scored if r["settlement_source"] == "KALSHI_VERIFIED"]
+        proxy = [r for r in scored if r["settlement_source"] != "KALSHI_VERIFIED"]
+
+        def summarize_observations(items):
+            directional = [r for r in items if r["signal"] in ("UP", "DOWN")]
+            correct = sum(
+                int(r["direction_correct"] or 0) for r in directional
+                if r["direction_correct"] is not None
+            )
+            graded_directional = [
+                r for r in directional if r["direction_correct"] is not None
+            ]
+            briers = [
+                float(r["brier_score"]) for r in items
+                if r["brier_score"] is not None
+            ]
+            return {
+                "settled_observations": len(items),
+                "directional_calls": len(directional),
+                "directional_correct": correct,
+                "directional_incorrect": len(graded_directional) - correct,
+                "directional_accuracy_pct": (
+                    round(correct / len(graded_directional) * 100, 2)
+                    if graded_directional else None
+                ),
+                "brier_score": round(sum(briers) / len(briers), 6) if briers else None,
+                "brier_samples": len(briers),
+            }
+
+        def summarize_contracts(items):
+            by_contract = {}
+            for row in items:
+                by_contract.setdefault(row["contract_ticker"], []).append(row)
+
+            contract_briers = []
+            latest_directional = []
+            for contract_rows in by_contract.values():
+                contract_rows.sort(key=lambda r: (float(r["epoch_ts"]), -float(r["seconds_remaining"])))
+                valid_briers = [
+                    float(r["brier_score"]) for r in contract_rows
+                    if r["brier_score"] is not None
+                ]
+                if valid_briers:
+                    # Each contract contributes one mean, regardless of how
+                    # many 10-second observations happened to be recorded.
+                    contract_briers.append(sum(valid_briers) / len(valid_briers))
+                # Directional accuracy uses the latest READY directional call.
+                latest = next(
+                    (r for r in reversed(contract_rows) if r["signal"] in ("UP", "DOWN")),
+                    None,
+                )
+                if latest is not None and latest["direction_correct"] is not None:
+                    latest_directional.append(int(latest["direction_correct"]))
+
+            return {
+                "settled_contracts": len(by_contract),
+                "contracts_with_brier": len(contract_briers),
+                "contract_mean_brier_score": (
+                    round(sum(contract_briers) / len(contract_briers), 6)
+                    if contract_briers else None
+                ),
+                "contracts_with_directional_call": len(latest_directional),
+                "latest_directional_correct": sum(latest_directional),
+                "latest_directional_incorrect": len(latest_directional) - sum(latest_directional),
+                "latest_directional_accuracy_pct": (
+                    round(sum(latest_directional) / len(latest_directional) * 100, 2)
+                    if latest_directional else None
+                ),
+                "calibration_eligible": len(contract_briers) >= 30,
+                "calibration_status": (
+                    "SAMPLE_THRESHOLD_MET_NOT_FITTED"
+                    if len(contract_briers) >= 30 else "INSUFFICIENT_INDEPENDENT_CONTRACTS"
+                ),
+            }
+
+        def summarize_checkpoint(items, low, high):
+            selected = [
+                r for r in items
+                if low <= float(r["seconds_remaining"]) <= high
+            ]
+            # Aggregate within contract before averaging, preventing a contract
+            # with more samples in a window from receiving extra weight.
+            by_contract = {}
+            for row in selected:
+                by_contract.setdefault(row["contract_ticker"], []).append(row)
+            per_contract_brier = []
+            per_contract_direction = []
+            for contract_rows in by_contract.values():
+                contract_rows.sort(key=lambda r: float(r["epoch_ts"]))
+                values = [
+                    float(r["brier_score"]) for r in contract_rows
+                    if r["brier_score"] is not None
+                ]
+                if values:
+                    per_contract_brier.append(sum(values) / len(values))
+                latest = next(
+                    (r for r in reversed(contract_rows) if r["signal"] in ("UP", "DOWN")),
+                    None,
+                )
+                if latest is not None and latest["direction_correct"] is not None:
+                    per_contract_direction.append(int(latest["direction_correct"]))
+            count = len(per_contract_brier)
+            calls = len(per_contract_direction)
+            return {
+                "contracts_with_brier": count,
+                "contract_mean_brier_score": (
+                    round(sum(per_contract_brier) / count, 6) if count else None
+                ),
+                "contracts_with_directional_call": calls,
+                "latest_directional_accuracy_pct": (
+                    round(sum(per_contract_direction) / calls * 100, 2) if calls else None
+                ),
+            }
+
+        def summarize_source(items):
+            observation_metrics = summarize_observations(items)
+            # Preserve the original flat observation-level keys for existing
+            # dashboard/API consumers while exposing the new explicit groups.
+            return {
+                **observation_metrics,
+                "observation_level": observation_metrics,
+                "contract_level": summarize_contracts(items),
+                "checkpoint_contract_level": {
+                    "10m": summarize_checkpoint(items, 540.0, 660.0),
+                    "5m": summarize_checkpoint(items, 240.0, 360.0),
+                    "1m": summarize_checkpoint(items, 0.0, 120.0),
+                },
+            }
+
+        return {
+            "observations_total": int(total["count"] or 0),
+            "metric_policy": {
+                "observation_level": "Repeated samples; descriptive only, not independent contract count.",
+                "contract_level": "One equal-weight contribution per settled contract; Brier averages that contract's observations and direction uses its latest directional call.",
+                "checkpoint_windows_seconds_remaining": {
+                    "10m": [540, 660], "5m": [240, 360], "1m": [0, 120]
+                },
+                "calibration_minimum_independent_contracts": 30,
+                "calibration_is_fitted": False,
+            },
+            "official_verified": summarize_source(official),
+            "price_proxy_separate": summarize_source(proxy),
+        }
+
     def record_absorption_reversal_observation(
         self,
         contract_ticker: str,
@@ -624,7 +871,7 @@ class PredictionLedger:
             return int(cur.lastrowid)
 
     def get_unsettled_contract_tickers(self) -> List[str]:
-        # Reconcile both official prediction locks and open paper trades.
+        # Reconcile official prediction locks, research observations, and open paper trades.
         # Synthetic proxy contracts must never enter the official queue.
         with self._connection() as conn:
             rows = conn.execute(
@@ -653,6 +900,11 @@ class PredictionLedger:
                        FROM absorption_reversal_observations
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
                        GROUP BY contract_ticker
+                        UNION ALL
+                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                        FROM settlement_win_radar_observations
+                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                        GROUP BY contract_ticker
                    )
                    SELECT contract_ticker, MIN(first_seen) AS first_seen
                    FROM pending
@@ -719,6 +971,29 @@ class PredictionLedger:
                        settlement_source = ?, actual_outcome = ?, direction_correct = ?
                        WHERE id = ? AND settled = 0""",
                     (settlement_source, observation_outcome, direction_correct, observation["id"]),
+                )
+
+            win_radar_rows = conn.execute(
+                """SELECT id, signal, up_probability, strike_price FROM settlement_win_radar_observations
+                   WHERE contract_ticker = ? AND settled = 0""",
+                (contract_ticker,),
+            ).fetchall()
+            for observation in win_radar_rows:
+                actual_up = 1.0 if official_result == "UP" else 0.0 if official_result == "DOWN" else (
+                    1.0 if settlement_price >= float(observation["strike_price"]) else 0.0
+                )
+                actual_outcome_for_radar = "UP" if actual_up == 1.0 else "DOWN"
+                direction_correct = (
+                    None if observation["signal"] == "WAIT"
+                    else int(observation["signal"] == actual_outcome_for_radar)
+                )
+                brier = (float(observation["up_probability"]) - actual_up) ** 2
+                conn.execute(
+                    """UPDATE settlement_win_radar_observations SET settled = 1,
+                       settlement_source = ?, actual_outcome = ?, direction_correct = ?,
+                       brier_score = ? WHERE id = ? AND settled = 0""",
+                    (settlement_source, actual_outcome_for_radar, direction_correct,
+                     brier, observation["id"]),
                 )
 
             forecast_locks = conn.execute(
@@ -1001,3 +1276,17 @@ class PredictionLedger:
         self._engine_weights_cache = dict(weights)
         self._engine_weights_cache_ts = now
         return weights
+
+
+    def get_settlement_win_radar_backtest_rows(self) -> List[dict]:
+        """Return compact settled snapshots for offline evaluation; no live data."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
+                          brti_price, up_probability, down_probability, signal, status,
+                          settled, settlement_source, actual_outcome
+                   FROM settlement_win_radar_observations
+                   WHERE settled = 1
+                   ORDER BY epoch_ts ASC, contract_ticker ASC"""
+            ).fetchall()
+        return [dict(row) for row in rows]
