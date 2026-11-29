@@ -100,7 +100,7 @@ def test_backtest_equal_weights_contracts_not_snapshot_counts():
         _row("KXBTC15M-ONE", 200, 600, probability=0.7),
         _row("KXBTC15M-HOLDOUT", 300, 600, probability=0.6),
     ]
-    report = evaluate_settlement_win_radar(rows, holdout_fraction=0.34)
+    report = evaluate_settlement_win_radar(rows, holdout_fraction=0.25)
     # The newest contract is held out. In train, the 3-snapshot contract
     # and 1-snapshot contract each contribute exactly one mean Brier score.
     many_mean = (0.04 + 0.09 + 0.16) / 3
