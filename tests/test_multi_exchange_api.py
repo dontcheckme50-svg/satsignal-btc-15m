@@ -96,11 +96,11 @@ def test_dashboard_renders_live_radar_leadership_fields():
     from app.main import DASHBOARD_HTML
 
     for element_id in (
-        "radar-leadership-status",
-        "radar-leadership-control",
-        "radar-leadership-aggressor",
-        "radar-leadership-margin",
-        "radar-leadership-rationale",
+        "radar-aggressor",
+        "radar-control",
+        "radar-control-scores",
+        "radar-control-quality",
+        "radar-control-rationale",
     ):
         assert f'id="{element_id}"' in DASHBOARD_HTML
     assert "d.radar_leadership" in DASHBOARD_HTML
