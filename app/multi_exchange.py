@@ -283,6 +283,8 @@ class MultiExchangeReference:
                     self.coinbase.bids.clear()
                     self.coinbase.asks.clear()
                     self.coinbase.last_error = "Awaiting Coinbase level2/matches/heartbeat subscription confirmation"
+                    subscription_confirmed_at = None
+                    loop = asyncio.get_running_loop()
                     while self._running:
                         raw = await asyncio.wait_for(ws.recv(), timeout=7.0)
                         if raw is None:
@@ -296,6 +298,7 @@ class MultiExchangeReference:
                                 raise RuntimeError("Coinbase subscription confirmation missing BTC-USD level2/matches")
                             self.coinbase.connected = True
                             self.coinbase.last_error = None
+                            subscription_confirmed_at = loop.time()
                         elif typ == "error":
                             raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
                         elif typ == "heartbeat" and msg.get("product_id") == "BTC-USD":
@@ -367,6 +370,12 @@ class MultiExchangeReference:
                             # Coinbase match side is maker-side; invert to aggressor side.
                             aggressor_side = self._coinbase_aggressor_side(msg.get("side"))
                             self.coinbase.ingest_trade(now, p, q, aggressor_side)
+                        if (
+                            subscription_confirmed_at is not None
+                            and not self.coinbase.book_snapshot_ready
+                            and loop.time() - subscription_confirmed_at > 8.0
+                        ):
+                            raise RuntimeError("Coinbase subscription acknowledged but no initial BTC-USD level2 snapshot arrived within 8 seconds")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -409,6 +418,8 @@ class MultiExchangeReference:
                     await ws.send(json.dumps(subscribe_book))
                     await ws.send(json.dumps(subscribe_trades))
                     book_subscribed = False
+                    book_subscription_confirmed_at = None
+                    loop = asyncio.get_running_loop()
                     while self._running:
                         raw = await asyncio.wait_for(ws.recv(), timeout=8.0)
                         if raw is None:
@@ -428,6 +439,7 @@ class MultiExchangeReference:
                             if msg.get("success") is True and channel == "book" and result.get("symbol") == "BTC/USD":
                                 book_subscribed = True
                                 self.kraken.connected = True
+                                book_subscription_confirmed_at = loop.time()
                                 if not self.kraken.last_error or self.kraken.last_error.startswith("Awaiting"):
                                     self.kraken.last_error = None
                             continue
@@ -503,6 +515,12 @@ class MultiExchangeReference:
                                 except (KeyError, TypeError, ValueError, OverflowError):
                                     continue
                                 self.kraken.ingest_trade(now, price, qty, str(trade.get("side", "")).lower())
+                        if (
+                            book_subscription_confirmed_at is not None
+                            and not self.kraken.book_snapshot_ready
+                            and loop.time() - book_subscription_confirmed_at > 8.0
+                        ):
+                            raise RuntimeError("Kraken book subscription acknowledged but no initial BTC/USD snapshot arrived within 8 seconds")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
