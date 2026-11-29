@@ -16,6 +16,9 @@ class VenueBook:
         self.bids: Dict[float, float] = {}
         self.asks: Dict[float, float] = {}
         self.last_book_ts: float = 0.0
+        self.last_book_health_ts: float = 0.0
+        self.last_message_ts: float = 0.0
+        self.book_snapshot_ready: bool = False
         self.last_trade_ts: float = 0.0
         self.last_ticker_ts: float = 0.0
         self.last_trade_price: Optional[float] = None
@@ -100,14 +103,25 @@ class VenueBook:
             ((p, q) for p, q in self.asks.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
         )[:max_levels]
         raw_age = (now - self.last_book_ts) if self.last_book_ts else None
-        age = max(0.0, raw_age) if raw_age is not None and raw_age >= -0.5 else None
+        book_update_age = max(0.0, raw_age) if raw_age is not None and raw_age >= -0.5 else None
+        health_ts = (
+            self.last_book_health_ts
+            if self.connected and self.book_snapshot_ready and self.last_book_health_ts
+            else self.last_book_ts
+        )
+        raw_health_age = (now - health_ts) if health_ts else None
+        age = max(0.0, raw_health_age) if raw_health_age is not None and raw_health_age >= -0.5 else None
         book_valid = bool(bids and asks and bids[0][0] > 0 and asks[0][0] > 0 and bids[0][1] > 0 and asks[0][1] > 0 and bids[0][0] < asks[0][0])
-        future_timestamp = raw_age is not None and raw_age < -0.5
+        future_timestamp = raw_health_age is not None and raw_health_age < -0.5
         if not book_valid or age is None or age > 5.0:
-            invalid_status = "FUTURE_TIMESTAMP" if future_timestamp else ("INVALID" if book_valid is False and bids and asks and age is not None and age <= 5.0 else ("STALE" if age is not None else "UNAVAILABLE"))
+            invalid_status = "FUTURE_TIMESTAMP" if future_timestamp else ("INVALID" if not book_valid and bids and asks and age is not None and age <= 5.0 else ("STALE" if age is not None else "UNAVAILABLE"))
             return {
                 "venue": self.name, "quote": self.quote, "status": invalid_status,
-                "age_seconds": round(age, 3) if age is not None else None, "last_trade_price": self.last_trade_price,
+                "age_seconds": round(age, 3) if age is not None else None,
+                "book_update_age_seconds": round(book_update_age, 3) if book_update_age is not None else None,
+                "freshness_source": "HEARTBEAT" if self.last_book_health_ts > self.last_book_ts and self.connected and self.book_snapshot_ready else "BOOK_UPDATE",
+                "last_message_age_seconds": round(now - self.last_message_ts, 3) if self.last_message_ts and now >= self.last_message_ts else None,
+                "last_trade_price": self.last_trade_price,
                 "last_trade_age_seconds": round(now - self.last_trade_ts, 3) if self.last_trade_ts and now >= self.last_trade_ts else None,
                 "last_ticker_age_seconds": round(now - self.last_ticker_ts, 3) if self.last_ticker_ts and now >= self.last_ticker_ts else None,
                 "connected": self.connected,
@@ -126,6 +140,9 @@ class VenueBook:
         imbalance = (bid_depth_25bps - ask_depth_25bps) / (bid_depth_25bps + ask_depth_25bps) if bid_depth_25bps + ask_depth_25bps else 0.0
         return {
             "venue": self.name, "quote": self.quote, "status": "LIVE", "age_seconds": round(age, 3),
+            "book_update_age_seconds": round(book_update_age, 3) if book_update_age is not None else None,
+            "freshness_source": "HEARTBEAT" if self.last_book_health_ts > self.last_book_ts and self.connected and self.book_snapshot_ready else "BOOK_UPDATE",
+            "last_message_age_seconds": round(now - self.last_message_ts, 3) if self.last_message_ts and now >= self.last_message_ts else None,
             "last_trade_price": self.last_trade_price,
             "last_trade_age_seconds": round(now - self.last_trade_ts, 3) if self.last_trade_ts and now >= self.last_trade_ts else None,
             "last_ticker_age_seconds": round(now - self.last_ticker_ts, 3) if self.last_ticker_ts and now >= self.last_ticker_ts else None,
@@ -164,7 +181,7 @@ class MultiExchangeReference:
             if not isinstance(product_ids, list) or "BTC-USD" not in product_ids:
                 continue
             confirmed.add(channel.get("name"))
-        return {"level2", "matches"}.issubset(confirmed)
+        return {"level2", "matches", "heartbeat"}.issubset(confirmed)
 
     @staticmethod
     def _coinbase_aggressor_side(maker_side: str) -> str:
