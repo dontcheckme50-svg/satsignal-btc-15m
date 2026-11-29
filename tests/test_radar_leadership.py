@@ -76,6 +76,59 @@ def test_aggressive_buying_that_is_absorbed_is_not_mistaken_for_control():
     assert "control is unconfirmed" in report.rationale
 
 
+@pytest.mark.parametrize(
+    "evidence_overrides,absorption_overrides,aggressor",
+    [
+        (
+            {
+                "buying_pressure_pct": 65.0,
+                "selling_pressure_pct": 35.0,
+                "trade_delta_60s": 0.3,
+                "momentum_score": -80.0,
+                "orderbook_imbalance": -0.8,
+                "structure_bias": "BEARISH_LH_LL",
+                "signal": Signal.DOWN,
+            },
+            {
+                "classification": "BUYER_ABSORPTION",
+                "directional_bias": Signal.DOWN,
+                "reversal_confirmed": False,
+            },
+            Signal.UP,
+        ),
+        (
+            {
+                "buying_pressure_pct": 35.0,
+                "selling_pressure_pct": 65.0,
+                "trade_delta_60s": -0.3,
+                "momentum_score": 80.0,
+                "orderbook_imbalance": 0.8,
+                "structure_bias": "BULLISH_HH_HL",
+                "signal": Signal.UP,
+            },
+            {
+                "classification": "SELLER_ABSORPTION",
+                "directional_bias": Signal.UP,
+                "reversal_confirmed": False,
+            },
+            Signal.DOWN,
+        ),
+    ],
+)
+def test_unconfirmed_absorption_never_awards_opposite_side_control(
+    evidence_overrides, absorption_overrides, aggressor
+):
+    report = RadarLeadershipEngine().analyze(
+        _evidence(**evidence_overrides),
+        _absorption(**absorption_overrides),
+        _contract(),
+    )
+
+    assert report.dominant_aggressor == aggressor
+    assert report.reversal_confirmed is False
+    assert report.effective_control == Signal.WAIT
+
+
 def test_confirmed_bearish_reversal_transfers_control_to_down():
     report = RadarLeadershipEngine().analyze(
         _evidence(),
