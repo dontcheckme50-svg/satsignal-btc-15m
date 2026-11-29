@@ -9,6 +9,7 @@ A FastAPI monitoring and prediction service for BTC 15-minute Kalshi markets. Th
 - Synthetic fallback windows are dashboard-only and cannot generate paper trades or enter the official prediction scoreboard.
 - The scoreboard counts one official prediction lock per contract. Live engine snapshots are stored separately as observations and never inflate prediction totals. A directional Final Decision must agree on two consecutive one-second evaluations for the same official contract before it locks; WAIT, reversal, or contract rollover resets confirmation. If no confirmed direction exists at the 65-second final-entry cutoff, WAIT is locked. Locks are immutable and settlement grades only the lock.
 - `/api/prediction-observations` returns the separate rolling observation history for analysis (limit 1,000; optional contract ticker filter).
+- `/api/absorption-reversal/history` returns event-level absorption/reversal research observations (limit 2,000; optional contract ticker filter); `/api/absorption-reversal/stats` reports settlement-graded results with Kalshi-verified outcomes separated from price-proxy grades. These observations are research-only and do not affect UP/DOWN/WAIT decisions or execution.
 - `/api/forecast` exposes Engine F and its independent lock state; `POST /api/forecast/lock` manually locks a current, fresh, directional forecast for an official Kalshi contract.
 - Prediction accuracy is based on settled official-contract locks. Pending locks are not wins or losses; WAIT signals are excluded from directional accuracy.
 - Paper-trading P&L is reported separately from prediction accuracy.
@@ -80,7 +81,7 @@ The synthetic price reference may contribute to strike-distance evidence only wh
 
 ## Tests
 
-Tests require `TEST_DATABASE_URL` to point to a dedicated disposable PostgreSQL test database. The test bootstrap routes the suite to this URL and clears only the four SATSIGNAL test tables before each test. Never point it at the production Supabase database.
+Tests require `TEST_DATABASE_URL` to point to a dedicated disposable PostgreSQL test database. The test bootstrap routes the suite to this URL and clears the SATSIGNAL ledger tables before each test. Never point it at the production Supabase database.
 
 
 ```powershell
