@@ -130,6 +130,17 @@ class PredictionLedger:
                     payload_json TEXT NOT NULL,
                     UNIQUE (contract_ticker, observation_bucket)
                 );
+                CREATE TABLE IF NOT EXISTS settlement_win_radar_observations (
+                    id BIGSERIAL PRIMARY KEY, contract_ticker TEXT NOT NULL,
+                    observation_bucket BIGINT NOT NULL, epoch_ts DOUBLE PRECISION NOT NULL,
+                    seconds_remaining DOUBLE PRECISION NOT NULL, strike_price DOUBLE PRECISION NOT NULL,
+                    brti_price DOUBLE PRECISION NOT NULL, up_probability DOUBLE PRECISION NOT NULL,
+                    down_probability DOUBLE PRECISION NOT NULL, signal TEXT NOT NULL CHECK (signal IN ('UP','DOWN','WAIT')),
+                    evidence_quality DOUBLE PRECISION NOT NULL, status TEXT NOT NULL,
+                    settled INTEGER NOT NULL DEFAULT 0, settlement_source TEXT, actual_outcome TEXT,
+                    direction_correct INTEGER, brier_score DOUBLE PRECISION, payload_json TEXT NOT NULL,
+                    UNIQUE (contract_ticker, observation_bucket)
+                );
                 CREATE TABLE IF NOT EXISTS trades (
                     id BIGSERIAL PRIMARY KEY,
                     mode TEXT NOT NULL,
@@ -175,6 +186,8 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_observation_contract_epoch ON prediction_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_absorption_contract_epoch ON absorption_reversal_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_absorption_unsettled ON absorption_reversal_observations(settled);
+                CREATE INDEX IF NOT EXISTS idx_win_radar_contract_epoch ON settlement_win_radar_observations(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_win_radar_unsettled ON settlement_win_radar_observations(settled);
                 CREATE INDEX IF NOT EXISTS idx_trades_ticker ON trades(contract_ticker);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_epoch ON multi_exchange_reference(epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_contract ON multi_exchange_reference(contract_ticker);
@@ -495,6 +508,78 @@ class PredictionLedger:
             return result
 
 
+    def record_settlement_win_radar_observation(self, contract_ticker: str, epoch_ts: float,
+            seconds_remaining: float, strike_price: float, brti_price: float,
+            up_probability: float, down_probability: float, signal: str,
+            evidence_quality: float, status: str, payload: dict) -> int:
+        """Persist one deduplicated settlement-probability observation per 10s bucket."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Settlement win radar requires an official BTC 15-minute contract")
+        if signal not in ("UP", "DOWN", "WAIT"):
+            raise ValueError("Settlement win radar signal must be UP, DOWN, or WAIT")
+        values = (epoch_ts, seconds_remaining, strike_price, brti_price, up_probability, down_probability, evidence_quality)
+        if not all(math.isfinite(float(v)) for v in values):
+            raise ValueError("Settlement win radar contains a non-finite numeric value")
+        if float(seconds_remaining) < 0 or float(strike_price) <= 0 or float(brti_price) <= 0:
+            raise ValueError("Settlement win radar contains invalid contract or price values")
+        if not (0 <= float(up_probability) <= 1 and 0 <= float(down_probability) <= 1
+                and abs(float(up_probability) + float(down_probability) - 1) <= 0.002
+                and 0 <= float(evidence_quality) <= 1):
+            raise ValueError("Settlement win radar probabilities or quality are outside valid bounds")
+        bucket = int(float(epoch_ts) // 10.0)
+        encoded = json.dumps(payload, default=lambda v: getattr(v, "value", str(v)), allow_nan=False)
+        with self._connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO settlement_win_radar_observations (
+                    contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                    strike_price, brti_price, up_probability, down_probability,
+                    signal, evidence_quality, status, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING RETURNING id""",
+                (contract_ticker, bucket, float(epoch_ts), float(seconds_remaining), float(strike_price),
+                 float(brti_price), float(up_probability), float(down_probability), signal,
+                 float(evidence_quality), str(status), encoded))
+            row = cur.fetchone()
+            if row is not None:
+                return int(row["id"])
+            row = conn.execute(
+                "SELECT id FROM settlement_win_radar_observations WHERE contract_ticker = ? AND observation_bucket = ?",
+                (contract_ticker, bucket)).fetchone()
+            return int(row["id"])
+
+    def get_settlement_win_radar_history(self, limit: int = 100, contract_ticker: Optional[str] = None) -> List[dict]:
+        limit = max(1, min(int(limit), 2000))
+        with self._connection() as conn:
+            if contract_ticker:
+                rows = conn.execute("SELECT * FROM settlement_win_radar_observations WHERE contract_ticker = ? ORDER BY epoch_ts DESC LIMIT ?", (contract_ticker, limit)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM settlement_win_radar_observations ORDER BY epoch_ts DESC LIMIT ?", (limit,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            result.append(item)
+        return result
+
+    def get_settlement_win_radar_stats(self) -> dict:
+        with self._connection() as conn:
+            rows = conn.execute("""SELECT signal, brier_score, direction_correct, settlement_source
+                FROM settlement_win_radar_observations WHERE settled = 1 AND actual_outcome IN ('UP','DOWN')""").fetchall()
+            total = conn.execute("SELECT COUNT(*) AS count FROM settlement_win_radar_observations").fetchone()
+        scored = list(rows)
+        official = [r for r in scored if r["settlement_source"] == "KALSHI_VERIFIED"]
+        proxy = [r for r in scored if r["settlement_source"] != "KALSHI_VERIFIED"]
+        def summarize(items):
+            directional = [r for r in items if r["signal"] in ("UP", "DOWN")]
+            correct = sum(int(r["direction_correct"] or 0) for r in directional)
+            briers = [float(r["brier_score"]) for r in items if r["brier_score"] is not None]
+            return {"settled_observations": len(items), "directional_calls": len(directional),
+                "directional_correct": correct, "directional_incorrect": len(directional)-correct,
+                "directional_accuracy_pct": round(correct/len(directional)*100,2) if directional else None,
+                "brier_score": round(sum(briers)/len(briers),6) if briers else None, "brier_samples": len(briers)}
+        return {"observations_total": int(total["count"] or 0),
+            "official_verified": summarize(official), "price_proxy_separate": summarize(proxy)}
+
     def record_absorption_reversal_observation(
         self,
         contract_ticker: str,
@@ -653,6 +738,11 @@ class PredictionLedger:
                        FROM absorption_reversal_observations
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
                        GROUP BY contract_ticker
+                        UNION ALL
+                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                        FROM settlement_win_radar_observations
+                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                        GROUP BY contract_ticker
                    )
                    SELECT contract_ticker, MIN(first_seen) AS first_seen
                    FROM pending
