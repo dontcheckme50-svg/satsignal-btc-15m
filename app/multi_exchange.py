@@ -500,52 +500,85 @@ class MultiExchangeReference:
     async def _bitstamp_poll_loop(self):
         book_url = "https://www.bitstamp.net/api/v2/order_book/btcusd/?group=1"
         ticker_url = "https://www.bitstamp.net/api/v2/ticker/btcusd/"
-        while self._running:
-            try:
-                timeout = aiohttp.ClientTimeout(total=4)
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    while self._running:
-                        try:
-                            async def get_json(url):
-                                async with session.get(url) as response:
-                                    response.raise_for_status()
-                                    return await response.json()
+        timeout = aiohttp.ClientTimeout(total=4.0, connect=2.0, sock_connect=2.0, sock_read=3.0)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            while self._running:
+                try:
+                    async def get_json(url):
+                        async with session.get(url) as response:
+                            response.raise_for_status()
+                            return await response.json()
 
-                            book_data, ticker_data = await asyncio.gather(
-                                get_json(book_url), get_json(ticker_url)
-                            )
-                            now = time.time()
-                            bids = [(float(p), float(q)) for p, q in book_data.get("bids", []) if float(q) > 0]
-                            asks = [(float(p), float(q)) for p, q in book_data.get("asks", []) if float(q) > 0]
-                            if bids and asks:
-                                self.bitstamp.bids = dict(bids)
-                                self.bitstamp.asks = dict(asks)
-                                self.bitstamp.last_book_ts = now
-                                self.bitstamp.connected = True
-                                self.bitstamp.last_error = None
-                            last = ticker_data.get("last")
-                            if last:
-                                # REST ticker polling is not a trade stream. Track ticker freshness
-                                # separately and do not pretend it proves a recent execution.
-                                self.bitstamp.last_trade_price = float(last)
-                                self.bitstamp.last_ticker_ts = now
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as exc:
+                    # The book determines composite eligibility. A ticker failure
+                    # must not discard a successful order-book snapshot.
+                    book_result, ticker_result = await asyncio.gather(
+                        get_json(book_url), get_json(ticker_url), return_exceptions=True
+                    )
+                    now = time.time()
+                    errors = []
+
+                    if isinstance(book_result, Exception):
+                        self.bitstamp.connected = False
+                        errors.append(f"order_book: {type(book_result).__name__}: {book_result}")
+                    elif isinstance(book_result, dict):
+                        bids, asks = {}, {}
+                        for raw in book_result.get("bids", []):
+                            if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                                continue
+                            try:
+                                price, qty = float(raw[0]), float(raw[1])
+                            except (TypeError, ValueError, OverflowError):
+                                continue
+                            if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
+                                bids[price] = qty
+                        for raw in book_result.get("asks", []):
+                            if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                                continue
+                            try:
+                                price, qty = float(raw[0]), float(raw[1])
+                            except (TypeError, ValueError, OverflowError):
+                                continue
+                            if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
+                                asks[price] = qty
+                        if bids and asks and max(bids) < min(asks):
+                            self.bitstamp.bids = bids
+                            self.bitstamp.asks = asks
+                            self.bitstamp.last_book_ts = now
+                            self.bitstamp.last_book_health_ts = now
+                            self.bitstamp.book_snapshot_ready = True
+                            self.bitstamp.connected = True
+                        else:
                             self.bitstamp.connected = False
-                            self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
-                            self.bitstamp.reconnects += 1
-                        await asyncio.sleep(2.0)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # Session creation/teardown errors are also recoverable; keep the
-                # venue worker alive instead of silently losing Bitstamp forever.
-                self.bitstamp.connected = False
-                self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
-                self.bitstamp.reconnects += 1
-                await asyncio.sleep(1.5)
+                            errors.append("order_book: missing, malformed, or crossed BTC/USD book")
+                    else:
+                        self.bitstamp.connected = False
+                        errors.append("order_book: unexpected response type")
 
+                    if isinstance(ticker_result, Exception):
+                        errors.append(f"ticker: {type(ticker_result).__name__}: {ticker_result}")
+                    elif isinstance(ticker_result, dict):
+                        try:
+                            last = float(ticker_result.get("last"))
+                        except (TypeError, ValueError, OverflowError):
+                            last = None
+                        if last is not None and math.isfinite(last) and last > 0:
+                            # A REST ticker is not an execution stream.
+                            self.bitstamp.last_trade_price = last
+                            self.bitstamp.last_ticker_ts = now
+                        else:
+                            errors.append("ticker: missing/invalid last price")
+                    else:
+                        errors.append("ticker: unexpected response type")
+
+                    self.bitstamp.last_message_ts = now
+                    self.bitstamp.last_error = "; ".join(errors) if errors else None
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.bitstamp.connected = False
+                    self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
+                    self.bitstamp.reconnects += 1
+                await asyncio.sleep(2.0)
     @staticmethod
     def _aggregate_trade_flow(venues: List[dict], windows=(15, 60, 180)) -> dict:
         aggregate = {"windows": {}}
