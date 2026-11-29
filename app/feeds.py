@@ -1,4 +1,4 @@
-import asyncio, base64, json, math, re, time
+import asyncio, base64, json, math, re, time, random
 from collections import deque
 from datetime import datetime, timezone
 from typing import Deque, List, Optional, Tuple
@@ -152,7 +152,7 @@ class MarketDataHub:
         self.multi_exchange = MultiExchangeReference()
         self._feed_runtime = {
             name: {"state": "STOPPED", "restart_count": 0, "last_error": None, "started_ts": None}
-            for name in ("Spot Feed Worker", "Kalshi Feed Worker", "BRTI Feed Worker", "BRTI REST Fallback Worker", "Multi-Exchange Worker")
+            for name in ("Spot Feed Worker", "Kalshi Feed Worker", "Kalshi Ticker WebSocket Worker", "BRTI Feed Worker", "BRTI REST Fallback Worker", "Multi-Exchange Worker")
         }
         self._last_brti_value = None
         self._last_brti_source_ts = None
@@ -452,6 +452,7 @@ class MarketDataHub:
             ("Kalshi Feed Worker", self._kalshi_market_loop),
         ]
         if self._private_key and settings.kalshi_key_id:
+            workers.append(("Kalshi Ticker WebSocket Worker", self._kalshi_ticker_websocket_loop))
             workers.append(("BRTI Feed Worker", self._brti_websocket_loop))
             workers.append(("BRTI REST Fallback Worker", self._brti_rest_fallback_loop))
         workers.append(("Multi-Exchange Worker", self._run_multi_exchange_worker))
@@ -1012,6 +1013,154 @@ class MarketDataHub:
                 except Exception as exc:
                     self.kalshi_status_detail = self._kalshi_request_exception_detail(exc, 'Kalshi market')
                 await asyncio.sleep(3.0)
+    @classmethod
+    def _parse_kalshi_ticker_message(cls, event, expected_ticker: str, now: Optional[float] = None):
+        """Parse a fresh ticker-channel update for the exact active official market."""
+        if not isinstance(event, dict) or event.get("type") != "ticker":
+            return None
+        msg = event.get("msg")
+        if not isinstance(msg, dict) or msg.get("market_ticker") != expected_ticker:
+            return None
+        current = time.time() if now is None else float(now)
+        source_ts = cls._parse_exchange_timestamp(msg.get("ts_ms"))
+        if source_ts is None or source_ts > current + 0.5 or current - source_ts > 10.0:
+            return None
+        quotes = {}
+        for field in ("yes_bid_dollars", "yes_ask_dollars", "no_bid_dollars", "no_ask_dollars"):
+            if field in msg:
+                value = cls._quote_dollars(msg.get(field))
+                if value is None:
+                    return None
+                quotes[field] = value
+        if not quotes:
+            return None
+        if "yes_bid_dollars" in quotes and "yes_ask_dollars" in quotes:
+            if quotes["yes_bid_dollars"] > quotes["yes_ask_dollars"]:
+                return None
+        if "no_bid_dollars" in quotes and "no_ask_dollars" in quotes:
+            if quotes["no_bid_dollars"] > quotes["no_ask_dollars"]:
+                return None
+        return expected_ticker, source_ts, quotes
+
+    async def _kalshi_ticker_websocket_loop(self) -> None:
+        """Keep active KXBTC15M quotes fresh over Kalshi's authenticated ticker stream."""
+        urls = self._kalshi_ws_urls()
+        backoff_seconds = 1.0
+        async with aiohttp.ClientSession() as session:
+            while self._running:
+                contract = self.kalshi_contract
+                now = time.time()
+                if (
+                    contract is None or not contract.is_official_kalshi
+                    or contract.strike_source != "KALSHI_OFFICIAL"
+                    or contract.close_timestamp <= now
+                ):
+                    await asyncio.sleep(0.5)
+                    continue
+
+                connected = False
+                attempt_details = []
+                for url in urls:
+                    if not self._running:
+                        return
+                    host = url.split("://", 1)[-1].split("/", 1)[0]
+                    ts_ms = str(int(time.time() * 1000))
+                    headers = {
+                        "KALSHI-ACCESS-KEY": settings.kalshi_key_id or "",
+                        "KALSHI-ACCESS-SIGNATURE": self.sign_kalshi(ts_ms, "GET", "/trade-api/ws/v2"),
+                        "KALSHI-ACCESS-TIMESTAMP": ts_ms,
+                    }
+                    stage = "WebSocket handshake"
+                    try:
+                        async with session.ws_connect(
+                            url, headers=headers, heartbeat=15.0,
+                            receive_timeout=20.0, timeout=10.0, autoping=True,
+                        ) as ws:
+                            stage = "ticker subscription acknowledgement"
+                            await ws.send_json({
+                                "id": 1, "cmd": "subscribe",
+                                "params": {
+                                    "channels": ["ticker"],
+                                    "market_tickers": [contract.ticker],
+                                    "send_initial_snapshot": True,
+                                },
+                            })
+                            acknowledged = False
+                            last_tick_mono = None
+                            while self._running:
+                                current = self.kalshi_contract
+                                if (
+                                    current is None or current.ticker != contract.ticker
+                                    or current.close_timestamp <= time.time()
+                                ):
+                                    break
+                                timeout = 5.0 if not acknowledged else 20.0
+                                stage = "ticker subscription acknowledgement" if not acknowledged else "ticker update"
+                                frame = await ws.receive(timeout=timeout)
+                                if frame.type == aiohttp.WSMsgType.TEXT:
+                                    try:
+                                        event = json.loads(frame.data)
+                                    except (TypeError, ValueError):
+                                        continue
+                                    if not isinstance(event, dict):
+                                        continue
+                                    event_type = event.get("type")
+                                    if event_type == "error":
+                                        raise RuntimeError(f"Kalshi ticker subscription error: {str(event.get('msg'))[:180]}")
+                                    if event_type == "subscribed":
+                                        msg = event.get("msg") if isinstance(event.get("msg"), dict) else {}
+                                        if msg.get("channel") != "ticker":
+                                            continue
+                                        acknowledged = True
+                                        self._feed_runtime["Kalshi Ticker WebSocket Worker"]["last_error"] = None
+                                        continue
+                                    parsed = self._parse_kalshi_ticker_message(
+                                        event, contract.ticker, now=time.time()
+                                    )
+                                    if parsed is None:
+                                        continue
+                                    _, source_ts, quotes = parsed
+                                    latest = self.kalshi_contract
+                                    if latest is None or latest.ticker != contract.ticker:
+                                        break
+                                    updates = latest.model_dump()
+                                    updates.update(quotes)
+                                    self.kalshi_contract = ContractInfo(**updates)
+                                    self.last_kalshi_ts = source_ts
+                                    self.kalshi_status_detail = (
+                                        f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
+                                    )
+                                    last_tick_mono = asyncio.get_running_loop().time()
+                                    backoff_seconds = 1.0
+                                elif frame.type == aiohttp.WSMsgType.ERROR:
+                                    raise ws.exception() or RuntimeError("Kalshi ticker WebSocket frame error")
+                                elif frame.type in (
+                                    aiohttp.WSMsgType.CLOSE,
+                                    aiohttp.WSMsgType.CLOSED,
+                                    aiohttp.WSMsgType.CLOSING,
+                                ):
+                                    raise RuntimeError(f"Kalshi ticker WebSocket closed during {stage}")
+                                else:
+                                    continue
+                            if not self._running:
+                                return
+                            connected = True
+                            break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        detail = self._kalshi_request_exception_detail(exc, f"Kalshi ticker {stage}")
+                        attempt_details.append(f"{host}: {detail}")
+                        runtime = self._feed_runtime["Kalshi Ticker WebSocket Worker"]
+                        runtime["last_error"] = " | ".join(attempt_details)
+                        runtime["restart_count"] += 1
+                if self._running and not connected:
+                    delay = min(backoff_seconds, 20.0) + random.uniform(0.0, min(1.0, backoff_seconds * 0.25))
+                    await asyncio.sleep(delay)
+                    backoff_seconds = min(backoff_seconds * 2.0, 20.0)
+                elif self._running:
+                    await asyncio.sleep(0.25)
+
     @staticmethod
     def _kalshi_rest_base_urls(configured_base_url: str) -> List[str]:
         """Return the configured production host plus Kalshi's supported compatibility host."""
