@@ -63,8 +63,7 @@ def test_radar_leadership_api_exposes_absorption_and_control_diagnostics(monkeyp
         orderbook_imbalance=0.24,
     )
     snapshot = SimpleNamespace(
-        contract=SimpleNamespace(ticker="KXBTC15M-API-TEST"),
-        seconds_remaining=420.0,
+        contract=SimpleNamespace(ticker="KXBTC15M-API-TEST", seconds_remaining=420.0),
         radar_leadership=Dumpable({"status": "READY", "effective_control": "UP"}),
         absorption_reversal=Dumpable({"status": "READY", "classification": "BUYER_ABSORPTION"}),
         evidence=evidence,
