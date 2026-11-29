@@ -1283,7 +1283,7 @@ class PredictionLedger:
         with self._connection() as conn:
             rows = conn.execute(
                 """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
-                          brti_price, up_probability, down_probability, signal,
+                          brti_price, up_probability, down_probability, signal, status,
                           settled, settlement_source, actual_outcome
                    FROM settlement_win_radar_observations
                    WHERE settled = 1
