@@ -6,17 +6,22 @@ from app.models import ContractInfo, SettlementWinRadarReport, Signal
 
 
 class SettlementWinRadarEngine:
-    """Estimate which side is more likely to finish beyond the official strike.
+    """Estimate settlement-side probability from official BRTI vs Kalshi strike.
 
-    Directional inputs are exclusively official CF Benchmarks BRTI observations,
-    the official Kalshi strike, and time remaining. No trades, pressure, CVD,
-    order book, aggressor, or synthetic benchmark fields are accepted.
+    Directional probability uses only the official CF Benchmarks BRTI level,
+    official strike, remaining contract time, and volatility risk. The spot
+    volatility estimate is permitted only as a conservative risk envelope.
+    Recent BRTI trend is reported as context, not converted into an arbitrary
+    probability adjustment. Trade flow and order-book data are not accepted.
     """
 
     MIN_OBSERVATIONS = 12
     MIN_SPAN_SECONDS = 10.0
+    MIN_REALIZED_VOL_SPAN_SECONDS = 30.0
     MAX_SAMPLE_AGE_SECONDS = 5.0
     MIN_DIRECTIONAL_PROBABILITY = 0.58
+    MAX_ANNUALIZED_VOLATILITY = 2.5
+    YEAR_SECONDS = 365.25 * 86400.0
 
     @staticmethod
     def _normal_cdf(value: float) -> float:
@@ -25,6 +30,17 @@ class SettlementWinRadarEngine:
     @staticmethod
     def _return_bps(first: float, last: float) -> float:
         return ((last - first) / first) * 10000.0 if first > 0 else 0.0
+
+    @staticmethod
+    def _finite_number(value) -> bool:
+        try:
+            return math.isfinite(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+    @staticmethod
+    def _empty(status: str, rationale: str, **values) -> SettlementWinRadarReport:
+        return SettlementWinRadarReport(status=status, signal=Signal.WAIT, rationale=rationale, **values)
 
     def analyze(
         self,
@@ -35,66 +51,112 @@ class SettlementWinRadarEngine:
         official_brti_age_sec: float | None,
         volatility_annualized: float | None = None,
     ) -> SettlementWinRadarReport:
-        if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
-            return SettlementWinRadarReport(
-                status="BLOCKED_NON_OFFICIAL_CONTRACT",
-                rationale="Win radar requires the active official Kalshi contract and strike.",
-            )
         if (
-            official_brti_price is None
-            or not math.isfinite(float(official_brti_price))
-            or float(official_brti_price) <= 0
-            or official_brti_age_sec is None
-            or not math.isfinite(float(official_brti_age_sec))
-            or not 0.0 <= float(official_brti_age_sec) <= self.MAX_SAMPLE_AGE_SECONDS
+            not contract.is_official_kalshi
+            or contract.strike_source != "KALSHI_OFFICIAL"
         ):
-            return SettlementWinRadarReport(
-                status="WAITING_FOR_OFFICIAL_BRTI",
-                rationale="Official CF Benchmarks BRTI is stale or unavailable; no substitute price is used.",
+            return self._empty(
+                "BLOCKED_NON_OFFICIAL_CONTRACT",
+                "Win radar requires the active official Kalshi contract and strike.",
             )
 
-        samples = []
-        for ts, price in brti_observations:
-            try:
-                ts, price = float(ts), float(price)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if (
-                contract.open_timestamp <= ts <= now
-                and math.isfinite(ts) and math.isfinite(price) and price > 0
-            ):
-                samples.append((ts, price))
-        samples.sort(key=lambda item: item[0])
-        # De-duplicate source timestamps; retain the last valid value for each tick.
-        deduped = {}
-        for ts, price in samples:
-            deduped[ts] = price
-        samples = list(deduped.items())
-        if not samples or samples[-1][0] < now - self.MAX_SAMPLE_AGE_SECONDS:
-            return SettlementWinRadarReport(
-                status="STALE_BRTI_HISTORY",
-                brti_price=round(float(official_brti_price), 2),
+        if (
+            not self._finite_number(now)
+            or not self._finite_number(contract.open_timestamp)
+            or not self._finite_number(contract.close_timestamp)
+            or float(contract.open_timestamp) <= 0
+            or float(contract.close_timestamp) <= float(contract.open_timestamp)
+            or not self._finite_number(contract.strike_price)
+            or float(contract.strike_price) <= 0
+        ):
+            return self._empty(
+                "INVALID_CONTRACT_DATA",
+                "Contract timestamps or official strike are invalid; no probability is produced.",
+            )
+
+        now = float(now)
+        open_ts = float(contract.open_timestamp)
+        close_ts = float(contract.close_timestamp)
+        if now < open_ts or now >= close_ts:
+            return self._empty(
+                "CONTRACT_NOT_ACTIVE",
+                "The official contract is not currently inside its settlement window.",
                 strike_price=round(float(contract.strike_price), 2),
-                seconds_remaining=round(float(contract.seconds_remaining), 1),
-                rationale="No recent official BRTI history is available for the active contract.",
+                seconds_remaining=round(max(0.0, close_ts - now), 1),
+            )
+
+        if (
+            not self._finite_number(official_brti_price)
+            or float(official_brti_price) <= 0
+            or not self._finite_number(official_brti_age_sec)
+            or not 0.0 <= float(official_brti_age_sec) <= self.MAX_SAMPLE_AGE_SECONDS
+        ):
+            return self._empty(
+                "WAITING_FOR_OFFICIAL_BRTI",
+                "Official CF Benchmarks BRTI is stale or unavailable; no substitute price is used.",
             )
 
         current = float(official_brti_price)
         strike = float(contract.strike_price)
         distance = current - strike
-        distance_bps = (distance / strike) * 10000.0 if strike > 0 else 0.0
+        distance_bps = (distance / strike) * 10000.0
+
+        samples = []
+        try:
+            iterator = iter(brti_observations)
+        except TypeError:
+            iterator = iter(())
+        for item in iterator:
+            try:
+                ts, price = float(item[0]), float(item[1])
+            except (TypeError, ValueError, IndexError, KeyError, OverflowError):
+                continue
+            if (
+                math.isfinite(ts)
+                and math.isfinite(price)
+                and open_ts <= ts <= now
+                and price > 0
+            ):
+                samples.append((ts, price))
+        samples.sort(key=lambda item: item[0])
+        deduped = {}
+        for ts, price in samples:
+            deduped[ts] = price
+        samples = list(deduped.items())
+
+        base_values = dict(
+            brti_price=round(current, 2),
+            strike_price=round(strike, 2),
+            distance_from_strike=round(distance, 2),
+            distance_bps=round(distance_bps, 3),
+            seconds_remaining=round(close_ts - now, 1),
+            observation_count=len(samples),
+        )
+        if not samples or samples[-1][0] < now - self.MAX_SAMPLE_AGE_SECONDS:
+            return self._empty(
+                "STALE_BRTI_HISTORY",
+                "No recent official BRTI history is available for the active contract.",
+                **base_values,
+            )
+
+        # The live price and history must describe the same latest official tick.
+        # A mismatch is a feed-integrity issue, not an opportunity to blend data.
+        latest_history_price = samples[-1][1]
+        if abs(latest_history_price - current) / current * 10000.0 > 0.10:
+            return self._empty(
+                "BRTI_HISTORY_MISMATCH",
+                "Latest official BRTI price does not match its timestamped history; waiting for a consistent tick.",
+                **base_values,
+                observation_span_seconds=round(samples[-1][0] - samples[0][0], 2),
+            )
+
         span = max(0.0, samples[-1][0] - samples[0][0])
         if len(samples) < self.MIN_OBSERVATIONS or span < self.MIN_SPAN_SECONDS:
-            return SettlementWinRadarReport(
-                status="BUILDING_HISTORY",
-                brti_price=round(current, 2),
-                strike_price=round(strike, 2),
-                distance_from_strike=round(distance, 2),
-                distance_bps=round(distance_bps, 3),
-                seconds_remaining=round(float(contract.seconds_remaining), 1),
-                observation_count=len(samples),
+            return self._empty(
+                "BUILDING_HISTORY",
+                "Collecting a verified official BRTI path for this contract before declaring a side.",
+                **base_values,
                 observation_span_seconds=round(span, 2),
-                rationale="Collecting a verified official BRTI path for this contract before declaring a side.",
             )
 
         def window_return(seconds: float) -> float | None:
@@ -106,112 +168,109 @@ class SettlementWinRadarEngine:
 
         trend_15 = window_return(15.0)
         trend_60 = window_return(60.0)
-        # Use only the official BRTI path to estimate realized short-horizon
-        # movement. A small sample cannot establish a volatility estimate.
+
         recent = [item for item in samples if item[0] >= now - 120.0]
-        returns = []
+        valid_returns = []
         for left, right in zip(recent, recent[1:]):
             dt = right[0] - left[0]
             if 0.20 <= dt <= 5.0 and left[1] > 0 and right[1] > 0:
-                returns.append(math.log(right[1] / left[1]))
+                valid_returns.append((math.log(right[1] / left[1]), dt))
         observed_vol = None
-        if len(returns) >= 20:
-            avg_dt = sum(
-                recent[i + 1][0] - recent[i][0]
-                for i in range(len(recent) - 1)
-                if 0.20 <= recent[i + 1][0] - recent[i][0] <= 5.0
-            ) / len(returns)
-            if avg_dt > 0:
-                observed_vol = min(2.5, math.sqrt(sum(r * r for r in returns) / len(returns) / avg_dt * (365.25 * 86400.0)))
-
-        # Use the larger of official-BRTI realized movement and the observed
-        # BTC spot volatility estimate as a conservative risk envelope. Spot is
-        # used only to avoid understating movement risk; it never supplies the
-        # price level, strike distance, trend direction, or winner side.
-        spot_volatility = None
-        if volatility_annualized is not None:
-            try:
-                candidate = float(volatility_annualized)
-                if math.isfinite(candidate) and candidate > 0:
-                    spot_volatility = min(2.5, candidate)
-            except (TypeError, ValueError, OverflowError):
-                pass
-        vol_candidates = [value for value in (observed_vol, spot_volatility) if value is not None and value > 0]
-        vol = max(vol_candidates) if vol_candidates else None
-        seconds = max(1.0, float(contract.seconds_remaining))
-        expected_move = (
-            current * vol * math.sqrt(seconds / (365.25 * 86400.0))
-            if vol is not None and vol > 0 else None
-        )
-        if expected_move is None or expected_move <= 0:
-            return SettlementWinRadarReport(
-                status="VOLATILITY_UNAVAILABLE",
-                brti_price=round(current, 2),
-                strike_price=round(strike, 2),
-                distance_from_strike=round(distance, 2),
-                distance_bps=round(distance_bps, 3),
-                seconds_remaining=round(seconds, 1),
-                trend_15s_bps=round(trend_15, 3) if trend_15 is not None else None,
-                trend_60s_bps=round(trend_60, 3) if trend_60 is not None else None,
-                observation_count=len(samples),
-                observation_span_seconds=round(span, 2),
-                rationale="Official BRTI path is present, but there is not enough movement history to estimate remaining settlement risk.",
+        realized_span = sum(dt for _, dt in valid_returns)
+        if (
+            len(valid_returns) >= 20
+            and realized_span >= self.MIN_REALIZED_VOL_SPAN_SECONDS
+        ):
+            realized_variance_per_second = (
+                sum(ret * ret for ret, _ in valid_returns) / realized_span
+            )
+            observed_vol = min(
+                self.MAX_ANNUALIZED_VOLATILITY,
+                math.sqrt(max(0.0, realized_variance_per_second) * self.YEAR_SECONDS),
             )
 
-        # Baseline probability is the probability of finishing above strike
-        # under a zero-drift lognormal approximation. Recent BRTI trend is used
-        # only as a modest stability adjustment, never as a substitute for
-        # strike distance or the remaining-time risk.
-        z_score = distance / expected_move
-        base_up = self._normal_cdf(z_score)
-        trend_quality = min(1.0, span / 60.0)
-        trend_alignment = 0.0
-        if trend_15 is not None and trend_60 is not None:
-            if trend_15 > 0 and trend_60 > 0:
-                trend_alignment = min(1.0, min(abs(trend_15), abs(trend_60)) / 3.0)
-            elif trend_15 < 0 and trend_60 < 0:
-                trend_alignment = -min(1.0, min(abs(trend_15), abs(trend_60)) / 3.0)
-        trend_adjustment = 0.04 * trend_alignment * trend_quality
-        up_probability = min(0.99, max(0.01, base_up + trend_adjustment))
+        # Spot-derived volatility is used only as a conservative risk envelope.
+        # It never supplies the settlement price, strike distance, trend, or side.
+        spot_volatility = None
+        if self._finite_number(volatility_annualized):
+            candidate = float(volatility_annualized)
+            if candidate > 0:
+                spot_volatility = min(self.MAX_ANNUALIZED_VOLATILITY, candidate)
+        candidates = [
+            value for value in (observed_vol, spot_volatility)
+            if value is not None and math.isfinite(value) and value > 0
+        ]
+        volatility = max(candidates) if candidates else None
+        seconds_remaining = close_ts - now
+        time_years = seconds_remaining / self.YEAR_SECONDS
+
+        if volatility is None or time_years <= 0:
+            return self._empty(
+                "VOLATILITY_UNAVAILABLE",
+                "Official BRTI path is present, but remaining-movement risk cannot be estimated safely.",
+                **base_values,
+                trend_15s_bps=round(trend_15, 3) if trend_15 is not None else None,
+                trend_60s_bps=round(trend_60, 3) if trend_60 is not None else None,
+                observation_span_seconds=round(span, 2),
+            )
+
+        # Exact zero-drift lognormal probability:
+        # P(S_T > K) = Phi((ln(S/K) - 0.5*sigma^2*T)/(sigma*sqrt(T))).
+        # This avoids the arithmetic-distance approximation and correctly
+        # accounts for the lognormal drift correction over the remaining time.
+        sigma_sqrt_t = volatility * math.sqrt(time_years)
+        if sigma_sqrt_t <= 0 or not math.isfinite(sigma_sqrt_t):
+            return self._empty(
+                "VOLATILITY_UNAVAILABLE",
+                "Volatility/time scale is invalid; no probability is produced.",
+                **base_values,
+            )
+        z_score = (
+            math.log(current / strike) - (0.5 * volatility * volatility * time_years)
+        ) / sigma_sqrt_t
+        up_probability = min(0.999, max(0.001, self._normal_cdf(z_score)))
         down_probability = 1.0 - up_probability
-        probability_gap = abs(up_probability - 0.5) * 2.0
+        expected_move = current * sigma_sqrt_t
+
+        # Trend is shown separately as context. It cannot artificially move
+        # settlement probability across the decision threshold.
         quality = min(1.0, len(samples) / 60.0) * min(1.0, span / 60.0)
         quality *= 1.0 if trend_15 is not None and trend_60 is not None else 0.65
-        confidence = min(95.0, 50.0 + (probability_gap * quality * 45.0))
         signal = Signal.WAIT
         if quality >= 0.60 and up_probability >= self.MIN_DIRECTIONAL_PROBABILITY:
             signal = Signal.UP
         elif quality >= 0.60 and down_probability >= self.MIN_DIRECTIONAL_PROBABILITY:
             signal = Signal.DOWN
 
+        # Confidence here is explicitly data quality, not a calibrated win rate.
+        confidence = quality * 100.0
         if signal == Signal.WAIT:
-            rationale = "BRTI-versus-strike advantage is not strong or stable enough after accounting for time remaining and movement risk."
-        else:
-            side = signal.value
             rationale = (
-                f"{side} favored: official BRTI is {abs(distance):.2f} "
-                f"({'above' if distance >= 0 else 'below'} strike); expected remaining movement "
-                f"is about {expected_move:.2f}, with {seconds:.0f}s left. "
-                f"Recent official BRTI trend is "
-                f"{'aligned' if trend_alignment * (1 if signal == Signal.UP else -1) > 0 else 'not fully aligned'}."
+                "BRTI-versus-strike probability edge is not strong enough after "
+                "remaining-time volatility and evidence-quality checks."
             )
+        else:
+            rationale = (
+                f"{signal.value} favored by the official-BRTI settlement model: "
+                f"BRTI is {abs(distance):.2f} "
+                f"({'above' if distance >= 0 else 'below'} strike), estimated "
+                f"remaining one-standard-deviation move is {expected_move:.2f}, "
+                f"and {seconds_remaining:.0f}s remain. This probability is "
+                "un-calibrated until scored against verified settlements."
+            )
+
         return SettlementWinRadarReport(
             status="READY",
             signal=signal,
             up_probability=round(up_probability, 4),
             down_probability=round(down_probability, 4),
             confidence=round(confidence, 1),
-            brti_price=round(current, 2),
-            strike_price=round(strike, 2),
-            distance_from_strike=round(distance, 2),
-            distance_bps=round(distance_bps, 3),
+            **base_values,
             expected_remaining_move=round(expected_move, 2),
             z_score=round(z_score, 4),
-            seconds_remaining=round(seconds, 1),
             trend_15s_bps=round(trend_15, 3) if trend_15 is not None else None,
             trend_60s_bps=round(trend_60, 3) if trend_60 is not None else None,
             evidence_quality=round(quality, 3),
-            observation_count=len(samples),
             observation_span_seconds=round(span, 2),
             rationale=rationale,
         )
