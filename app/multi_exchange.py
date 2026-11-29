@@ -169,7 +169,7 @@ class MultiExchangeReference:
 
     @staticmethod
     def _coinbase_subscription_confirmed(message: dict) -> bool:
-        """Return true only after Coinbase confirms both requested BTC-USD channels."""
+        """Return true only after Coinbase confirms level2, matches, and heartbeat for BTC-USD."""
         if not isinstance(message, dict) or message.get("type") != "subscriptions":
             return False
         channels = message.get("channels")
@@ -325,10 +325,11 @@ class MultiExchangeReference:
                                 self.coinbase.last_book_health_ts = now
                             else:
                                 self.coinbase.last_error = "Coinbase returned a missing/malformed/crossed BTC-USD snapshot"
+                                raise RuntimeError(self.coinbase.last_error)
                         elif typ == "l2update" and msg.get("product_id") == "BTC-USD":
                             if not self.coinbase.book_snapshot_ready:
                                 self.coinbase.last_error = "Received Coinbase l2update before BTC-USD level2 snapshot"
-                                continue
+                                raise RuntimeError(self.coinbase.last_error)
                             next_bids = self.coinbase.bids.copy()
                             next_asks = self.coinbase.asks.copy()
                             valid_changes = 0
@@ -359,7 +360,10 @@ class MultiExchangeReference:
                                     self.coinbase.last_error = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
                                     raise RuntimeError(self.coinbase.last_error)
                         elif typ == "match" and msg.get("product_id") == "BTC-USD":
-                            p, q = float(msg["price"]), float(msg["size"])
+                            try:
+                                p, q = float(msg["price"]), float(msg["size"])
+                            except (KeyError, TypeError, ValueError, OverflowError):
+                                continue
                             # Coinbase match side is maker-side; invert to aggressor side.
                             aggressor_side = self._coinbase_aggressor_side(msg.get("side"))
                             self.coinbase.ingest_trade(now, p, q, aggressor_side)
@@ -416,10 +420,16 @@ class MultiExchangeReference:
                             result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
                             channel = result.get("channel")
                             if msg.get("success") is False:
-                                raise RuntimeError(f"Kraken {channel or 'subscription'} rejected: {msg.get('error') or 'unspecified subscription error'}")
+                                detail = f"Kraken {channel or 'subscription'} rejected: {msg.get('error') or 'unspecified subscription error'}"
+                                if msg.get("req_id") == 1001 or channel == "book":
+                                    raise RuntimeError(detail)
+                                self.kraken.last_error = detail
+                                continue
                             if msg.get("success") is True and channel == "book" and result.get("symbol") == "BTC/USD":
                                 book_subscribed = True
                                 self.kraken.connected = True
+                                if not self.kraken.last_error or self.kraken.last_error.startswith("Awaiting"):
+                                    self.kraken.last_error = None
                             continue
                         channel = msg.get("channel")
                         if channel == "heartbeat":
@@ -466,6 +476,10 @@ class MultiExchangeReference:
                                         self.kraken.last_book_health_ts = now
                                     else:
                                         self.kraken.last_error = "Kraken returned an invalid/crossed BTC/USD book snapshot"
+                                        self.kraken.book_snapshot_ready = False
+                                        self.kraken.connected = False
+                                        self.kraken.last_book_health_ts = 0.0
+                                        raise RuntimeError(self.kraken.last_error)
                                 elif valid_updates and self.kraken.book_snapshot_ready:
                                     current_bids = [p for p, q in bids.items() if q > 0]
                                     current_asks = [p for p, q in asks.items() if q > 0]
@@ -476,6 +490,10 @@ class MultiExchangeReference:
                                         self.kraken.last_book_health_ts = now
                                     else:
                                         self.kraken.last_error = "Kraken book update produced an invalid/crossed book"
+                                        self.kraken.book_snapshot_ready = False
+                                        self.kraken.connected = False
+                                        self.kraken.last_book_health_ts = 0.0
+                                        raise RuntimeError(self.kraken.last_error)
                         elif channel == "trade":
                             for trade in data_rows:
                                 if not isinstance(trade, dict):
