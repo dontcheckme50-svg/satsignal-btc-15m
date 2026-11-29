@@ -383,6 +383,57 @@ async def test_clean_websocket_close_marks_venue_disconnected_and_backoffs(monke
 
 
 @pytest.mark.asyncio
+async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    messages = [
+        {
+            "type": "subscriptions",
+            "channels": [
+                {"name": "level2", "product_ids": ["BTC-USD"]},
+                {"name": "matches", "product_ids": ["BTC-USD"]},
+                {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+            ],
+        },
+        {
+            "type": "snapshot",
+            "product_id": "BTC-USD",
+            "bids": [["90000", "1.2"], ["89999", "2.0"]],
+            "asks": [["90010", "1.4"], ["90011", "2.0"]],
+        },
+        {"type": "heartbeat", "product_id": "BTC-USD", "sequence": 10, "last_trade_id": 100},
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return None
+        async def send(self, _message):
+            return None
+        async def recv(self):
+            message = messages.pop(0)
+            if not messages:
+                reference._running = False
+            return json.dumps(message)
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await reference._coinbase_loop()
+
+    snapshot = reference.coinbase.snapshot(time.time())
+    assert reference.coinbase.connected is True
+    assert reference.coinbase.book_snapshot_ready is True
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["freshness_source"] == "HEARTBEAT"
+    assert snapshot["mid"] == 90005.0
+
+
+@pytest.mark.asyncio
 async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venue_live(monkeypatch):
     reference = MultiExchangeReference()
     reference._running = True
