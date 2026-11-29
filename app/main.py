@@ -392,9 +392,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Price response vs aggressor</span><span id="ar-aligned-response">--</span></div>
       <div class="kv"><span>Reversal confirmation</span><span id="ar-confirmation">WAITING</span></div>
       <div class="rationale" id="ar-rationale">Waiting for aligned 15-second aggressor-flow and price-response history.</div>
-      <div class="rationale">Absorption hypotheses graded: <span id="ar-scored">Awaiting settlements</span></div>
-      <div class="rationale">Confirmed reversals graded: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
-      <div class="rationale">Research only. Detection uses actual trades and observed spot-price response; order-book imbalance alone cannot trigger an event. It does not change UP/DOWN/WAIT or authorize a trade.</div>
+      <div class="rationale">Hypothesis snapshots vs verified Kalshi settlement: <span id="ar-scored">Awaiting settlements</span></div>
+      <div class="rationale">Confirmed reversal snapshots vs verified Kalshi settlement: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
+      <div class="rationale">Research only. Detection uses actual trades and observed spot-price response; order-book imbalance alone cannot trigger an event. Strength/confidence are heuristic scores, not calibrated probabilities. This component does not change UP/DOWN/WAIT or authorize a trade.</div>
     </div>
   </div>
   <div class="grid">
