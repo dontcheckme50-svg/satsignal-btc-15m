@@ -246,7 +246,7 @@ class PredictionLedger:
             with self._connection() as conn:
                 conn.execute("SELECT 1").fetchone()
                 counts = {}
-                for table in ("predictions", "prediction_observations", "absorption_reversal_observations", "forecast_locks", "trades", "multi_exchange_reference"):
+                for table in ("predictions", "prediction_observations", "absorption_reversal_observations", "settlement_win_radar_observations", "forecast_locks", "trades", "multi_exchange_reference"):
                     counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             return {
                 "status": "HEALTHY",
@@ -709,7 +709,7 @@ class PredictionLedger:
             return int(cur.lastrowid)
 
     def get_unsettled_contract_tickers(self) -> List[str]:
-        # Reconcile both official prediction locks and open paper trades.
+        # Reconcile official prediction locks, research observations, and open paper trades.
         # Synthetic proxy contracts must never enter the official queue.
         with self._connection() as conn:
             rows = conn.execute(
