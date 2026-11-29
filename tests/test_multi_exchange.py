@@ -597,3 +597,77 @@ def test_trade_flow_snapshot_ignores_malformed_records():
     assert flow["windows"]["15"]["buy_volume_btc"] == 0.5
     assert flow["windows"]["15"]["sell_volume_btc"] == 0.0
     assert flow["windows"]["15"]["trade_count"] == 1
+
+
+
+@pytest.mark.parametrize(
+    "venue_name,worker_name",
+    [("coinbase", "_coinbase_loop"), ("kraken", "_kraken_loop")],
+)
+def test_websocket_heartbeat_expiry_makes_quiet_book_stale(venue_name, worker_name):
+    reference = MultiExchangeReference()
+    venue = getattr(reference, venue_name)
+    now = time.time()
+    _book(venue, 90000.0, 90010.0, 2.0)
+    venue.book_snapshot_ready = True
+    venue.last_book_ts = now - 1.0
+    venue.last_book_health_ts = now - 6.0
+    venue.last_message_ts = now - 6.0
+    venue.connected = True
+
+    snapshot = venue.snapshot(now)
+
+    assert snapshot["status"] == "STALE"
+    assert snapshot["age_seconds"] == 6.0
+    assert snapshot["book_update_age_seconds"] == 1.0
+    assert snapshot["mid"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "venue_name,worker_name",
+    [("coinbase", "_coinbase_loop"), ("kraken", "_kraken_loop")],
+)
+async def test_websocket_receive_timeout_invalidates_old_book_and_reconnects(
+    monkeypatch, venue_name, worker_name
+):
+    reference = MultiExchangeReference()
+    reference._running = True
+    venue = getattr(reference, venue_name)
+    _book(venue, 90000.0, 90010.0, 2.0)
+    venue.book_snapshot_ready = True
+    venue.last_book_health_ts = time.time()
+    venue.connected = True
+
+    class SilentWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def send(self, _message):
+            return None
+
+        async def recv(self):
+            raise asyncio.TimeoutError("heartbeat/data receive deadline exceeded")
+
+    import asyncio
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets,
+        "connect",
+        lambda *args, **kwargs: SilentWebSocket(),
+    )
+
+    async def stop_on_backoff(_seconds):
+        reference._running = False
+
+    monkeypatch.setattr(multi_exchange_module.asyncio, "sleep", stop_on_backoff)
+    await getattr(reference, worker_name)()
+
+    assert venue.connected is False
+    assert venue.book_snapshot_ready is False
+    assert venue.last_book_health_ts == 0.0
+    assert venue.reconnects == 1
+    assert "TimeoutError" in venue.last_error
