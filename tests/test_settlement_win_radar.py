@@ -361,7 +361,7 @@ def test_win_radar_stats_weight_contracts_equally_not_observation_rows():
         settlement_source="KALSHI_VERIFIED",
     )
 
-    stats = ledger.get_settlement_win_radar_stats()
+    stats = ledger.get_settlement_win_radar_stats([ticker_a, ticker_b])
     verified = stats["official_verified"]
     assert verified["observation_level"]["settled_observations"] == 4
     # Backward-compatible flat fields remain available to existing API/UI clients.
@@ -394,7 +394,7 @@ def test_win_radar_contract_metrics_keep_proxy_settlements_separate():
         ticker, settlement_price=100001.0, official_result=None,
         settlement_source="SPOT_CLOSE_PROXY",
     )
-    stats = ledger.get_settlement_win_radar_stats()
+    stats = ledger.get_settlement_win_radar_stats([ticker])
     assert stats["official_verified"]["contract_level"]["settled_contracts"] == 0
     assert stats["price_proxy_separate"]["contract_level"]["settled_contracts"] == 1
     assert stats["price_proxy_separate"]["contract_level"]["calibration_eligible"] is False
