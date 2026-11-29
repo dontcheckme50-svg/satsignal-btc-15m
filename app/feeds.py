@@ -1050,6 +1050,68 @@ class MarketDataHub:
             f"payload_type={type(inner).__name__}, rows={len(rows)}, "
             f"first_row_fields={first_keys}"
         )
+
+    async def _poll_official_brti_rest(self, session):
+        """Read the official CF Benchmarks BRTI passthrough if its WebSocket is down.
+
+        This is an authenticated Kalshi endpoint and is used only as a recovery
+        path for the same official BRTI index. It never substitutes spot or a
+        synthetic benchmark. The upstream source timestamp, not HTTP receipt
+        time, determines freshness.
+        """
+        signed_path = "/trade-api/v2/cfbenchmarks/values"
+        timeout = aiohttp.ClientTimeout(
+            total=6.0, connect=3.0, sock_connect=3.0, sock_read=4.0
+        )
+        attempts = []
+        for base_url in self._kalshi_rest_base_urls(settings.kalshi_public_base_url):
+            host = base_url.split("://", 1)[-1].split("/", 1)[0]
+            ts_ms = str(int(time.time() * 1000))
+            headers = {
+                "KALSHI-ACCESS-KEY": settings.kalshi_key_id or "",
+                "KALSHI-ACCESS-SIGNATURE": self.sign_kalshi(
+                    ts_ms, "GET", signed_path
+                ),
+                "KALSHI-ACCESS-TIMESTAMP": ts_ms,
+            }
+            try:
+                async with session.get(
+                    f"{base_url}/cfbenchmarks/values",
+                    params={"id": "BRTI"},
+                    headers=headers,
+                    timeout=timeout,
+                ) as response:
+                    if response.status != 200:
+                        body = (await response.text())[:180]
+                        attempts.append(
+                            f"{host} HTTP {response.status}"
+                            + (f": {body}" if body else "")
+                        )
+                        continue
+                    payload = await response.json()
+                    now = time.time()
+                    parsed = self._parse_brti_payload(payload, now=now)
+                    if parsed is None:
+                        attempts.append(
+                            f"{host}: {self._brti_payload_shape_detail(payload)}"
+                        )
+                        continue
+                    value, source_ts = parsed
+                    age = now - source_ts
+                    if not 0.0 <= age <= settings.stale_feed_threshold_sec:
+                        attempts.append(
+                            f"{host}: official BRTI source tick is not fresh "
+                            f"(age={age:.3f}s)"
+                        )
+                        continue
+                    return value, source_ts, host, attempts
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                attempts.append(
+                    f"{host}: {self._kalshi_request_exception_detail(exc, 'BRTI REST passthrough')}"
+                )
+        return None, None, None, attempts
     async def _brti_websocket_loop(self) -> None:
         """Stream official BRTI; verify subscription/index availability before waiting for ticks."""
         signed_path = "/trade-api/ws/v2"
@@ -1168,13 +1230,53 @@ class MarketDataHub:
                             # Do not mark a connected-but-unsubscribed socket LIVE.
                             # A prior official tick is downgraded by source-age checks.
                 if self._running:
-                    self.brti_detail = (
-                        "BRTI 5Hz and standard WebSocket attempts failed; "
-                        + " | ".join(attempt_details)
-                        + f"; reconnecting in {backoff_seconds:.0f}s"
+                    # WebSockets remain the primary 5Hz/1Hz feeds. During an
+                    # outage, attempt the same official BRTI index through
+                    # Kalshi's authenticated CF Benchmarks REST passthrough.
+                    # Only its upstream source timestamp can refresh BRTI.
+                    rest_value, rest_source_ts, rest_host, rest_attempts = (
+                        await self._poll_official_brti_rest(session)
                     )
-                    await asyncio.sleep(backoff_seconds)
-                    backoff_seconds = min(backoff_seconds * 2.0, 20.0)
+                    attempt_details.extend(rest_attempts)
+                    if (
+                        rest_value is not None
+                        and rest_source_ts is not None
+                        and (
+                            self._last_brti_source_ts is None
+                            or rest_source_ts > self._last_brti_source_ts
+                        )
+                    ):
+                        self.official_brti_price = rest_value
+                        self.last_brti_ts = rest_source_ts
+                        self.brti_status = "LIVE"
+                        self.brti_detail = (
+                            "Official CF Benchmarks BRTI REST passthrough fallback "
+                            f"via {rest_host}; WebSocket reconnecting"
+                        )
+                        self._last_brti_source_ts = rest_source_ts
+                        self._last_brti_value = rest_value
+                    elif rest_value is not None and rest_source_ts is not None:
+                        current_age = max(0.0, time.time() - rest_source_ts)
+                        attempt_details.append(
+                            "REST passthrough returned no newer source tick "
+                            f"(latest source age={current_age:.3f}s)"
+                        )
+                    if self._running:
+                        self.brti_detail = (
+                            "BRTI WebSocket reconnecting; official REST fallback "
+                            + (
+                                "LIVE"
+                                if self.brti_status == "LIVE"
+                                and safe_age_seconds(self.last_brti_ts) is not None
+                                and safe_age_seconds(self.last_brti_ts) <= settings.stale_feed_threshold_sec
+                                else "not fresh"
+                            )
+                            + "; "
+                            + " | ".join(attempt_details)
+                            + f"; retrying WebSocket in {backoff_seconds:.0f}s"
+                        )
+                        await asyncio.sleep(backoff_seconds)
+                        backoff_seconds = min(backoff_seconds * 2.0, 20.0)
     def get_feed_statuses(self) -> List[FeedStatus]:
         now = time.time()
         def status_for(ts):
