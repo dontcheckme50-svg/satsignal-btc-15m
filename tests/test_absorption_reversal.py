@@ -94,6 +94,52 @@ def test_reversal_requires_prior_trend_and_confirming_adverse_price_move(
     assert report.aligned_response_bps < -0.5
 
 
+def test_adverse_price_move_without_prior_aligned_trend_is_not_a_confirmed_reversal():
+    now = 1000.0
+    base = 100000.0
+    bars = [
+        (970 + index, base - (index * 2.0), 1.0)
+        for index in range(15)
+    ]
+    prior_close = bars[-1][1]
+    bars.extend(
+        (985 + index, prior_close - (index * 2.0), 1.0)
+        for index in range(16)
+    )
+    # Aggressive buyers dominate, but the preceding trend was already down.
+    trades = [
+        (986.0 + (index * 14.0 / 11.0), 100000.0, 0.01, False)
+        for index in range(12)
+    ]
+
+    report = AbsorptionReversalEngine().analyze(
+        now, _contract(), trades, bars, spot_age_sec=0.2
+    )
+
+    assert report.status == "READY"
+    assert report.absorption_detected is True
+    assert report.classification == "BUYER_ABSORPTION"
+    assert report.reversal_confirmed is False
+    assert report.reversal_signal == Signal.WAIT
+    assert report.prior_price_return_bps < 0
+    assert report.aligned_response_bps < -0.5
+
+
+def test_unknown_trade_side_is_excluded_instead_of_counted_as_aggressive_buying():
+    now, trades, bars = _market_case(flow_direction=1, recent_move=0.0)
+    trades[0] = (trades[0][0], trades[0][1], trades[0][2], None)
+
+    report = AbsorptionReversalEngine().analyze(
+        now, _contract(), trades, bars, spot_age_sec=0.2
+    )
+
+    assert report.status == "READY"
+    assert report.trade_count_15s == 11
+    assert report.buy_volume_15s == pytest.approx(0.11)
+    assert report.sell_volume_15s == pytest.approx(0.0)
+    assert report.classification == "BUYER_ABSORPTION"
+
+
 def test_price_following_aggressive_flow_is_not_absorption():
     now, trades, bars = _market_case(flow_direction=1, recent_move=2.0)
     report = AbsorptionReversalEngine().analyze(
@@ -244,3 +290,71 @@ def test_absorption_observation_rejects_proxy_tickers_and_invalid_signals():
             reversal_confirmed=False,
             payload={},
         )
+
+
+
+def test_proxy_settlements_are_excluded_from_official_absorption_accuracy():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-ABSORB-PROXY-STATS-" + uuid.uuid4().hex[:10]
+    ledger.record_absorption_reversal_observation(
+        contract_ticker=ticker,
+        epoch_ts=1_800_000_021.0,
+        seconds_remaining=60.0,
+        strike_price=100000.0,
+        classification="BUYER_ABSORPTION",
+        signal="UP",
+        strength=70.0,
+        confidence=75.0,
+        reversal_confirmed=False,
+        payload={"test": "proxy cohort separation"},
+    )
+
+    ledger.settle_contract(
+        ticker,
+        settlement_price=100001.0,
+        official_result=None,
+        settlement_source="SPOT_CLOSE_PROXY",
+    )
+    stats = ledger.get_absorption_reversal_stats()
+
+    assert stats["directional_scored"] == 0
+    assert stats["directional_accuracy_pct"] is None
+    assert stats["price_proxy_scored"] == 1
+    assert stats["price_proxy_correct"] == 1
+
+
+def test_absorption_observation_settlement_is_idempotent():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-ABSORB-IDEMPOTENT-" + uuid.uuid4().hex[:10]
+    ledger.record_absorption_reversal_observation(
+        contract_ticker=ticker,
+        epoch_ts=1_800_000_031.0,
+        seconds_remaining=45.0,
+        strike_price=100000.0,
+        classification="SELLER_ABSORPTION",
+        signal="DOWN",
+        strength=65.0,
+        confidence=72.0,
+        reversal_confirmed=False,
+        payload={"test": "settlement idempotency"},
+    )
+
+    first = ledger.settle_contract(
+        ticker,
+        settlement_price=None,
+        official_result="DOWN",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    second = ledger.settle_contract(
+        ticker,
+        settlement_price=None,
+        official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    row = ledger.get_absorption_reversal_history(5, ticker)[0]
+
+    assert first == 0
+    assert second == 0
+    assert row["actual_outcome"] == "DOWN"
+    assert row["direction_correct"] == 1
+    assert row["settlement_source"] == "KALSHI_VERIFIED"

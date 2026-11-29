@@ -109,6 +109,19 @@ class AbsorptionReversalReport(BaseModel):
     aligned_response_bps: Optional[float] = None
     rationale: str = "Waiting for sufficient aligned trade-flow and price history."
 
+
+class RadarLeadershipReport(BaseModel):
+    status: str = "INSUFFICIENT_HISTORY"
+    dominant_aggressor: Signal = Signal.WAIT
+    effective_control: Signal = Signal.WAIT
+    up_control_score: float = 0.0
+    down_control_score: float = 0.0
+    control_margin: float = 0.0
+    absorption_state: str = "UNKNOWN"
+    reversal_confirmed: bool = False
+    evidence_quality: float = 0.0
+    rationale: str = "Waiting for sufficient flow and price-response evidence."
+
 class RegimeReport(BaseModel):
     regime: MarketRegime
     volatility_percentile: float
@@ -256,6 +269,7 @@ class DashboardSnapshot(BaseModel):
     engines: EngineStatusSummary
     forecast: ForecastReport = Field(default_factory=ForecastReport)
     absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
+    radar_leadership: RadarLeadershipReport = Field(default_factory=RadarLeadershipReport)
     scoreboard: Scoreboard
     recent_predictions: List[PredictionRecord]
     recent_trades: List[TradeRecord]

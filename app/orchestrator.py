@@ -3,10 +3,10 @@ from typing import Callable, List, Optional
 from scipy.stats import norm
 from app.config import settings
 from app.database import PredictionLedger
-from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RegimeEngine, WeaknessEngine
+from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, Signal
+from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ class PredictorOrchestrator:
         self.evidence_engine = EvidenceEngine()
         self.weakness_engine = WeaknessEngine()
         self.absorption_reversal_engine = AbsorptionReversalEngine()
+        self.radar_leadership_engine = RadarLeadershipEngine()
         self.regime_engine = RegimeEngine()
         self.early_engine = EarlyPredictionEngine()
         self.final_engine = FinalDecisionEngine()
@@ -64,6 +65,69 @@ class PredictorOrchestrator:
         self._engine_f_lock_candidate_ticker = None
         self._engine_f_lock_candidate = Signal.WAIT
         self._engine_f_lock_candidate_count = 0
+
+    def _analyze_radar_diagnostics(
+        self,
+        now: float,
+        contract: ContractInfo,
+        spot_age_sec: Optional[float],
+        observed_bars: List[tuple],
+        evidence,
+    ):
+        """Run bounded, fail-open radar diagnostics without risking core signals."""
+        # The detector needs two adjacent 15-second windows only. Avoid copying
+        # and rescanning the entire 50,000-trade feed buffer on every cycle.
+        cutoff = now - (2.0 * self.absorption_reversal_engine.WINDOW_SECONDS)
+        recent_trades = []
+        for trade in reversed(self.hub.trades):
+            try:
+                trade_ts = float(trade[0])
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
+            if trade_ts < cutoff:
+                break
+            if trade_ts <= now:
+                recent_trades.append(trade)
+        recent_trades.reverse()
+        recent_bars = [bar for bar in observed_bars if bar[0] >= cutoff]
+
+        started = time.perf_counter()
+        try:
+            absorption = self.absorption_reversal_engine.analyze(
+                now=now,
+                contract=contract,
+                trades=recent_trades,
+                bars_1s=recent_bars,
+                spot_age_sec=spot_age_sec,
+            )
+        except Exception as exc:
+            self.radar_absorption_errors = getattr(self, "radar_absorption_errors", 0) + 1
+            logger.exception("Radar absorption diagnostic failed; core radar cycle continues")
+            absorption = AbsorptionReversalReport(
+                status="UNAVAILABLE",
+                classification="UNAVAILABLE",
+                rationale=f"Diagnostic error isolated: {type(exc).__name__}",
+            )
+        self.last_radar_absorption_duration_ms = round(
+            (time.perf_counter() - started) * 1000.0, 3
+        )
+
+        started = time.perf_counter()
+        try:
+            leadership = self.radar_leadership_engine.analyze(
+                evidence, absorption, contract
+            )
+        except Exception as exc:
+            self.radar_leadership_errors = getattr(self, "radar_leadership_errors", 0) + 1
+            logger.exception("Radar leadership diagnostic failed; core radar cycle continues")
+            leadership = RadarLeadershipReport(
+                status="UNAVAILABLE",
+                rationale=f"Diagnostic error isolated: {type(exc).__name__}",
+            )
+        self.last_radar_leadership_duration_ms = round(
+            (time.perf_counter() - started) * 1000.0, 3
+        )
+        return absorption, leadership
 
     def _fresh_kalshi_yes_probability(
         self, contract: ContractInfo, now: float
@@ -344,12 +408,10 @@ class PredictorOrchestrator:
         # Independent research: compare 15s aggressive trade flow with the
         # observed spot-price response and the preceding 15s trend. This
         # report is diagnostic only and is not supplied to Engine E/F scoring.
-        absorption_reversal = self.absorption_reversal_engine.analyze(
-            now=ts,
-            contract=new_contract,
-            trades=list(self.hub.trades),
-            bars_1s=observed_bars,
-            spot_age_sec=spot_age,
+        # Keep diagnostic work bounded to the detector's two 15-second
+        # windows and isolate its failures from the core prediction pipeline.
+        absorption_reversal, radar_leadership = self._analyze_radar_diagnostics(
+            ts, new_contract, spot_age, observed_bars, ev
         )
         if (
             record_to_db
@@ -582,7 +644,7 @@ class PredictorOrchestrator:
                 "locked_at_iso": stored_forecast_lock["timestamp_iso"],
                 "lock_ticker": stored_forecast_lock["contract_ticker"],
             })
-        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
+        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, radar_leadership=radar_leadership, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:
@@ -722,6 +784,10 @@ class PredictorOrchestrator:
             "last_cycle_success_ts": self.last_cycle_success_ts,
             "last_cycle_age_seconds": cycle_age,
             "last_cycle_duration_seconds": self.last_cycle_duration_sec,
+            "radar_absorption_duration_ms": getattr(self, "last_radar_absorption_duration_ms", None),
+            "radar_leadership_duration_ms": getattr(self, "last_radar_leadership_duration_ms", None),
+            "radar_absorption_errors": getattr(self, "radar_absorption_errors", 0),
+            "radar_leadership_errors": getattr(self, "radar_leadership_errors", 0),
             "last_cycle_error": self.last_cycle_error,
             "consecutive_cycle_errors": self.consecutive_cycle_errors,
             "total_cycle_errors": self.total_cycle_errors,

@@ -3,7 +3,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 from scipy.stats import norm
 from app.config import settings
-from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RegimeReport, Signal, WeaknessReport
+from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, Signal, WeaknessReport
 
 class EvidenceEngine:
     def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None) -> EvidenceMetrics:
@@ -380,13 +380,18 @@ class AbsorptionReversalEngine:
             try:
                 ts, _price, volume, buyer_is_maker = trade
                 ts, volume = float(ts), float(volume)
+                # Trade-side polarity must be explicit. Coercing None, strings,
+                # or integers with bool() can silently turn unknown feed data
+                # into aggressive buying/selling and corrupt absorption labels.
+                if not isinstance(buyer_is_maker, bool):
+                    continue
                 if (
                     contract.open_timestamp <= ts <= now
                     and window_start <= ts <= now
                     and math.isfinite(ts) and math.isfinite(volume)
                     and volume > 0
                 ):
-                    valid_trades.append((ts, volume, bool(buyer_is_maker)))
+                    valid_trades.append((ts, volume, buyer_is_maker))
             except (TypeError, ValueError, IndexError, OverflowError):
                 continue
 
@@ -539,6 +544,129 @@ class AbsorptionReversalEngine:
             price_return_bps=round(recent_return, 4),
             prior_price_return_bps=round(prior_return, 4),
             aligned_response_bps=round(aligned_response, 4),
+            rationale=rationale,
+        )
+
+
+class RadarLeadershipEngine:
+    """Separates aggressive intent from demonstrated price control.
+
+    This is an observational radar layer. It does not alter Evidence, Forecast,
+    FinalDecision, prediction locks, or execution.
+    """
+
+    MIN_SAMPLE_QUALITY = 0.45
+    # A detector's raw reversal flag cannot override the leadership model
+    # unless its own trade/price sample is independently adequate.
+    MIN_REVERSAL_SAMPLE_QUALITY = 0.45
+    MIN_CONTROL_MARGIN = 12.0
+
+    def analyze(
+        self,
+        ev: EvidenceMetrics,
+        absorption: "AbsorptionReversalReport",
+        contract: ContractInfo,
+    ) -> RadarLeadershipReport:
+        from app.models import RadarLeadershipReport
+
+        if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
+            return RadarLeadershipReport(
+                status="BLOCKED_NON_OFFICIAL_CONTRACT",
+                rationale="Leadership research requires the active official Kalshi BTC 15-minute contract.",
+            )
+
+        quality = float(np.clip(ev.flow_sample_quality, 0.0, 1.0))
+        if quality < self.MIN_SAMPLE_QUALITY or not ev.momentum_30s_available:
+            return RadarLeadershipReport(
+                status="INSUFFICIENT_HISTORY",
+                evidence_quality=round(quality, 3),
+                rationale="Insufficient verified trade-flow sample or 30-second price history; no side is declared in control.",
+            )
+
+        signed_pressure = (ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0
+        signed_delta = math.tanh(float(ev.trade_delta_60s) / max(0.05, abs(float(ev.trade_delta_60s)) + 0.05))
+        signed_momentum = float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
+        signed_book = float(np.clip(ev.orderbook_imbalance, -1.0, 1.0))
+        structure = (
+            1.0 if ev.structure_bias == "BULLISH_HH_HL"
+            else -1.0 if ev.structure_bias == "BEARISH_LH_LL"
+            else 0.0
+        )
+
+        # Aggressor flow describes intent; price response, structure and depth
+        # describe whether that intent is actually controlling the market.
+        aggressor_score = 0.40 * signed_pressure + 0.60 * signed_delta
+        control_score = (
+            0.20 * signed_pressure
+            + 0.20 * signed_delta
+            + 0.30 * signed_momentum
+            + 0.15 * structure
+            + 0.15 * signed_book
+        ) * 100.0
+
+        absorption_state = "NONE"
+        reversal_confirmed = False
+        if absorption.status == "READY" and absorption.absorption_detected:
+            absorption_state = absorption.classification
+            reversal_confirmed = bool(
+                absorption.reversal_confirmed
+                and absorption.trade_sample_quality >= self.MIN_REVERSAL_SAMPLE_QUALITY
+            )
+            absorption_weight = float(np.clip(
+                (absorption.strength / 100.0)
+                * absorption.trade_sample_quality, 0.0, 1.0
+            ))
+            # A failed aggressive move reduces that side's claim to control.
+            # Only a confirmed adverse price reversal transfers control.
+            if absorption.directional_bias == Signal.DOWN:
+                control_score -= 25.0 * absorption_weight
+                if reversal_confirmed:
+                    control_score -= 15.0 * absorption_weight
+            elif absorption.directional_bias == Signal.UP:
+                control_score += 25.0 * absorption_weight
+                if reversal_confirmed:
+                    control_score += 15.0 * absorption_weight
+
+        up_score = float(np.clip(50.0 + control_score / 2.0, 0.0, 100.0))
+        down_score = 100.0 - up_score
+        margin = up_score - down_score
+        dominant_aggressor = (
+            Signal.UP if aggressor_score > 0.08
+            else Signal.DOWN if aggressor_score < -0.08
+            else Signal.WAIT
+        )
+
+        if reversal_confirmed and absorption.directional_bias in (Signal.UP, Signal.DOWN):
+            effective_control = absorption.directional_bias
+        elif abs(margin) >= self.MIN_CONTROL_MARGIN:
+            effective_control = Signal.UP if margin > 0 else Signal.DOWN
+        else:
+            effective_control = Signal.WAIT
+
+        if absorption.absorption_detected and not reversal_confirmed:
+            # Absorption proves failed progress, not that the passive side has
+            # taken control. Keep both sides unconfirmed until an adverse
+            # price response and the reversal detector's supporting evidence
+            # explicitly confirm a reversal. This is symmetric for buyers
+            # absorbed by sellers and sellers absorbed by buyers.
+            effective_control = Signal.WAIT
+
+        rationale = (
+            f"{dominant_aggressor.value if dominant_aggressor != Signal.WAIT else 'No clear side'} is the dominant aggressor; "
+            f"{effective_control.value if effective_control != Signal.WAIT else 'control is unconfirmed'}. "
+            f"Control margin {margin:+.1f}; evidence quality {quality:.2f}. "
+            f"Absorption: {absorption_state}."
+        )
+        return RadarLeadershipReport(
+            status="READY",
+            dominant_aggressor=dominant_aggressor,
+            effective_control=effective_control,
+            up_control_score=round(up_score, 1),
+            down_control_score=round(down_score, 1),
+            control_margin=round(margin, 1),
+            absorption_state=absorption_state,
+            reversal_confirmed=reversal_confirmed,
+            evidence_quality=round(quality, 3),
             rationale=rationale,
         )
 
