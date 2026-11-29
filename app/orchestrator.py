@@ -438,6 +438,30 @@ class PredictorOrchestrator:
             record_to_db
             and new_contract.is_official_kalshi
             and new_contract.strike_source == "KALSHI_OFFICIAL"
+            and settlement_win_radar.status == "READY"
+            and settlement_win_radar.brti_price is not None
+            and settlement_win_radar.strike_price is not None
+        ):
+            try:
+                self.ledger.record_settlement_win_radar_observation(
+                    contract_ticker=new_contract.ticker,
+                    epoch_ts=ts,
+                    seconds_remaining=max(0.0, new_contract.seconds_remaining),
+                    strike_price=settlement_win_radar.strike_price,
+                    brti_price=settlement_win_radar.brti_price,
+                    up_probability=settlement_win_radar.up_probability,
+                    down_probability=settlement_win_radar.down_probability,
+                    signal=settlement_win_radar.signal.value,
+                    evidence_quality=settlement_win_radar.evidence_quality,
+                    status=settlement_win_radar.status,
+                    payload=settlement_win_radar.model_dump(),
+                )
+            except Exception:
+                logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
+        if (
+            record_to_db
+            and new_contract.is_official_kalshi
+            and new_contract.strike_source == "KALSHI_OFFICIAL"
             and absorption_reversal.status == "READY"
             and absorption_reversal.absorption_detected
             and (
