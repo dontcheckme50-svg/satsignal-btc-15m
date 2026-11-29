@@ -364,6 +364,9 @@ def test_win_radar_stats_weight_contracts_equally_not_observation_rows():
     stats = ledger.get_settlement_win_radar_stats()
     verified = stats["official_verified"]
     assert verified["observation_level"]["settled_observations"] == 4
+    # Backward-compatible flat fields remain available to existing API/UI clients.
+    assert verified["settled_observations"] == 4
+    assert verified["brier_score"] == verified["observation_level"]["brier_score"]
     assert verified["contract_level"]["settled_contracts"] == 2
     assert verified["contract_level"]["contracts_with_brier"] == 2
     # Contract A mean Brier=(.04+.09+.16)/3=.096666...;
