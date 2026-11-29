@@ -854,7 +854,9 @@ def test_brti_latest_values_payload_reads_latest_brtI_with_source_timestamp():
         }
     }, now=now)
 
-    assert parsed == (90021.75, pytest.approx(now - 0.4))
+    assert parsed is not None
+    assert parsed[0] == 90021.75
+    assert parsed[1] == pytest.approx(now - 0.4)
 
 
 @pytest.mark.parametrize("item", [
