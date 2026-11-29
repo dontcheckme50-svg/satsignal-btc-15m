@@ -94,6 +94,37 @@ def test_reversal_requires_prior_trend_and_confirming_adverse_price_move(
     assert report.aligned_response_bps < -0.5
 
 
+def test_adverse_price_move_without_prior_aligned_trend_is_not_a_confirmed_reversal():
+    now = 1000.0
+    base = 100000.0
+    bars = [
+        (970 + index, base - (index * 2.0), 1.0)
+        for index in range(15)
+    ]
+    prior_close = bars[-1][1]
+    bars.extend(
+        (985 + index, prior_close - (index * 2.0), 1.0)
+        for index in range(16)
+    )
+    # Aggressive buyers dominate, but the preceding trend was already down.
+    trades = [
+        (986.0 + (index * 14.0 / 11.0), 100000.0, 0.01, False)
+        for index in range(12)
+    ]
+
+    report = AbsorptionReversalEngine().analyze(
+        now, _contract(), trades, bars, spot_age_sec=0.2
+    )
+
+    assert report.status == "READY"
+    assert report.absorption_detected is True
+    assert report.classification == "BUYER_ABSORPTION"
+    assert report.reversal_confirmed is False
+    assert report.reversal_signal == Signal.WAIT
+    assert report.prior_price_return_bps < 0
+    assert report.aligned_response_bps < -0.5
+
+
 def test_price_following_aggressive_flow_is_not_absorption():
     now, trades, bars = _market_case(flow_direction=1, recent_move=2.0)
     report = AbsorptionReversalEngine().analyze(
