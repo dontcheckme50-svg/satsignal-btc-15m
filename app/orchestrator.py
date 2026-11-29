@@ -6,7 +6,7 @@ from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, Signal
+from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ class PredictorOrchestrator:
         contract: ContractInfo,
         spot_age_sec: Optional[float],
         observed_bars: List[tuple],
+        evidence,
     ):
         """Run bounded, fail-open radar diagnostics without risking core signals."""
         # The detector needs two adjacent 15-second windows only. Avoid copying
@@ -114,7 +115,7 @@ class PredictorOrchestrator:
         started = time.perf_counter()
         try:
             leadership = self.radar_leadership_engine.analyze(
-                self._current_evidence_for_radar, absorption, contract
+                evidence, absorption, contract
             )
         except Exception as exc:
             self.radar_leadership_errors = getattr(self, "radar_leadership_errors", 0) + 1
@@ -409,13 +410,9 @@ class PredictorOrchestrator:
         # report is diagnostic only and is not supplied to Engine E/F scoring.
         # Keep diagnostic work bounded to the detector's two 15-second
         # windows and isolate its failures from the core prediction pipeline.
-        self._current_evidence_for_radar = ev
-        try:
-            absorption_reversal, radar_leadership = self._analyze_radar_diagnostics(
-                ts, new_contract, spot_age, observed_bars
-            )
-        finally:
-            self._current_evidence_for_radar = None
+        absorption_reversal, radar_leadership = self._analyze_radar_diagnostics(
+            ts, new_contract, spot_age, observed_bars, ev
+        )
         if (
             record_to_db
             and new_contract.is_official_kalshi
