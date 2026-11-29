@@ -147,6 +147,193 @@ def test_kalshi_market_time_and_quote_helpers():
     assert MarketDataHub._parse_kalshi_time("2026-11-17T00:00:00Z") > 0
 
 
+def _kalshi_active_market_payload(now):
+    open_time = datetime.fromtimestamp(now - 60.0, timezone.utc).isoformat()
+    close_time = datetime.fromtimestamp(now + 600.0, timezone.utc).isoformat()
+    return {
+        "markets": [{
+            "ticker": "KXBTC15M-PARALLEL-TEST",
+            "open_time": open_time,
+            "close_time": close_time,
+            "floor_strike": "90000",
+            "yes_bid_dollars": "0.4500",
+            "yes_ask_dollars": "0.4600",
+            "no_bid_dollars": "0.5400",
+            "no_ask_dollars": "0.5500",
+        }]
+    }
+
+
+def test_kalshi_parallel_failover_uses_first_valid_host_and_cancels_slow_host(monkeypatch):
+    hub = MarketDataHub()
+    cancelled = []
+    requested_hosts = []
+
+    class FakeResponse:
+        status = 200
+
+        def __init__(self, host, delay):
+            self.host = host
+            self.delay = delay
+
+        async def __aenter__(self):
+            try:
+                await asyncio.sleep(self.delay)
+            except asyncio.CancelledError:
+                cancelled.append(self.host)
+                raise
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self):
+            return _kalshi_active_market_payload(time.time())
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            host = url.split("://", 1)[-1].split("/", 1)[0]
+            requested_hosts.append(host)
+            delay = 0.20 if host == "external-api.kalshi.com" else 0.01
+            return FakeResponse(host, delay)
+
+    async def run():
+        return await hub._fetch_active_kalshi_contract(
+            FakeSession(),
+            {"series_ticker": "KXBTC15M", "status": "open", "limit": 100},
+            None,
+        )
+
+    contract, received_ts, detail, ok = asyncio.run(run())
+
+    assert ok is True
+    assert contract is not None
+    assert contract.ticker == "KXBTC15M-PARALLEL-TEST"
+    assert received_ts <= time.time()
+    assert "api.elections.kalshi.com" in detail
+    assert set(requested_hosts) == {
+        "external-api.kalshi.com",
+        "api.elections.kalshi.com",
+    }
+    assert "external-api.kalshi.com" in cancelled
+
+
+def test_kalshi_parallel_failover_ignores_one_host_http_error_when_other_is_valid():
+    hub = MarketDataHub()
+    requested_hosts = []
+
+    class FakeResponse:
+        def __init__(self, status, payload=None):
+            self.status = status
+            self.payload = payload
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def text(self):
+            return "temporary unavailable"
+
+        async def json(self):
+            return self.payload
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            host = url.split("://", 1)[-1].split("/", 1)[0]
+            requested_hosts.append(host)
+            if host == "external-api.kalshi.com":
+                return FakeResponse(503)
+            return FakeResponse(200, _kalshi_active_market_payload(time.time()))
+
+    contract, received_ts, detail, ok = asyncio.run(
+        hub._fetch_active_kalshi_contract(
+            FakeSession(),
+            {"series_ticker": "KXBTC15M", "status": "open", "limit": 100},
+            None,
+        )
+    )
+
+    assert ok is True
+    assert contract is not None
+    assert contract.ticker == "KXBTC15M-PARALLEL-TEST"
+    assert received_ts <= time.time()
+    assert "external-api.kalshi.com HTTP 503" in detail
+    assert set(requested_hosts) == {
+        "external-api.kalshi.com",
+        "api.elections.kalshi.com",
+    }
+
+
+def test_kalshi_parallel_failover_reports_all_host_failures_without_refreshing_timestamp():
+    hub = MarketDataHub()
+
+    class FakeResponse:
+        def __init__(self, status):
+            self.status = status
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def text(self):
+            return "service unavailable"
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            return FakeResponse(503)
+
+    contract, received_ts, detail, ok = asyncio.run(
+        hub._fetch_active_kalshi_contract(
+            FakeSession(),
+            {"series_ticker": "KXBTC15M", "status": "open", "limit": 100},
+            None,
+        )
+    )
+
+    assert ok is False
+    assert contract is None
+    assert received_ts is None
+    assert "external-api.kalshi.com HTTP 503" in detail
+    assert "api.elections.kalshi.com HTTP 503" in detail
+
+
+def test_kalshi_valid_empty_market_response_is_not_treated_as_outage():
+    hub = MarketDataHub()
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self):
+            return {"markets": []}
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            return FakeResponse()
+
+    contract, received_ts, detail, ok = asyncio.run(
+        hub._fetch_active_kalshi_contract(
+            FakeSession(),
+            {"series_ticker": "KXBTC15M", "status": "open", "limit": 100},
+            None,
+        )
+    )
+
+    assert ok is True
+    assert contract is None
+    assert received_ts <= time.time()
+    assert "No currently active KXBTC15M contract" in detail
+
+
 def test_http_dashboard_and_health_endpoints():
     client = TestClient(app)
     assert client.get("/").status_code == 200
