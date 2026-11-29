@@ -14,6 +14,7 @@ def _row(ticker, epoch, remaining, outcome="UP", signal="UP", probability=0.8, s
         "down_probability": 1.0 - float(probability),
         "signal": signal,
         "settled": 1,
+        "status": "READY",
         "settlement_source": source,
         "actual_outcome": outcome,
     }
@@ -88,3 +89,24 @@ def test_backtest_wait_counts_for_brier_but_not_directional_accuracy():
 def test_backtest_rejects_invalid_holdout_fraction():
     with pytest.raises(ValueError):
         evaluate_settlement_win_radar([], holdout_fraction=1.0)
+
+
+
+def test_backtest_equal_weights_contracts_not_snapshot_counts():
+    rows = [
+        _row("KXBTC15M-MANY", 100, 600, probability=0.8),
+        _row("KXBTC15M-MANY", 110, 300, probability=0.7),
+        _row("KXBTC15M-MANY", 120, 60, probability=0.6),
+        _row("KXBTC15M-ONE", 200, 600, probability=0.7),
+        _row("KXBTC15M-HOLDOUT", 300, 600, probability=0.6),
+    ]
+    report = evaluate_settlement_win_radar(rows, holdout_fraction=0.34)
+    # The newest contract is held out. In train, the 3-snapshot contract
+    # and 1-snapshot contract each contribute exactly one mean Brier score.
+    many_mean = (0.04 + 0.09 + 0.16) / 3
+    one_mean = 0.09
+    assert report["train"]["observations"] == 4
+    assert report["train"]["contracts"] == 2
+    assert report["train"]["contract_mean_brier_score"] == pytest.approx(
+        (many_mean + one_mean) / 2
+    )
