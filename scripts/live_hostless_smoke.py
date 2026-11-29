@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Read-only live SATSIGNAL Hostless readiness smoke test.
+
+This never submits orders or changes application state. It checks the deployed
+service's health, persistence, official market contract, and critical feeds.
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("HOSTLESS_BASE_URL", "").strip().rstrip("/")
+if not BASE:
+    print("FAIL: HOSTLESS_BASE_URL secret is not configured.")
+    sys.exit(2)
+
+TIMEOUT = 12
+REQUIRED_FEEDS = ("Primary Spot Feed", "Order Book Depth", "Kalshi KXBTC15M", "CF Benchmarks BRTI")
+ALLOWED_FEED_STATES = {
+    "Primary Spot Feed": {"LIVE", "FALLBACK"},
+    "Order Book Depth": {"LIVE", "FALLBACK"},
+    "Kalshi KXBTC15M": {"LIVE"},
+    "CF Benchmarks BRTI": {"LIVE"},
+}
+
+
+def get_json(path):
+    request = urllib.request.Request(
+        BASE + path,
+        headers={"Accept": "application/json", "User-Agent": "SATSIGNAL-live-smoke/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        if response.status != 200:
+            raise RuntimeError(f"{path}: HTTP {response.status}")
+        return json.loads(response.read().decode("utf-8"))
+
+
+def check_once():
+    problems = []
+    health = get_json("/api/health")
+    if health.get("status") != "ok":
+        problems.append(f"process status={health.get('status')!r}")
+    if health.get("storage_status") != "HEALTHY":
+        problems.append(f"storage_status={health.get('storage_status')!r}")
+    if not health.get("has_live_snapshot"):
+        problems.append("no live dashboard snapshot")
+
+    runtime = get_json("/api/orchestrator/health")
+    if not runtime.get("running"):
+        problems.append("orchestrator worker is not running")
+    if not runtime.get("has_snapshot"):
+        problems.append("orchestrator has no snapshot")
+    if runtime.get("health") != "HEALTHY":
+        problems.append(f"orchestrator health={runtime.get('health')!r}")
+    if runtime.get("market_data_ready") is not True:
+        problems.append("market_data_ready is not true")
+    if runtime.get("official_contract_active") is not True:
+        problems.append("no active official Kalshi BTC 15-minute contract")
+    if runtime.get("official_brti_fresh") is not True:
+        problems.append("official CF Benchmarks BRTI is not fresh")
+    if runtime.get("order_book_source_matches_spot") is not True:
+        problems.append("order book source does not match primary spot")
+
+    state = get_json("/api/state")
+    contract = state.get("contract") or {}
+    if contract.get("is_official_kalshi") is not True:
+        problems.append(
+            "dashboard contract is not official "
+            f"({contract.get('ticker')!r})"
+        )
+    ticker = str(contract.get("ticker") or "")
+    if not ticker.startswith("KXBTC15M"):
+        problems.append(f"unexpected active contract ticker={ticker!r}")
+
+    feeds_payload = get_json("/api/feeds")
+    feeds = feeds_payload.get("feeds") or []
+    feed_map = {str(item.get("name")): item for item in feeds}
+    feed_summary = {}
+    for name in REQUIRED_FEEDS:
+        item = feed_map.get(name)
+        status = item.get("status") if item else "MISSING"
+        feed_summary[name] = status
+        if item is None or status not in ALLOWED_FEED_STATES[name]:
+            age = item.get("age_seconds") if item else None
+            problems.append(f"{name} status={status!r}, age_seconds={age!r}")
+
+    return problems, {
+        "contract": ticker,
+        "market_data_ready": runtime.get("market_data_ready"),
+        "official_brti_fresh": runtime.get("official_brti_fresh"),
+        "storage_status": health.get("storage_status"),
+        "feeds": feed_summary,
+    }
+
+
+last_error = None
+for attempt in range(1, 4):
+    try:
+        problems, summary = check_once()
+        print(json.dumps({"attempt": attempt, **summary}, sort_keys=True))
+        if not problems:
+            print("PASS: live Hostless service, storage, official contract, and critical feeds are ready.")
+            sys.exit(0)
+        last_error = "; ".join(problems)
+        print(f"Attempt {attempt} not ready: {last_error}", file=sys.stderr)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
+        last_error = f"{type(exc).__name__}: {exc}"
+        print(f"Attempt {attempt} probe error: {last_error}", file=sys.stderr)
+    if attempt < 3:
+        time.sleep(20)
+
+print(f"FAIL: live Hostless readiness gate failed after 3 attempts: {last_error}", file=sys.stderr)
+sys.exit(1)

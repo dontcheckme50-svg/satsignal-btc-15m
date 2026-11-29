@@ -1,0 +1,30 @@
+name: Live Hostless Readiness
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/10 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-hostless-readiness
+  cancel-in-progress: true
+
+jobs:
+  live-smoke:
+    name: Verify deployed Hostless service
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe live Hostless endpoints and critical market feeds
+        env:
+          HOSTLESS_BASE_URL: https://satsignal-v2.hostless.app
+        run: python scripts/live_hostless_smoke.py
