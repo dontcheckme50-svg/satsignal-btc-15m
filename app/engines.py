@@ -579,10 +579,19 @@ class RadarLeadershipEngine:
         classification = getattr(absorption, "classification", "")
         aligned = getattr(absorption, "aligned_response_bps", None)
         if getattr(absorption, "absorption_detected", False):
-            # Aggressor activity alone is not a lead. Only show the passive
-            # side as developing when price has actually moved against flow.
-            if aligned is not None and math.isfinite(float(aligned)) and float(aligned) < -0.10:
-                return absorption.directional_bias, "ABSORPTION_WARNING", quality
+            # Keep the aggressor visible when price is still moving with its
+            # flow, but flag weak progress. Show the passive side only after
+            # price actually moves against the aggressor; otherwise WAIT.
+            if aligned is not None and math.isfinite(float(aligned)):
+                buy_volume = float(getattr(absorption, "buy_volume_15s", 0.0) or 0.0)
+                sell_volume = float(getattr(absorption, "sell_volume_15s", 0.0) or 0.0)
+                if float(aligned) > 0.10:
+                    if buy_volume > sell_volume:
+                        return Signal.UP, "ABSORPTION_WARNING", quality
+                    if sell_volume > buy_volume:
+                        return Signal.DOWN, "ABSORPTION_WARNING", quality
+                if float(aligned) < -0.10:
+                    return absorption.directional_bias, "ABSORPTION_WARNING", quality
             return Signal.WAIT, "ABSORPTION_WARNING", quality
 
         if classification == "FLOW_ALIGNED":
