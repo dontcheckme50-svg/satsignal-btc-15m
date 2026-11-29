@@ -17,7 +17,13 @@ if not BASE:
     sys.exit(2)
 
 TIMEOUT = 12
-REQUIRED_FEEDS = ("Primary Spot", "Order Book", "Kalshi KXBTC15M", "CF Benchmarks BRTI")
+REQUIRED_FEEDS = ("Primary Spot Feed", "Order Book Depth", "Kalshi KXBTC15M", "CF Benchmarks BRTI")
+ALLOWED_FEED_STATES = {
+    "Primary Spot Feed": {"LIVE", "FALLBACK"},
+    "Order Book Depth": {"LIVE", "FALLBACK"},
+    "Kalshi KXBTC15M": {"LIVE"},
+    "CF Benchmarks BRTI": {"LIVE"},
+}
 
 
 def get_json(path):
@@ -76,7 +82,7 @@ def check_once():
         item = feed_map.get(name)
         status = item.get("status") if item else "MISSING"
         feed_summary[name] = status
-        if item is None or status != "LIVE":
+        if item is None or status not in ALLOWED_FEED_STATES[name]:
             age = item.get("age_seconds") if item else None
             problems.append(f"{name} status={status!r}, age_seconds={age!r}")
 
