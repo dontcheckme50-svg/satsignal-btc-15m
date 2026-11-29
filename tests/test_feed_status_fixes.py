@@ -24,28 +24,41 @@ def test_brti_live_status_uses_timestamp_age_not_price_equality():
     assert statuses["CF Benchmarks BRTI"] == "LIVE"
 
 
-def test_coinbase_shadow_feed_requires_confirmation_of_both_requested_channels():
+def test_coinbase_shadow_feed_requires_confirmation_of_book_trade_and_heartbeat_channels():
     confirmed = {
+        "type": "subscriptions",
+        "channels": [
+            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+            {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+        ],
+    }
+    missing_heartbeat = {
         "type": "subscriptions",
         "channels": [
             {"name": "level2", "product_ids": ["BTC-USD"]},
             {"name": "matches", "product_ids": ["BTC-USD"]},
         ],
     }
-    incomplete = {
+    missing_matches = {
         "type": "subscriptions",
-        "channels": [{"name": "level2", "product_ids": ["BTC-USD"]}],
+        "channels": [
+            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+        ],
     }
     wrong_product = {
         "type": "subscriptions",
         "channels": [
             {"name": "level2", "product_ids": ["ETH-USD"]},
             {"name": "matches", "product_ids": ["ETH-USD"]},
+            {"name": "heartbeat", "product_ids": ["ETH-USD"]},
         ],
     }
 
     assert MultiExchangeReference._coinbase_subscription_confirmed(confirmed)
-    assert not MultiExchangeReference._coinbase_subscription_confirmed(incomplete)
+    assert not MultiExchangeReference._coinbase_subscription_confirmed(missing_heartbeat)
+    assert not MultiExchangeReference._coinbase_subscription_confirmed(missing_matches)
     assert not MultiExchangeReference._coinbase_subscription_confirmed(wrong_product)
     assert not MultiExchangeReference._coinbase_subscription_confirmed({"type": "error"})
 
