@@ -571,10 +571,32 @@ class MarketDataHub:
         return ts, price, qty, data["m"]
 
     @classmethod
-    def _parse_binance_depth(cls, data):
+    def _parse_binance_depth(
+        cls, data, received_at: Optional[float] = None
+    ):
+        """Parse Binance partial depth snapshots.
+
+        Binance's partial-book stream (the configured @depth20 stream) carries
+        lastUpdateId, bids, and asks, but no exchange event timestamp. For that
+        payload only, use the local WebSocket receive time as the freshness
+        timestamp. If an exchange E/T timestamp is present, validate and use
+        it instead; never replace a malformed supplied timestamp with receipt
+        time.
+        """
         if not isinstance(data, dict):
             return None
-        ts = cls._parse_exchange_timestamp(data.get("E", data.get("T")))
+        raw_timestamp = data.get("E", data.get("T"))
+        if raw_timestamp is None:
+            update_id = data.get("lastUpdateId")
+            if (
+                isinstance(update_id, bool)
+                or not isinstance(update_id, int)
+                or update_id < 0
+            ):
+                return None
+            ts = cls._parse_exchange_timestamp(received_at)
+        else:
+            ts = cls._parse_exchange_timestamp(raw_timestamp)
         if ts is None:
             return None
         try:
@@ -747,7 +769,7 @@ class MarketDataHub:
                             if not accepted:
                                 self.mark_trade_stream_incomplete("BINANCE_SPOT")
                     elif "depth20" in stream:
-                        book = self._parse_binance_depth(data)
+                        book = self._parse_binance_depth(data, received_at=now)
                         if book is not None:
                             book_ts, bids, asks = book
                             self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT")
