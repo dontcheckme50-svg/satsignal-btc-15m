@@ -2437,14 +2437,44 @@ def test_coinbase_trade_parser_rejects_missing_exchange_timestamp():
     assert hub._parse_coinbase_match(msg, now=now) is None
 
 
+def test_binance_depth_parser_accepts_partial_book_payload_without_exchange_timestamp():
+    now = time.time()
+    partial = {
+        "lastUpdateId": 160,
+        "bids": [["89999", "1"]],
+        "asks": [["90001", "1"]],
+    }
+
+    # Binance partial depth snapshots have no E/T event timestamp; timestamp
+    # their freshness at local receipt while requiring the snapshot update ID.
+    parsed = MarketDataHub._parse_binance_depth(partial, received_at=now)
+    assert parsed is not None
+    assert parsed[0] == pytest.approx(now)
+    assert parsed[1] == [(89999.0, 1.0)]
+    assert parsed[2] == [(90001.0, 1.0)]
+
+    # A payload without exchange time or a verified receipt time is not fresh.
+    assert MarketDataHub._parse_binance_depth(partial) is None
+    assert MarketDataHub._parse_binance_depth(
+        {**partial, "lastUpdateId": True}, received_at=now
+    ) is None
+
+
 def test_binance_depth_parser_rejects_malformed_or_crossed_books():
     now = time.time()
     ts = int(now * 1000)
-    good = {"E": ts, "bids": [["89999", "1"]], "asks": [["90001", "1"]]}
+    good = {
+        "E": ts,
+        "lastUpdateId": 160,
+        "bids": [["89999", "1"]],
+        "asks": [["90001", "1"]],
+    }
     assert MarketDataHub._parse_binance_depth(good) is not None
     assert MarketDataHub._parse_binance_depth({**good, "bids": [["bad", "1"]]}) is None
     assert MarketDataHub._parse_binance_depth({**good, "asks": [["89998", "1"]]}) is None
-    assert MarketDataHub._parse_binance_depth({k: v for k, v in good.items() if k != "E"}) is None
+    assert MarketDataHub._parse_binance_depth(
+        {**good, "E": "bad"}, received_at=now
+    ) is None
 
 
 def test_short_price_history_does_not_create_rsi_volatility_or_momentum():
