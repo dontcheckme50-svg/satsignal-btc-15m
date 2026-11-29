@@ -188,3 +188,21 @@ def test_nonofficial_contract_blocks_leadership_inference():
 
     assert report.status == "BLOCKED_NON_OFFICIAL_CONTRACT"
     assert report.effective_control == Signal.WAIT
+
+
+
+def test_low_quality_confirmed_absorption_cannot_force_reversal_control():
+    report = RadarLeadershipEngine().analyze(
+        _evidence(),
+        _absorption(
+            classification="BEARISH_REVERSAL_CONFIRMED",
+            reversal_confirmed=True,
+            trade_sample_quality=0.20,
+        ),
+        _contract(),
+    )
+
+    assert report.status == "READY"
+    assert report.reversal_confirmed is False
+    assert report.effective_control == Signal.WAIT
+    assert "control is unconfirmed" in report.rationale
