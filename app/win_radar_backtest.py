@@ -37,6 +37,8 @@ def _normalise_row(row: dict) -> dict | None:
     source = str(row.get("settlement_source") or "")
     if source != OFFICIAL_SETTLEMENT_SOURCE:
         return None
+    if str(row.get("status") or "") != "READY":
+        return None
     if row.get("settled") not in (1, True, "1", "true", "TRUE"):
         return None
     outcome = str(row.get("actual_outcome") or "").upper()
