@@ -838,6 +838,92 @@ def test_brti_payload_accepts_direct_pass_through_envelope():
     assert parsed == (90000.5, now)
 
 
+def test_official_brti_rest_fallback_signs_the_documented_passthrough_path(monkeypatch):
+    hub = MarketDataHub()
+    signature_calls = []
+    monkeypatch.setattr(
+        hub,
+        "sign_kalshi",
+        lambda ts_ms, method, path: (
+            signature_calls.append((method, path)) or "test-signature"
+        ),
+    )
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self):
+            source_ts = int(time.time() * 1000)
+            return {
+                "data": {
+                    "serverTime": datetime.now(timezone.utc).isoformat(),
+                    "payload": [{"value": "90012.5", "time": source_ts}],
+                }
+            }
+
+    class FakeSession:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return FakeResponse()
+
+    session = FakeSession()
+    parsed = asyncio.run(hub._poll_official_brti_rest(session))
+
+    assert parsed[0] == 90012.5
+    assert parsed[1] <= time.time()
+    assert parsed[2] == "external-api.kalshi.com"
+    assert signature_calls == [
+        ("GET", "/trade-api/v2/cfbenchmarks/values")
+    ]
+    assert session.calls[0][0].endswith("/cfbenchmarks/values")
+    assert session.calls[0][1]["params"] == {"id": "BRTI"}
+    assert session.calls[0][1]["headers"]["KALSHI-ACCESS-SIGNATURE"] == "test-signature"
+
+
+def test_official_brti_rest_fallback_rejects_stale_or_repeated_source_values(monkeypatch):
+    hub = MarketDataHub()
+    monkeypatch.setattr(hub, "sign_kalshi", lambda *args: "test-signature")
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self):
+            return {
+                "data": {
+                    "payload": [{
+                        "value": "90012.5",
+                        "time": int((time.time() - 8.0) * 1000),
+                    }]
+                }
+            }
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            return FakeResponse()
+
+    parsed = asyncio.run(hub._poll_official_brti_rest(FakeSession()))
+
+    assert parsed[0] is None
+    assert parsed[1] is None
+    assert parsed[2] is None
+    assert any("not fresh" in item for item in parsed[3])
+
+
 @pytest.mark.parametrize("item", [
     {"value": "90000", "time": 1_799_999_000_000},
     {"value": "90000", "time": 1_800_000_010_000},
