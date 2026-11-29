@@ -325,3 +325,73 @@ def test_win_radar_rejects_nonofficial_ticker():
             up_probability=0.6, down_probability=0.4,
             signal="UP", evidence_quality=0.8, status="READY", payload={},
         )
+
+
+
+def test_win_radar_stats_weight_contracts_equally_not_observation_rows():
+    ledger = PredictionLedger()
+    ticker_a = "KXBTC15M-WEIGHT-A-" + uuid.uuid4().hex[:8]
+    ticker_b = "KXBTC15M-WEIGHT-B-" + uuid.uuid4().hex[:8]
+
+    # Contract A has three samples, deliberately more than contract B.
+    for epoch, seconds, probability in (
+        (1800001001.0, 600.0, 0.8),
+        (1800001051.0, 300.0, 0.7),
+        (1800001091.0, 60.0, 0.6),
+    ):
+        ledger.record_settlement_win_radar_observation(
+            contract_ticker=ticker_a, epoch_ts=epoch, seconds_remaining=seconds,
+            strike_price=100000.0, brti_price=100100.0,
+            up_probability=probability, down_probability=1.0-probability,
+            signal="UP", evidence_quality=0.9, status="READY", payload={},
+        )
+    ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker_b, epoch_ts=1800002001.0, seconds_remaining=60.0,
+        strike_price=100000.0, brti_price=99900.0,
+        up_probability=0.3, down_probability=0.7,
+        signal="DOWN", evidence_quality=0.9, status="READY", payload={},
+    )
+
+    ledger.settle_contract(
+        ticker_a, settlement_price=None, official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    ledger.settle_contract(
+        ticker_b, settlement_price=None, official_result="DOWN",
+        settlement_source="KALSHI_VERIFIED",
+    )
+
+    stats = ledger.get_settlement_win_radar_stats()
+    verified = stats["official_verified"]
+    assert verified["observation_level"]["settled_observations"] == 4
+    assert verified["contract_level"]["settled_contracts"] == 2
+    assert verified["contract_level"]["contracts_with_brier"] == 2
+    # Contract A mean Brier=(.04+.09+.16)/3=.096666...;
+    # Contract B Brier=.09; then each contract gets equal weight.
+    assert verified["contract_level"]["contract_mean_brier_score"] == pytest.approx(
+        (0.0966666667 + 0.09) / 2, abs=1e-6
+    )
+    assert verified["contract_level"]["latest_directional_accuracy_pct"] == 100.0
+    assert verified["checkpoint_contract_level"]["10m"]["contracts_with_brier"] == 1
+    assert verified["checkpoint_contract_level"]["5m"]["contracts_with_brier"] == 1
+    assert verified["checkpoint_contract_level"]["1m"]["contracts_with_brier"] == 2
+    assert stats["metric_policy"]["calibration_is_fitted"] is False
+
+
+def test_win_radar_contract_metrics_keep_proxy_settlements_separate():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-WEIGHT-PROXY-" + uuid.uuid4().hex[:8]
+    ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker, epoch_ts=1800003001.0, seconds_remaining=60.0,
+        strike_price=100000.0, brti_price=100100.0,
+        up_probability=0.7, down_probability=0.3,
+        signal="UP", evidence_quality=0.9, status="READY", payload={},
+    )
+    ledger.settle_contract(
+        ticker, settlement_price=100001.0, official_result=None,
+        settlement_source="SPOT_CLOSE_PROXY",
+    )
+    stats = ledger.get_settlement_win_radar_stats()
+    assert stats["official_verified"]["contract_level"]["settled_contracts"] == 0
+    assert stats["price_proxy_separate"]["contract_level"]["settled_contracts"] == 1
+    assert stats["price_proxy_separate"]["contract_level"]["calibration_eligible"] is False
