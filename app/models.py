@@ -133,6 +133,10 @@ class SettlementWinRadarReport(BaseModel):
 class RadarLeadershipReport(BaseModel):
     status: str = "INSUFFICIENT_HISTORY"
     dominant_aggressor: Signal = Signal.WAIT
+    # Early observational lead is deliberately separate from confirmed control.
+    provisional_leader: Signal = Signal.WAIT
+    leadership_state: str = "NO_CLEAR_LEADER"
+    provisional_quality: float = 0.0
     effective_control: Signal = Signal.WAIT
     up_control_score: float = 0.0
     down_control_score: float = 0.0

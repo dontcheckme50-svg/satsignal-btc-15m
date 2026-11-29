@@ -549,17 +549,60 @@ class AbsorptionReversalEngine:
 
 
 class RadarLeadershipEngine:
-    """Separates aggressive intent from demonstrated price control.
+    """Early developing-lead radar, kept separate from confirmed control.
 
-    This is an observational radar layer. It does not alter Evidence, Forecast,
-    FinalDecision, prediction locks, or execution.
+    The 15-second absorption/reversal observation can publish a provisional
+    leader before the slower 60-second evidence window is mature. It never
+    changes Evidence, Forecast, FinalDecision, prediction locks, or execution.
     """
 
     MIN_SAMPLE_QUALITY = 0.45
-    # A detector's raw reversal flag cannot override the leadership model
-    # unless its own trade/price sample is independently adequate.
+    MIN_EARLY_SAMPLE_QUALITY = 0.35
     MIN_REVERSAL_SAMPLE_QUALITY = 0.45
     MIN_CONTROL_MARGIN = 12.0
+    MIN_PROVISIONAL_MARGIN = 8.0
+
+    @staticmethod
+    def _early_read(absorption):
+        """Return (leader, state, quality) only from a usable 15s tape/price read."""
+        from app.models import Signal
+
+        quality = float(np.clip(
+            getattr(absorption, "trade_sample_quality", 0.0) or 0.0, 0.0, 1.0
+        ))
+        if (
+            getattr(absorption, "status", None) != "READY"
+            or quality < RadarLeadershipEngine.MIN_EARLY_SAMPLE_QUALITY
+        ):
+            return Signal.WAIT, "NO_CLEAR_LEADER", quality
+
+        classification = getattr(absorption, "classification", "")
+        aligned = getattr(absorption, "aligned_response_bps", None)
+        if getattr(absorption, "absorption_detected", False):
+            # Keep the aggressor visible when price is still moving with its
+            # flow, but flag weak progress. Show the passive side only after
+            # price actually moves against the aggressor; otherwise WAIT.
+            if aligned is not None and math.isfinite(float(aligned)):
+                buy_volume = float(getattr(absorption, "buy_volume_15s", 0.0) or 0.0)
+                sell_volume = float(getattr(absorption, "sell_volume_15s", 0.0) or 0.0)
+                if float(aligned) > 0.10:
+                    if buy_volume > sell_volume:
+                        return Signal.UP, "ABSORPTION_WARNING", quality
+                    if sell_volume > buy_volume:
+                        return Signal.DOWN, "ABSORPTION_WARNING", quality
+                if float(aligned) < -0.10:
+                    return absorption.directional_bias, "ABSORPTION_WARNING", quality
+            return Signal.WAIT, "ABSORPTION_WARNING", quality
+
+        if classification == "FLOW_ALIGNED":
+            buy_volume = float(getattr(absorption, "buy_volume_15s", 0.0) or 0.0)
+            sell_volume = float(getattr(absorption, "sell_volume_15s", 0.0) or 0.0)
+            if buy_volume > sell_volume and aligned is not None and float(aligned) > 0:
+                return Signal.UP, "BUILDING", quality
+            if sell_volume > buy_volume and aligned is not None and float(aligned) > 0:
+                return Signal.DOWN, "BUILDING", quality
+
+        return Signal.WAIT, "NO_CLEAR_LEADER", quality
 
     def analyze(
         self,
@@ -575,12 +618,29 @@ class RadarLeadershipEngine:
                 rationale="Leadership research requires the active official Kalshi BTC 15-minute contract.",
             )
 
+        provisional, leadership_state, provisional_quality = self._early_read(absorption)
         quality = float(np.clip(ev.flow_sample_quality, 0.0, 1.0))
         if quality < self.MIN_SAMPLE_QUALITY or not ev.momentum_30s_available:
+            if provisional != Signal.WAIT:
+                return RadarLeadershipReport(
+                    status="EARLY_READ",
+                    provisional_leader=provisional,
+                    leadership_state=leadership_state,
+                    provisional_quality=round(provisional_quality, 3),
+                    evidence_quality=round(quality, 3),
+                    absorption_state=getattr(absorption, "classification", "UNKNOWN"),
+                    rationale=(
+                        f"{provisional.value} is developing from the recent 15-second trade/price response; "
+                        "confirmed control is still waiting for the longer evidence window."
+                    ),
+                )
             return RadarLeadershipReport(
                 status="INSUFFICIENT_HISTORY",
+                leadership_state=leadership_state,
+                provisional_quality=round(provisional_quality, 3),
                 evidence_quality=round(quality, 3),
-                rationale="Insufficient verified trade-flow sample or 30-second price history; no side is declared in control.",
+                absorption_state=getattr(absorption, "classification", "UNKNOWN"),
+                rationale="No reliable early leader yet: the 15-second tape/price sample is insufficient or inconclusive, and the longer evidence window is still warming.",
             )
 
         signed_pressure = (ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0
@@ -593,8 +653,6 @@ class RadarLeadershipEngine:
             else 0.0
         )
 
-        # Aggressor flow describes intent; price response, structure and depth
-        # describe whether that intent is actually controlling the market.
         aggressor_score = 0.40 * signed_pressure + 0.60 * signed_delta
         control_score = (
             0.20 * signed_pressure
@@ -616,8 +674,6 @@ class RadarLeadershipEngine:
                 (absorption.strength / 100.0)
                 * absorption.trade_sample_quality, 0.0, 1.0
             ))
-            # A failed aggressive move reduces that side's claim to control.
-            # Only a confirmed adverse price reversal transfers control.
             if absorption.directional_bias == Signal.DOWN:
                 control_score -= 25.0 * absorption_weight
                 if reversal_confirmed:
@@ -644,22 +700,34 @@ class RadarLeadershipEngine:
             effective_control = Signal.WAIT
 
         if absorption.absorption_detected and not reversal_confirmed:
-            # Absorption proves failed progress, not that the passive side has
-            # taken control. Keep both sides unconfirmed until an adverse
-            # price response and the reversal detector's supporting evidence
-            # explicitly confirm a reversal. This is symmetric for buyers
-            # absorbed by sellers and sellers absorbed by buyers.
             effective_control = Signal.WAIT
 
+        # When the 15-second detector has a valid read, it leads the early
+        # display. Otherwise the longer score can provide a provisional read.
+        if provisional == Signal.WAIT and not absorption.absorption_detected and abs(margin) >= self.MIN_PROVISIONAL_MARGIN:
+            provisional = Signal.UP if margin > 0 else Signal.DOWN
+            leadership_state = "BUILDING"
+            provisional_quality = quality
+        if effective_control != Signal.WAIT:
+            leadership_state = "CONFIRMED"
+        elif absorption.absorption_detected and leadership_state != "ABSORPTION_WARNING":
+            leadership_state = "ABSORPTION_WARNING"
+        elif provisional == Signal.WAIT:
+            leadership_state = "NO_CLEAR_LEADER"
+
         rationale = (
-            f"{dominant_aggressor.value if dominant_aggressor != Signal.WAIT else 'No clear side'} is the dominant aggressor; "
-            f"{effective_control.value if effective_control != Signal.WAIT else 'control is unconfirmed'}. "
-            f"Control margin {margin:+.1f}; evidence quality {quality:.2f}. "
+            f"Developing leader: {provisional.value}; "
+            f"confirmed control: {effective_control.value if effective_control != Signal.WAIT else 'WAIT (control is unconfirmed)'}. "
+            f"Dominant aggressor: {dominant_aggressor.value}; control margin {margin:+.1f}; "
+            f"60s evidence quality {quality:.2f}; early sample quality {provisional_quality:.2f}. "
             f"Absorption: {absorption_state}."
         )
         return RadarLeadershipReport(
             status="READY",
             dominant_aggressor=dominant_aggressor,
+            provisional_leader=provisional,
+            leadership_state=leadership_state,
+            provisional_quality=round(provisional_quality, 3),
             effective_control=effective_control,
             up_control_score=round(up_score, 1),
             down_control_score=round(down_score, 1),

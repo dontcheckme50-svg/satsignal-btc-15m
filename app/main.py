@@ -463,7 +463,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale">Confirmed reversal snapshots vs verified Kalshi settlement: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
       <div class="rationale">Research only. Detection uses actual trades and observed spot-price response; order-book imbalance alone cannot trigger an event. Strength/confidence are heuristic scores, not calibrated probabilities. This component does not change UP/DOWN/WAIT or authorize a trade.</div>
       <div class="kv"><span>Dominant aggressor</span><span id="radar-aggressor">WAIT</span></div>
-      <div class="kv"><span>Effective market control</span><span id="radar-control">WAIT</span></div>
+      <div class="kv"><span>Developing leader (early read)</span><span id="radar-developing-leader">WAIT</span></div>
+      <div class="kv"><span>Leadership state / early quality</span><span id="radar-leadership-state">NO CLEAR LEADER</span></div>
+      <div class="kv"><span>Confirmed market control</span><span id="radar-control">WAIT</span></div>
       <div class="kv"><span>UP / DOWN control score</span><span id="radar-control-scores">--</span></div>
       <div class="kv"><span>Control margin / sample quality</span><span id="radar-control-quality">--</span></div>
       <div class="rationale" id="radar-control-rationale">Waiting for verified trade flow and price response.</div>
@@ -711,6 +713,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("ar-rationale").textContent = ar.rationale || "Waiting for market observations.";
     const leadership = d.radar_leadership || {};
     document.getElementById("radar-aggressor").textContent = leadership.dominant_aggressor || "WAIT";
+    const developing = leadership.provisional_leader || "WAIT";
+    const developingEl = document.getElementById("radar-developing-leader");
+    developingEl.textContent = developing;
+    developingEl.className = developing === "UP" || developing === "DOWN" ? "badge sig-" + developing : "badge sig-WAIT";
+    document.getElementById("radar-leadership-state").textContent = (leadership.leadership_state || "NO_CLEAR_LEADER").replaceAll("_", " ") + " · " + Math.round(Number(leadership.provisional_quality || 0) * 100) + "%";
     const control = leadership.effective_control || "WAIT";
     const controlEl = document.getElementById("radar-control");
     controlEl.textContent = control + " · " + (leadership.status || "WARMING");
@@ -721,7 +728,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       (Number(leadership.control_margin || 0) > 0 ? "+" : "") + Number(leadership.control_margin || 0).toFixed(1)
       + " / " + Math.round(Number(leadership.evidence_quality || 0) * 100) + "%";
     document.getElementById("radar-control-rationale").textContent =
-      leadership.rationale || "Waiting for verified trade flow and price response.";
+      leadership.rationale || "Waiting for early trade/price evidence; confirmed control remains separate.";
     const winRadar = d.settlement_win_radar || {};
     const winStatus = winRadar.status || "WARMING";
     const winSignal = winRadar.signal || "WAIT";
