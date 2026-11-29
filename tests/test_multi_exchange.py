@@ -671,3 +671,72 @@ async def test_websocket_receive_timeout_invalidates_old_book_and_reconnects(
     assert venue.last_book_health_ts == 0.0
     assert venue.reconnects == 1
     assert "TimeoutError" in venue.last_error
+
+
+
+@pytest.mark.asyncio
+async def test_bitstamp_order_book_recovers_after_transient_poll_failure(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    book_attempts = 0
+    poll_sleeps = 0
+
+    class FakeResponse:
+        def __init__(self, payload=None, error=None):
+            self.payload = payload
+            self.error = error
+
+        async def __aenter__(self):
+            if self.error:
+                raise self.error
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def raise_for_status(self):
+            return None
+
+        async def json(self):
+            return self.payload
+
+    class FakeSession:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def get(self, url):
+            nonlocal book_attempts
+            if "order_book" in url:
+                book_attempts += 1
+                if book_attempts == 1:
+                    return FakeResponse(error=RuntimeError("temporary order-book outage"))
+                return FakeResponse({
+                    "bids": [["90000", "1.2"], ["89999", "2.0"]],
+                    "asks": [["90010", "1.4"], ["90011", "2.0"]],
+                })
+            return FakeResponse({"last": "90005.0"})
+
+    monkeypatch.setattr(multi_exchange_module.aiohttp, "ClientSession", FakeSession)
+
+    async def stop_after_recovery(_seconds):
+        nonlocal poll_sleeps
+        poll_sleeps += 1
+        if poll_sleeps >= 2:
+            reference._running = False
+
+    monkeypatch.setattr(multi_exchange_module.asyncio, "sleep", stop_after_recovery)
+    await reference._bitstamp_poll_loop()
+
+    snapshot = reference.bitstamp.snapshot()
+    assert book_attempts == 2
+    assert reference.bitstamp.connected is True
+    assert reference.bitstamp.book_snapshot_ready is True
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["mid"] == 90005.0
+    assert reference.bitstamp.last_error is None
