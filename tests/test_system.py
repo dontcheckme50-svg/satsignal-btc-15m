@@ -260,6 +260,11 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert 'id="kalshi-vs-forecast"' in DASHBOARD_HTML
     assert 'id="forecast-research-status"' in DASHBOARD_HTML
     assert 'id="absorption-response"' in DASHBOARD_HTML
+    assert 'id="absorption-reversal-intelligence"' in DASHBOARD_HTML
+    assert 'id="ar-confirmation"' in DASHBOARD_HTML
+    assert 'id="ar-scored"' in DASHBOARD_HTML
+    assert '/api/absorption-reversal/stats' in DASHBOARD_HTML
+    assert '/api/absorption-reversal/history' not in DASHBOARD_HTML
     assert 'id="cvd-bias-score"' in DASHBOARD_HTML
     assert 'id="large-order-bias"' in DASHBOARD_HTML
     assert 'id="structure-bias"' in DASHBOARD_HTML
