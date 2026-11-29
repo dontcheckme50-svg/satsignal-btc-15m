@@ -117,6 +117,7 @@ class PredictionLedger:
                     observation_bucket BIGINT NOT NULL,
                     epoch_ts DOUBLE PRECISION NOT NULL,
                     seconds_remaining DOUBLE PRECISION NOT NULL,
+                    strike_price DOUBLE PRECISION NOT NULL,
                     classification TEXT NOT NULL,
                     signal TEXT NOT NULL CHECK (signal IN ('UP','DOWN')),
                     strength DOUBLE PRECISION NOT NULL,
@@ -499,6 +500,7 @@ class PredictionLedger:
         contract_ticker: str,
         epoch_ts: float,
         seconds_remaining: float,
+        strike_price: float,
         classification: str,
         signal: str,
         strength: float,
@@ -511,7 +513,7 @@ class PredictionLedger:
             raise ValueError("Absorption/reversal observations require an official BTC 15-minute contract")
         if signal not in ("UP", "DOWN"):
             raise ValueError("Only directional absorption hypotheses can be recorded")
-        numeric = (epoch_ts, seconds_remaining, strength, confidence)
+        numeric = (epoch_ts, seconds_remaining, strike_price, strength, confidence)
         if not all(math.isfinite(float(value)) for value in numeric):
             raise ValueError("Absorption/reversal observation contains a non-finite numeric value")
         if not 0.0 <= float(strength) <= 100.0 or not 0.0 <= float(confidence) <= 100.0:
@@ -526,15 +528,15 @@ class PredictionLedger:
             cur = conn.execute(
                 """INSERT INTO absorption_reversal_observations (
                     contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
-                    classification, signal, strength, confidence, reversal_confirmed,
-                    payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    strike_price, classification, signal, strength, confidence,
+                    reversal_confirmed, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
                 RETURNING id""",
                 (
                     contract_ticker, observation_bucket, float(epoch_ts),
-                    float(seconds_remaining), str(classification), signal,
-                    float(strength), float(confidence), int(bool(reversal_confirmed)),
+                    float(seconds_remaining), float(strike_price), str(classification),
+                    signal, float(strength), float(confidence), int(bool(reversal_confirmed)),
                     encoded,
                 ),
             )
@@ -694,17 +696,20 @@ class PredictionLedger:
                 updated += 1
 
             absorption_rows = conn.execute(
-                """SELECT id, signal FROM absorption_reversal_observations
+                """SELECT id, signal, strike_price FROM absorption_reversal_observations
                    WHERE contract_ticker = ? AND settled = 0""",
                 (contract_ticker,),
             ).fetchall()
             for observation in absorption_rows:
-                direction_correct = int(observation["signal"] == outcome)
+                observation_outcome = official_result if official_result in ("UP", "DOWN") else (
+                    "UP" if settlement_price >= float(observation["strike_price"]) else "DOWN"
+                )
+                direction_correct = int(observation["signal"] == observation_outcome)
                 conn.execute(
                     """UPDATE absorption_reversal_observations SET settled = 1,
                        settlement_source = ?, actual_outcome = ?, direction_correct = ?
                        WHERE id = ? AND settled = 0""",
-                    (settlement_source, outcome, direction_correct, observation["id"]),
+                    (settlement_source, observation_outcome, direction_correct, observation["id"]),
                 )
 
             forecast_locks = conn.execute(
