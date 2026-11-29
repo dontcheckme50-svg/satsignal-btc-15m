@@ -12,6 +12,7 @@ on:
       - "tests/test_evidence_separation.py"
       - "tests/test_feed_status_fixes.py"
       - ".github/workflows/usd-reference-safety-gate.yml"
+      - "README.md"
   workflow_dispatch:
 
 permissions:
@@ -43,6 +44,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -54,7 +57,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
       - name: Check patch whitespace
-        run: git diff --check
+        run: git diff --check "origin/${{ github.event.pull_request.base.ref }}...HEAD"
       - name: Verify official BRTI and synthetic-reference separation
         env:
           TEST_DATABASE_URL: postgresql://satsignal:satsignal-test@localhost:5432/satsignal_test?sslmode=disable
