@@ -382,3 +382,71 @@ async def test_kalshi_market_poller_fails_over_to_supported_host_after_timeout(m
     assert hub.kalshi_contract.ticker == "KXBTC15M-TEST-FAILOVER"
     assert hub.kalshi_contract.is_official_kalshi is True
     assert "via external-api.kalshi.com" in hub.kalshi_status_detail
+
+
+def test_kalshi_ticker_parser_accepts_fresh_exact_market_quotes():
+    now = 1_800_000_000.25
+    event = {
+        "type": "ticker",
+        "msg": {
+            "market_ticker": "KXBTC15M-TEST",
+            "yes_bid_dollars": "0.94",
+            "yes_ask_dollars": "0.96",
+            "no_bid_dollars": "0.04",
+            "no_ask_dollars": "0.06",
+            "ts_ms": 1_800_000_000_200,
+        },
+    }
+
+    parsed = MarketDataHub._parse_kalshi_ticker_message(
+        event, "KXBTC15M-TEST", now=now
+    )
+
+    assert parsed == (
+        "KXBTC15M-TEST",
+        1_800_000_000.2,
+        {
+            "yes_bid_dollars": 0.94,
+            "yes_ask_dollars": 0.96,
+            "no_bid_dollars": 0.04,
+            "no_ask_dollars": 0.06,
+        },
+    )
+
+
+@pytest.mark.parametrize("event, expected_ticker", [
+    ({"type": "ticker", "msg": {"market_ticker": "OTHER", "yes_bid_dollars": 0.5, "ts_ms": 1_800_000_000_000}}, "KXBTC15M-TEST"),
+    ({"type": "ticker", "msg": {"market_ticker": "KXBTC15M-TEST", "yes_bid_dollars": 0.5, "ts_ms": 1_799_999_980_000}}, "KXBTC15M-TEST"),
+    ({"type": "ticker_v2", "msg": {"market_ticker": "KXBTC15M-TEST", "yes_bid_dollars": 0.5, "ts_ms": 1_800_000_000_000}}, "KXBTC15M-TEST"),
+])
+def test_kalshi_ticker_parser_rejects_wrong_market_stale_and_unknown_channel(event, expected_ticker):
+    assert MarketDataHub._parse_kalshi_ticker_message(
+        event, expected_ticker, now=1_800_000_000.25
+    ) is None
+
+
+def test_kalshi_ticker_parser_rejects_crossed_or_invalid_quotes():
+    crossed = {
+        "type": "ticker",
+        "msg": {
+            "market_ticker": "KXBTC15M-TEST",
+            "yes_bid_dollars": 0.97,
+            "yes_ask_dollars": 0.96,
+            "ts_ms": 1_800_000_000_000,
+        },
+    }
+    invalid = {
+        "type": "ticker",
+        "msg": {
+            "market_ticker": "KXBTC15M-TEST",
+            "yes_bid_dollars": 97,
+            "ts_ms": 1_800_000_000_000,
+        },
+    }
+
+    assert MarketDataHub._parse_kalshi_ticker_message(
+        crossed, "KXBTC15M-TEST", now=1_800_000_000.25
+    ) is None
+    assert MarketDataHub._parse_kalshi_ticker_message(
+        invalid, "KXBTC15M-TEST", now=1_800_000_000.25
+    ) is None
