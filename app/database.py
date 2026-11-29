@@ -697,8 +697,12 @@ class PredictionLedger:
             }
 
         def summarize_source(items):
+            observation_metrics = summarize_observations(items)
+            # Preserve the original flat observation-level keys for existing
+            # dashboard/API consumers while exposing the new explicit groups.
             return {
-                "observation_level": summarize_observations(items),
+                **observation_metrics,
+                "observation_level": observation_metrics,
                 "contract_level": summarize_contracts(items),
                 "checkpoint_contract_level": {
                     "10m": summarize_checkpoint(items, 540.0, 660.0),
