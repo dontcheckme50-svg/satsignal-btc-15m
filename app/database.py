@@ -811,6 +811,34 @@ class PredictionLedger:
                     (settlement_source, observation_outcome, direction_correct, observation["id"]),
                 )
 
+            win_radar_rows = conn.execute(
+                """SELECT id, signal, up_probability FROM settlement_win_radar_observations
+                   WHERE contract_ticker = ? AND settled = 0""",
+                (contract_ticker,),
+            ).fetchall()
+            for observation in win_radar_rows:
+                actual_up = 1.0 if official_result == "UP" else 0.0 if official_result == "DOWN" else (
+                    1.0 if settlement_price >= float(
+                        conn.execute(
+                            "SELECT strike_price FROM settlement_win_radar_observations WHERE id = ?",
+                            (observation["id"],),
+                        ).fetchone()["strike_price"]
+                    ) else 0.0
+                )
+                actual_outcome_for_radar = "UP" if actual_up == 1.0 else "DOWN"
+                direction_correct = (
+                    None if observation["signal"] == "WAIT"
+                    else int(observation["signal"] == actual_outcome_for_radar)
+                )
+                brier = (float(observation["up_probability"]) - actual_up) ** 2
+                conn.execute(
+                    """UPDATE settlement_win_radar_observations SET settled = 1,
+                       settlement_source = ?, actual_outcome = ?, direction_correct = ?,
+                       brier_score = ? WHERE id = ? AND settled = 0""",
+                    (settlement_source, actual_outcome_for_radar, direction_correct,
+                     brier, observation["id"]),
+                )
+
             forecast_locks = conn.execute(
                 "SELECT * FROM forecast_locks WHERE contract_ticker = ? AND settled = 0",
                 (contract_ticker,),
