@@ -398,3 +398,24 @@ def test_win_radar_contract_metrics_keep_proxy_settlements_separate():
     assert stats["official_verified"]["contract_level"]["settled_contracts"] == 0
     assert stats["price_proxy_separate"]["contract_level"]["settled_contracts"] == 1
     assert stats["price_proxy_separate"]["contract_level"]["calibration_eligible"] is False
+
+
+def test_win_radar_backtest_rows_include_ready_status():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-BACKTEST-STATUS-" + uuid.uuid4().hex[:8]
+    ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker, epoch_ts=1800004001.0, seconds_remaining=600.0,
+        strike_price=100000.0, brti_price=100100.0,
+        up_probability=0.7, down_probability=0.3,
+        signal="UP", evidence_quality=0.9, status="READY", payload={},
+    )
+    ledger.settle_contract(
+        ticker, settlement_price=None, official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+
+    rows = ledger.get_settlement_win_radar_backtest_rows()
+    matching = [row for row in rows if row["contract_ticker"] == ticker]
+    assert len(matching) == 1
+    assert matching[0]["status"] == "READY"
+    assert matching[0]["settlement_source"] == "KALSHI_VERIFIED"
