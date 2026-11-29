@@ -708,7 +708,7 @@ class RadarLeadershipEngine:
 
         rationale = (
             f"Developing leader: {provisional.value}; "
-            f"confirmed control: {effective_control.value}. "
+            f"confirmed control: {effective_control.value if effective_control != Signal.WAIT else 'WAIT (control is unconfirmed)'}. "
             f"Dominant aggressor: {dominant_aggressor.value}; control margin {margin:+.1f}; "
             f"60s evidence quality {quality:.2f}; early sample quality {provisional_quality:.2f}. "
             f"Absorption: {absorption_state}."
