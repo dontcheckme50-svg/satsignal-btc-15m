@@ -126,3 +126,21 @@ def test_win_radar_filters_history_before_active_contract_open():
     assert report.status == "READY"
     assert report.observation_count == 61
     assert report.signal == Signal.UP
+
+
+
+def test_win_radar_waits_when_strike_advantage_is_small_relative_to_remaining_risk():
+    flat_history = [(float(ts), 100000.0 + (0.01 * (ts - 1540))) for ts in range(1540, 1601)]
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(seconds_remaining=600.0),
+        brti_observations=flat_history,
+        official_brti_price=100001.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.80,
+    )
+
+    assert report.status == "READY"
+    assert report.signal == Signal.WAIT
+    assert report.up_probability < 0.58
+    assert report.down_probability < 0.58
