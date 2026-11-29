@@ -421,9 +421,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Official BRTI / strike</span><span id="win-radar-prices">--</span></div>
       <div class="kv"><span>Distance / expected remaining move</span><span id="win-radar-risk">--</span></div>
       <div class="kv"><span>BRTI trend (15s / 60s)</span><span id="win-radar-trend">--</span></div>
-      <div class="kv"><span>Data quality / evidence quality</span><span id="win-radar-quality">--</span></div>
+      <div class="kv"><span>Evidence quality</span><span id="win-radar-quality">--</span></div>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
-      <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are model estimates, not calibrated until verified settlements are scored.</div>
+      <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are uncalibrated model estimates. Verified Kalshi settlements are recorded separately to measure accuracy and Brier score.</div>
     </div>
     <div class="card">
       <h3>Order Flow & Microstructure</h3>
@@ -734,7 +734,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("win-radar-trend").textContent =
       winNum(winRadar.trend_15s_bps, 3) + " / " + winNum(winRadar.trend_60s_bps, 3) + " bps";
     document.getElementById("win-radar-quality").textContent =
-      Math.round(Number(winRadar.confidence || 0)) + "% / " + Math.round(Number(winRadar.evidence_quality || 0) * 100) + "%";
+      Math.round(Number(winRadar.evidence_quality || 0) * 100) + "%";
     document.getElementById("win-radar-rationale").textContent =
       winRadar.rationale || "Waiting for official BRTI observations.";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
