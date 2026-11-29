@@ -418,6 +418,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale">Hypothesis snapshots vs verified Kalshi settlement: <span id="ar-scored">Awaiting settlements</span></div>
       <div class="rationale">Confirmed reversal snapshots vs verified Kalshi settlement: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
       <div class="rationale">Research only. Detection uses actual trades and observed spot-price response; order-book imbalance alone cannot trigger an event. Strength/confidence are heuristic scores, not calibrated probabilities. This component does not change UP/DOWN/WAIT or authorize a trade.</div>
+      <div class="kv"><span>Dominant aggressor</span><span id="radar-aggressor">WAIT</span></div>
+      <div class="kv"><span>Effective market control</span><span id="radar-control">WAIT</span></div>
+      <div class="kv"><span>UP / DOWN control score</span><span id="radar-control-scores">--</span></div>
+      <div class="kv"><span>Control margin / sample quality</span><span id="radar-control-quality">--</span></div>
+      <div class="rationale" id="radar-control-rationale">Waiting for verified trade flow and price response.</div>
     </div>
   </div>
   <div class="grid">
@@ -660,6 +665,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? `CONFIRMED — ${ar.reversal_signal}`
       : ar.reversal_watch ? "WATCH — waiting for price confirmation" : "NOT CONFIRMED";
     document.getElementById("ar-rationale").textContent = ar.rationale || "Waiting for market observations.";
+    const leadership = d.radar_leadership || {};
+    document.getElementById("radar-aggressor").textContent = leadership.dominant_aggressor || "WAIT";
+    const control = leadership.effective_control || "WAIT";
+    const controlEl = document.getElementById("radar-control");
+    controlEl.textContent = control + " · " + (leadership.status || "WARMING");
+    controlEl.className = control === "UP" || control === "DOWN" ? "badge sig-" + control : "badge sig-WAIT";
+    document.getElementById("radar-control-scores").textContent =
+      Number(leadership.up_control_score || 0).toFixed(1) + " / " + Number(leadership.down_control_score || 0).toFixed(1);
+    document.getElementById("radar-control-quality").textContent =
+      (Number(leadership.control_margin || 0) > 0 ? "+" : "") + Number(leadership.control_margin || 0).toFixed(1)
+      + " / " + Math.round(Number(leadership.evidence_quality || 0) * 100) + "%";
+    document.getElementById("radar-control-rationale").textContent =
+      leadership.rationale || "Waiting for verified trade flow and price response.";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
