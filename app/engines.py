@@ -556,6 +556,9 @@ class RadarLeadershipEngine:
     """
 
     MIN_SAMPLE_QUALITY = 0.45
+    # A detector's raw reversal flag cannot override the leadership model
+    # unless its own trade/price sample is independently adequate.
+    MIN_REVERSAL_SAMPLE_QUALITY = 0.45
     MIN_CONTROL_MARGIN = 12.0
 
     def analyze(
@@ -605,7 +608,10 @@ class RadarLeadershipEngine:
         reversal_confirmed = False
         if absorption.status == "READY" and absorption.absorption_detected:
             absorption_state = absorption.classification
-            reversal_confirmed = bool(absorption.reversal_confirmed)
+            reversal_confirmed = bool(
+                absorption.reversal_confirmed
+                and absorption.trade_sample_quality >= self.MIN_REVERSAL_SAMPLE_QUALITY
+            )
             absorption_weight = float(np.clip(
                 (absorption.strength / 100.0)
                 * absorption.trade_sample_quality, 0.0, 1.0
