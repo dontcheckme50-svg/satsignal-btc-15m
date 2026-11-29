@@ -751,9 +751,21 @@ class MarketDataHub:
     async def _run_binance_ws(self) -> None:
         async with websockets.connect(settings.binance_ws_url, ping_interval=20, open_timeout=8) as ws:
             self.mark_trade_stream_connected("BINANCE_SPOT")
+            loop = asyncio.get_running_loop()
+            last_valid_trade_mono = loop.time()
+            silence_limit = max(1.0, float(settings.stale_feed_threshold_sec))
             try:
-                async for raw in ws:
-                    if not self._running: break
+                while self._running:
+                    try:
+                        raw = await asyncio.wait_for(
+                            ws.recv(), timeout=silence_limit
+                        )
+                    except asyncio.TimeoutError as exc:
+                        raise RuntimeError(
+                            "Binance WebSocket produced no frames before the feed-silence deadline"
+                        ) from exc
+                    if raw is None:
+                        raise RuntimeError("Binance WebSocket closed")
                     payload = json.loads(raw)
                     stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
                     if "aggTrade" in stream:
@@ -766,13 +778,28 @@ class MarketDataHub:
                             accepted = self.ingest_trade(
                                 trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT"
                             )
-                            if not accepted:
+                            if accepted:
+                                last_valid_trade_mono = loop.time()
+                            else:
                                 self.mark_trade_stream_incomplete("BINANCE_SPOT")
                     elif "depth20" in stream:
                         book = self._parse_binance_depth(data, received_at=now)
                         if book is not None:
                             book_ts, bids, asks = book
                             self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT")
+
+                    # A depth-only connection is not a healthy primary spot
+                    # feed. If the book is still moving but valid aggregate
+                    # trades stop arriving, close this socket so the existing
+                    # Coinbase fallback can take over instead of leaving the
+                    # displayed spot price stale indefinitely.
+                    trade_silence = loop.time() - last_valid_trade_mono
+                    if trade_silence > silence_limit:
+                        self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                        raise RuntimeError(
+                            "Binance aggregate-trade stream is silent/stale "
+                            f"({trade_silence:.2f}s without a valid trade)"
+                        )
             finally:
                 self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
