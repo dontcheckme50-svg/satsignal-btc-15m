@@ -410,7 +410,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>BRTI trend (15s / 60s)</span><span id="win-radar-trend">--</span></div>
       <div class="kv"><span>Confidence / evidence quality</span><span id="win-radar-quality">--</span></div>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
-      <div class="rationale">Independent settlement-outcome research. Uses official BRTI, strike distance, remaining time and BRTI movement only. Does not read buying/selling pressure, trades, CVD, order book, or change Engine E/F decisions. Probabilities are model estimates, not calibrated until verified settlements are scored.</div>
+      <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are model estimates, not calibrated until verified settlements are scored.</div>
     </div>
     <div class="card">
       <h3>Order Flow & Microstructure</h3>
