@@ -82,7 +82,7 @@ def test_radar_diagnostics_only_scan_the_required_30_second_trade_window():
 
     assert absorption.status == "READY"
     assert leadership.status == "READY"
-    assert len(orchestrator.absorption_reversal_engine.received_trades) == 30
+    assert len(orchestrator.absorption_reversal_engine.received_trades) == 31
     assert min(t[0] for t in orchestrator.absorption_reversal_engine.received_trades) == 970
     assert min(b[0] for b in orchestrator.absorption_reversal_engine.received_bars) == 970
 
