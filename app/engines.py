@@ -632,9 +632,12 @@ class RadarLeadershipEngine:
         else:
             effective_control = Signal.WAIT
 
-        if absorption.absorption_detected and not reversal_confirmed and effective_control == dominant_aggressor:
-            # Absorption watch is a warning, not proof that the passive side
-            # has taken control. Do not let an aggression-only score win.
+        if absorption.absorption_detected and not reversal_confirmed:
+            # Absorption proves failed progress, not that the passive side has
+            # taken control. Keep both sides unconfirmed until an adverse
+            # price response and the reversal detector's supporting evidence
+            # explicitly confirm a reversal. This is symmetric for buyers
+            # absorbed by sellers and sellers absorbed by buyers.
             effective_control = Signal.WAIT
 
         rationale = (
