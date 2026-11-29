@@ -159,6 +159,12 @@ def test_http_dashboard_and_health_endpoints():
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["trading_mode"] == "paper"
+    ar_stats = client.get("/api/absorption-reversal/stats")
+    assert ar_stats.status_code == 200
+    assert "confirmed_reversal_accuracy_pct" in ar_stats.json()
+    ar_history = client.get("/api/absorption-reversal/history?limit=5")
+    assert ar_history.status_code == 200
+    assert "observations" in ar_history.json()
 
 
 def test_synthetic_contracts_are_not_scored(tmp_path):
@@ -174,6 +180,7 @@ def test_synthetic_contracts_are_not_scored(tmp_path):
     snapshot = orchestrator.evaluate_once(now=now, record_to_db=True)
     assert snapshot is not None
     assert snapshot.contract.is_official_kalshi is False
+    assert snapshot.absorption_reversal.status == "BLOCKED_NON_OFFICIAL_CONTRACT"
     assert snapshot.final.signal == Signal.WAIT
     assert "official Kalshi contract" in snapshot.final.rationale
     assert ledger.get_recent_predictions() == []
@@ -264,7 +271,7 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert 'id="ar-confirmation"' in DASHBOARD_HTML
     assert 'id="ar-scored"' in DASHBOARD_HTML
     assert '/api/absorption-reversal/stats' in DASHBOARD_HTML
-    assert '/api/absorption-reversal/history' not in DASHBOARD_HTML
+    assert 'fetchAbsorptionReversalStats' in DASHBOARD_HTML
     assert 'id="cvd-bias-score"' in DASHBOARD_HTML
     assert 'id="large-order-bias"' in DASHBOARD_HTML
     assert 'id="structure-bias"' in DASHBOARD_HTML
