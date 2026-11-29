@@ -380,13 +380,18 @@ class AbsorptionReversalEngine:
             try:
                 ts, _price, volume, buyer_is_maker = trade
                 ts, volume = float(ts), float(volume)
+                # Trade-side polarity must be explicit. Coercing None, strings,
+                # or integers with bool() can silently turn unknown feed data
+                # into aggressive buying/selling and corrupt absorption labels.
+                if not isinstance(buyer_is_maker, bool):
+                    continue
                 if (
                     contract.open_timestamp <= ts <= now
                     and window_start <= ts <= now
                     and math.isfinite(ts) and math.isfinite(volume)
                     and volume > 0
                 ):
-                    valid_trades.append((ts, volume, bool(buyer_is_maker)))
+                    valid_trades.append((ts, volume, buyer_is_maker))
             except (TypeError, ValueError, IndexError, OverflowError):
                 continue
 
