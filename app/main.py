@@ -132,7 +132,30 @@ async def get_prediction():
 async def get_engines():
     if orchestrator.latest_snapshot is None: return {"status": "warming_up"}
     s = orchestrator.latest_snapshot
-    return {"summary": s.engines.model_dump(), "evidence": s.evidence.model_dump(), "weakness": s.weakness.model_dump(), "absorption_reversal": s.absorption_reversal.model_dump(), "regime": s.regime.model_dump(), "early": s.early.model_dump(), "final": s.final.model_dump(), "forecast": s.forecast.model_dump()}
+    return {"summary": s.engines.model_dump(), "evidence": s.evidence.model_dump(), "weakness": s.weakness.model_dump(), "absorption_reversal": s.absorption_reversal.model_dump(), "radar_leadership": s.radar_leadership.model_dump(), "regime": s.regime.model_dump(), "early": s.early.model_dump(), "final": s.final.model_dump(), "forecast": s.forecast.model_dump()}
+
+@app.get("/api/radar/leadership")
+async def get_radar_leadership():
+    if orchestrator.latest_snapshot is None:
+        return {"status": "warming_up", "leadership": None}
+    snap = orchestrator.latest_snapshot
+    return {
+        "contract_ticker": snap.contract.ticker,
+        "seconds_remaining": snap.contract.seconds_remaining,
+        "leadership": snap.radar_leadership.model_dump(),
+        "aggression": {
+            "buying_pressure_pct": snap.evidence.buying_pressure_pct,
+            "selling_pressure_pct": snap.evidence.selling_pressure_pct,
+            "trade_delta_60s": snap.evidence.trade_delta_60s,
+        },
+        "price_response": {
+            "momentum_score": snap.evidence.momentum_score,
+            "structure_bias": snap.evidence.structure_bias,
+            "orderbook_imbalance": snap.evidence.orderbook_imbalance,
+        },
+        "absorption_reversal": snap.absorption_reversal.model_dump(),
+    }
+
 
 @app.get("/api/forecast")
 async def get_forecast():
