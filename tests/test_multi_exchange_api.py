@@ -151,4 +151,3 @@ def test_absorption_reversal_stats_api_returns_ledger_cohorts(monkeypatch):
     payload = asyncio.run(main.get_absorption_reversal_stats())
 
     assert payload == expected
-
