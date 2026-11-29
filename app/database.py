@@ -580,14 +580,19 @@ class PredictionLedger:
                 "SELECT COUNT(*) AS count FROM absorption_reversal_observations"
             ).fetchone()
             rows = conn.execute(
-                """SELECT signal, reversal_confirmed, direction_correct
+                """SELECT signal, reversal_confirmed, direction_correct, settlement_source
                    FROM absorption_reversal_observations
                    WHERE settled = 1 AND direction_correct IS NOT NULL"""
             ).fetchall()
-        directional = list(rows)
+        all_settled = list(rows)
+        # Official-accuracy figures use only verified Kalshi outcomes. Proxy
+        # grades are retained separately and never mixed into that cohort.
+        directional = [row for row in all_settled if row["settlement_source"] == "KALSHI_VERIFIED"]
+        proxy = [row for row in all_settled if row["settlement_source"] != "KALSHI_VERIFIED"]
         confirmed = [row for row in directional if bool(row["reversal_confirmed"])]
         correct = sum(int(row["direction_correct"]) for row in directional)
         confirmed_correct = sum(int(row["direction_correct"]) for row in confirmed)
+        proxy_correct = sum(int(row["direction_correct"]) for row in proxy)
         return {
             "observations_total": int(total_row["count"] or 0),
             "directional_scored": len(directional),
@@ -598,6 +603,10 @@ class PredictionLedger:
             "confirmed_reversals_correct": confirmed_correct,
             "confirmed_reversals_incorrect": len(confirmed) - confirmed_correct,
             "confirmed_reversal_accuracy_pct": round(confirmed_correct / len(confirmed) * 100.0, 2) if confirmed else None,
+            "price_proxy_scored": len(proxy),
+            "price_proxy_correct": proxy_correct,
+            "price_proxy_incorrect": len(proxy) - proxy_correct,
+            "price_proxy_accuracy_pct": round(proxy_correct / len(proxy) * 100.0, 2) if proxy else None,
         }
 
     def record_trade(self, tr: TradeRecord) -> int:
