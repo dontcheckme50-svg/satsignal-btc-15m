@@ -2571,6 +2571,7 @@ def test_binance_depth_parser_rejects_malformed_or_crossed_books():
 
 def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(monkeypatch):
     from types import SimpleNamespace
+    import json
     import app.feeds as feeds_module
 
     hub = MarketDataHub()
