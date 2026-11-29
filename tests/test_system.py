@@ -223,11 +223,14 @@ def test_kalshi_parallel_failover_ignores_one_host_http_error_when_other_is_vali
     requested_hosts = []
 
     class FakeResponse:
-        def __init__(self, status, payload=None):
+        def __init__(self, status, payload=None, delay=0.0):
             self.status = status
             self.payload = payload
+            self.delay = delay
 
         async def __aenter__(self):
+            if self.delay:
+                await asyncio.sleep(self.delay)
             return self
 
         async def __aexit__(self, *args):
@@ -244,8 +247,10 @@ def test_kalshi_parallel_failover_ignores_one_host_http_error_when_other_is_vali
             host = url.split("://", 1)[-1].split("/", 1)[0]
             requested_hosts.append(host)
             if host == "external-api.kalshi.com":
-                return FakeResponse(503)
-            return FakeResponse(200, _kalshi_active_market_payload(time.time()))
+                return FakeResponse(503, delay=0.0)
+            return FakeResponse(
+                200, _kalshi_active_market_payload(time.time()), delay=0.02
+            )
 
     contract, received_ts, detail, ok = asyncio.run(
         hub._fetch_active_kalshi_contract(
