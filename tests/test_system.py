@@ -2453,6 +2453,12 @@ def test_binance_depth_parser_accepts_partial_book_payload_without_exchange_time
     assert parsed[1] == [(89999.0, 1.0)]
     assert parsed[2] == [(90001.0, 1.0)]
 
+    hub = MarketDataHub()
+    assert hub.ingest_book(parsed[0], parsed[1], parsed[2], source="BINANCE_SPOT") is True
+    assert hub.last_book_source == "BINANCE_SPOT"
+    assert hub.bids == [(89999.0, 1.0)]
+    assert hub.asks == [(90001.0, 1.0)]
+
     # A payload without exchange time or a verified receipt time is not fresh.
     assert MarketDataHub._parse_binance_depth(partial) is None
     assert MarketDataHub._parse_binance_depth(
