@@ -272,18 +272,24 @@ class MultiExchangeReference:
 
     async def _coinbase_loop(self):
         url = "wss://ws-feed.exchange.coinbase.com"
-        subscribe = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["level2", "matches"]}
+        subscribe = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["level2", "matches", "heartbeat"]}
         while self._running:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
                     await ws.send(json.dumps(subscribe))
                     self.coinbase.connected = False
-                    self.coinbase.last_error = "Awaiting Coinbase subscription confirmation"
-                    async for raw in ws:
-                        if not self._running:
-                            break
+                    self.coinbase.book_snapshot_ready = False
+                    self.coinbase.last_book_health_ts = 0.0
+                    self.coinbase.bids.clear()
+                    self.coinbase.asks.clear()
+                    self.coinbase.last_error = "Awaiting Coinbase level2/matches/heartbeat subscription confirmation"
+                    while self._running:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=7.0)
+                        if raw is None:
+                            raise RuntimeError("Coinbase WebSocket closed")
                         msg = json.loads(raw)
                         now = time.time()
+                        self.coinbase.last_message_ts = now
                         typ = msg.get("type")
                         if typ == "subscriptions":
                             if not self._coinbase_subscription_confirmed(msg):
@@ -292,32 +298,61 @@ class MultiExchangeReference:
                             self.coinbase.last_error = None
                         elif typ == "error":
                             raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
+                        elif typ == "heartbeat" and msg.get("product_id") == "BTC-USD":
+                            if self.coinbase.connected and self.coinbase.book_snapshot_ready:
+                                self.coinbase.last_book_health_ts = now
                         elif typ == "snapshot" and msg.get("product_id") == "BTC-USD":
-                            self.coinbase.bids.clear()
-                            self.coinbase.asks.clear()
-                            valid_levels = 0
+                            bids, asks = {}, {}
                             for price, qty in msg.get("bids", []):
-                                before = len(self.coinbase.bids)
-                                self.coinbase.update_level("bid", float(price), float(qty))
-                                valid_levels += int(len(self.coinbase.bids) > before)
+                                try:
+                                    p, q = float(price), float(qty)
+                                except (TypeError, ValueError, OverflowError):
+                                    continue
+                                if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0:
+                                    bids[p] = q
                             for price, qty in msg.get("asks", []):
-                                before = len(self.coinbase.asks)
-                                self.coinbase.update_level("ask", float(price), float(qty))
-                                valid_levels += int(len(self.coinbase.asks) > before)
-                            if valid_levels:
+                                try:
+                                    p, q = float(price), float(qty)
+                                except (TypeError, ValueError, OverflowError):
+                                    continue
+                                if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0:
+                                    asks[p] = q
+                            if bids and asks and max(bids) < min(asks):
+                                self.coinbase.bids = bids
+                                self.coinbase.asks = asks
+                                self.coinbase.book_snapshot_ready = True
                                 self.coinbase.last_book_ts = now
+                                self.coinbase.last_book_health_ts = now
+                            else:
+                                self.coinbase.last_error = "Coinbase returned a missing/malformed/crossed BTC-USD snapshot"
                         elif typ == "l2update" and msg.get("product_id") == "BTC-USD":
+                            if not self.coinbase.book_snapshot_ready:
+                                self.coinbase.last_error = "Received Coinbase l2update before BTC-USD level2 snapshot"
+                                continue
                             valid_changes = 0
-                            for side, price, qty in msg.get("changes", []):
+                            for change in msg.get("changes", []):
+                                if not isinstance(change, (list, tuple)) or len(change) != 3:
+                                    continue
+                                side, price, qty = change
                                 try:
                                     price, qty = float(price), float(qty)
-                                except (TypeError, ValueError):
+                                except (TypeError, ValueError, OverflowError):
                                     continue
-                                if math.isfinite(price) and price > 0 and math.isfinite(qty):
+                                if (
+                                    str(side or "").lower() in ("buy", "sell")
+                                    and math.isfinite(price) and price > 0
+                                    and math.isfinite(qty)
+                                ):
                                     self.coinbase.update_level(side, price, qty)
                                     valid_changes += 1
                             if valid_changes:
-                                self.coinbase.last_book_ts = now
+                                bids = [p for p, q in self.coinbase.bids.items() if q > 0]
+                                asks = [p for p, q in self.coinbase.asks.items() if q > 0]
+                                if bids and asks and max(bids) < min(asks):
+                                    self.coinbase.last_book_ts = now
+                                    self.coinbase.last_book_health_ts = now
+                                else:
+                                    self.coinbase.last_error = "Coinbase level2 update produced an invalid/crossed book"
                         elif typ == "match" and msg.get("product_id") == "BTC-USD":
                             p, q = float(msg["price"]), float(msg["size"])
                             # Coinbase match side is maker-side; invert to aggressor side.
@@ -327,12 +362,16 @@ class MultiExchangeReference:
                 raise
             except Exception as exc:
                 self.coinbase.connected = False
+                self.coinbase.book_snapshot_ready = False
+                self.coinbase.last_book_health_ts = 0.0
                 self.coinbase.last_error = f"{type(exc).__name__}: {exc}"
                 self.coinbase.reconnects += 1
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
                     self.coinbase.connected = False
+                    self.coinbase.book_snapshot_ready = False
+                    self.coinbase.last_book_health_ts = 0.0
                     self.coinbase.last_error = "WebSocket closed cleanly; reconnecting"
                     self.coinbase.reconnects += 1
                     await asyncio.sleep(1.5)
