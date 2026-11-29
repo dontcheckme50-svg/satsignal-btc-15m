@@ -66,6 +66,68 @@ class PredictorOrchestrator:
         self._engine_f_lock_candidate = Signal.WAIT
         self._engine_f_lock_candidate_count = 0
 
+    def _analyze_radar_diagnostics(
+        self,
+        now: float,
+        contract: ContractInfo,
+        spot_age_sec: Optional[float],
+        observed_bars: List[tuple],
+    ):
+        """Run bounded, fail-open radar diagnostics without risking core signals."""
+        # The detector needs two adjacent 15-second windows only. Avoid copying
+        # and rescanning the entire 50,000-trade feed buffer on every cycle.
+        cutoff = now - (2.0 * self.absorption_reversal_engine.WINDOW_SECONDS)
+        recent_trades = []
+        for trade in reversed(self.hub.trades):
+            try:
+                trade_ts = float(trade[0])
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
+            if trade_ts < cutoff:
+                break
+            if trade_ts <= now:
+                recent_trades.append(trade)
+        recent_trades.reverse()
+        recent_bars = [bar for bar in observed_bars if bar[0] >= cutoff]
+
+        started = time.perf_counter()
+        try:
+            absorption = self.absorption_reversal_engine.analyze(
+                now=now,
+                contract=contract,
+                trades=recent_trades,
+                bars_1s=recent_bars,
+                spot_age_sec=spot_age_sec,
+            )
+        except Exception as exc:
+            self.radar_absorption_errors = getattr(self, "radar_absorption_errors", 0) + 1
+            logger.exception("Radar absorption diagnostic failed; core radar cycle continues")
+            absorption = AbsorptionReversalReport(
+                status="UNAVAILABLE",
+                classification="UNAVAILABLE",
+                rationale=f"Diagnostic error isolated: {type(exc).__name__}",
+            )
+        self.last_radar_absorption_duration_ms = round(
+            (time.perf_counter() - started) * 1000.0, 3
+        )
+
+        started = time.perf_counter()
+        try:
+            leadership = self.radar_leadership_engine.analyze(
+                self._current_evidence_for_radar, absorption, contract
+            )
+        except Exception as exc:
+            self.radar_leadership_errors = getattr(self, "radar_leadership_errors", 0) + 1
+            logger.exception("Radar leadership diagnostic failed; core radar cycle continues")
+            leadership = RadarLeadershipReport(
+                status="UNAVAILABLE",
+                rationale=f"Diagnostic error isolated: {type(exc).__name__}",
+            )
+        self.last_radar_leadership_duration_ms = round(
+            (time.perf_counter() - started) * 1000.0, 3
+        )
+        return absorption, leadership
+
     def _fresh_kalshi_yes_probability(
         self, contract: ContractInfo, now: float
     ) -> Optional[float]:
@@ -345,16 +407,15 @@ class PredictorOrchestrator:
         # Independent research: compare 15s aggressive trade flow with the
         # observed spot-price response and the preceding 15s trend. This
         # report is diagnostic only and is not supplied to Engine E/F scoring.
-        absorption_reversal = self.absorption_reversal_engine.analyze(
-            now=ts,
-            contract=new_contract,
-            trades=list(self.hub.trades),
-            bars_1s=observed_bars,
-            spot_age_sec=spot_age,
-        )
-        radar_leadership = self.radar_leadership_engine.analyze(
-            ev, absorption_reversal, new_contract
-        )
+        # Keep diagnostic work bounded to the detector's two 15-second
+        # windows and isolate its failures from the core prediction pipeline.
+        self._current_evidence_for_radar = ev
+        try:
+            absorption_reversal, radar_leadership = self._analyze_radar_diagnostics(
+                ts, new_contract, spot_age, observed_bars
+            )
+        finally:
+            self._current_evidence_for_radar = None
         if (
             record_to_db
             and new_contract.is_official_kalshi
@@ -726,6 +787,10 @@ class PredictorOrchestrator:
             "last_cycle_success_ts": self.last_cycle_success_ts,
             "last_cycle_age_seconds": cycle_age,
             "last_cycle_duration_seconds": self.last_cycle_duration_sec,
+            "radar_absorption_duration_ms": getattr(self, "last_radar_absorption_duration_ms", None),
+            "radar_leadership_duration_ms": getattr(self, "last_radar_leadership_duration_ms", None),
+            "radar_absorption_errors": getattr(self, "radar_absorption_errors", 0),
+            "radar_leadership_errors": getattr(self, "radar_leadership_errors", 0),
             "last_cycle_error": self.last_cycle_error,
             "consecutive_cycle_errors": self.consecutive_cycle_errors,
             "total_cycle_errors": self.total_cycle_errors,
