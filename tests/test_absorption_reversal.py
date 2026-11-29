@@ -125,6 +125,21 @@ def test_adverse_price_move_without_prior_aligned_trend_is_not_a_confirmed_rever
     assert report.aligned_response_bps < -0.5
 
 
+def test_unknown_trade_side_is_excluded_instead_of_counted_as_aggressive_buying():
+    now, trades, bars = _market_case(flow_direction=1, recent_move=0.0)
+    trades[0] = (trades[0][0], trades[0][1], trades[0][2], None)
+
+    report = AbsorptionReversalEngine().analyze(
+        now, _contract(), trades, bars, spot_age_sec=0.2
+    )
+
+    assert report.status == "READY"
+    assert report.trade_count_15s == 11
+    assert report.buy_volume_15s == pytest.approx(0.11)
+    assert report.sell_volume_15s == pytest.approx(0.0)
+    assert report.classification == "BUYER_ABSORPTION"
+
+
 def test_price_following_aggressive_flow_is_not_absorption():
     now, trades, bars = _market_case(flow_direction=1, recent_move=2.0)
     report = AbsorptionReversalEngine().analyze(
