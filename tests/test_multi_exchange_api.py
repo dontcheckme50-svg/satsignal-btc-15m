@@ -104,3 +104,51 @@ def test_dashboard_renders_live_radar_leadership_fields():
         assert f'id="{element_id}"' in DASHBOARD_HTML
     assert "d.radar_leadership" in DASHBOARD_HTML
     assert "d.absorption_reversal" in DASHBOARD_HTML
+
+def test_absorption_reversal_history_api_forwards_limit_and_contract_filter(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.main as main
+
+    calls = []
+    expected = [{"contract_ticker": "KXBTC15M-API-HISTORY", "payload": {"status": "READY"}}]
+
+    def get_history(limit, contract_ticker):
+        calls.append((limit, contract_ticker))
+        return expected
+
+    monkeypatch.setattr(main, "ledger", SimpleNamespace(get_absorption_reversal_history=get_history))
+    payload = asyncio.run(
+        main.get_absorption_reversal_history(limit=25, contract_ticker="KXBTC15M-API-HISTORY")
+    )
+
+    assert payload == {"observations": expected}
+    assert calls == [(25, "KXBTC15M-API-HISTORY")]
+
+
+def test_absorption_reversal_stats_api_returns_ledger_cohorts(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import app.main as main
+
+    expected = {
+        "observations_total": 12,
+        "directional_scored": 4,
+        "directional_correct": 3,
+        "directional_incorrect": 1,
+        "directional_accuracy_pct": 75.0,
+        "price_proxy_scored": 2,
+        "price_proxy_correct": 1,
+        "price_proxy_incorrect": 1,
+        "price_proxy_accuracy_pct": 50.0,
+    }
+    monkeypatch.setattr(
+        main,
+        "ledger",
+        SimpleNamespace(get_absorption_reversal_stats=lambda: expected),
+    )
+
+    payload = asyncio.run(main.get_absorption_reversal_stats())
+
+    assert payload == expected
+
