@@ -1,8 +1,10 @@
 import inspect
+import uuid
 
 import pytest
 
 from app.models import ContractInfo, Signal
+from app.database import PredictionLedger
 from app.win_radar import SettlementWinRadarEngine
 
 
@@ -223,3 +225,97 @@ def test_win_radar_probability_is_monotonic_with_brtI_distance_from_strike():
     )
     assert near.status == far.status == "READY"
     assert far.up_probability > near.up_probability
+
+
+def test_win_radar_observation_is_idempotent_and_scored_from_verified_result():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-WIN-LEDGER-" + uuid.uuid4().hex[:10]
+    payload = {"model": "test", "signal": "UP"}
+    first = ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker, epoch_ts=1800000001.0, seconds_remaining=120.0,
+        strike_price=100000.0, brti_price=100100.0, up_probability=0.8,
+        down_probability=0.2, signal="UP", evidence_quality=0.9,
+        status="READY", payload=payload,
+    )
+    duplicate = ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker, epoch_ts=1800000008.0, seconds_remaining=113.0,
+        strike_price=100000.0, brti_price=99900.0, up_probability=0.2,
+        down_probability=0.8, signal="DOWN", evidence_quality=0.8,
+        status="READY", payload={"changed": True},
+    )
+    assert duplicate == first
+    before = ledger.get_settlement_win_radar_history(10, ticker)
+    assert len(before) == 1
+    assert before[0]["signal"] == "UP"
+    assert before[0]["payload"]["signal"] == "UP"
+
+    ledger.settle_contract(
+        ticker, settlement_price=None, official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    after = ledger.get_settlement_win_radar_history(10, ticker)
+    assert after[0]["settled"] == 1
+    assert after[0]["actual_outcome"] == "UP"
+    assert after[0]["direction_correct"] == 1
+    assert after[0]["brier_score"] == pytest.approx(0.04)
+
+
+def test_win_radar_wait_is_scored_for_probability_but_not_direction_accuracy():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-WIN-WAIT-" + uuid.uuid4().hex[:10]
+    ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker, epoch_ts=1800000011.0, seconds_remaining=90.0,
+        strike_price=100000.0, brti_price=100001.0, up_probability=0.55,
+        down_probability=0.45, signal="WAIT", evidence_quality=0.75,
+        status="READY", payload={},
+    )
+    ledger.settle_contract(
+        ticker, settlement_price=None, official_result="DOWN",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    row = ledger.get_settlement_win_radar_history(5, ticker)[0]
+    assert row["direction_correct"] is None
+    assert row["brier_score"] == pytest.approx(0.3025)
+
+
+def test_win_radar_proxy_grades_are_separate_from_verified_kalshi_stats():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-WIN-PROXY-" + uuid.uuid4().hex[:10]
+    ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker, epoch_ts=1800000021.0, seconds_remaining=60.0,
+        strike_price=100000.0, brti_price=100001.0, up_probability=0.7,
+        down_probability=0.3, signal="UP", evidence_quality=0.8,
+        status="READY", payload={},
+    )
+    ledger.settle_contract(
+        ticker, settlement_price=99999.0, official_result=None,
+        settlement_source="SPOT_CLOSE_PROXY",
+    )
+    row = ledger.get_settlement_win_radar_history(5, ticker)[0]
+    assert row["actual_outcome"] == "DOWN"
+    assert row["direction_correct"] == 0
+    assert row["settlement_source"] == "SPOT_CLOSE_PROXY"
+
+
+def test_win_radar_rejects_invalid_probability_payloads():
+    ledger = PredictionLedger()
+    with pytest.raises(ValueError, match="probabilities or quality"):
+        ledger.record_settlement_win_radar_observation(
+            contract_ticker="KXBTC15M-WIN-BAD-" + uuid.uuid4().hex[:8],
+            epoch_ts=1800000031.0, seconds_remaining=60.0,
+            strike_price=100000.0, brti_price=100001.0,
+            up_probability=0.9, down_probability=0.9,
+            signal="UP", evidence_quality=0.8, status="READY", payload={},
+        )
+
+
+def test_win_radar_rejects_nonofficial_ticker():
+    ledger = PredictionLedger()
+    with pytest.raises(ValueError, match="official BTC 15-minute"):
+        ledger.record_settlement_win_radar_observation(
+            contract_ticker="SYNTH-BTC15M-WIN-BAD",
+            epoch_ts=1800000041.0, seconds_remaining=60.0,
+            strike_price=100000.0, brti_price=100001.0,
+            up_probability=0.6, down_probability=0.4,
+            signal="UP", evidence_quality=0.8, status="READY", payload={},
+        )
