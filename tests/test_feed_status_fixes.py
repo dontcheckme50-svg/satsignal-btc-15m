@@ -458,7 +458,7 @@ def test_kalshi_websocket_heartbeat_keeps_active_market_feed_healthy_without_new
     import app.feeds as feeds
     from app.models import ContractInfo
 
-    monkeypatch.setattr(feeds, "settings", SimpleNamespace(stale_feed_threshold_sec=5.0))
+    monkeypatch.setattr(feeds, "settings", SimpleNamespace(stale_feed_threshold_sec=5.0, kalshi_key_id=None, kalshi_private_key=None, kalshi_private_key_path=None))
     hub = MarketDataHub()
     now = time.time()
     hub.last_kalshi_ts = now - 30.0
