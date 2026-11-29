@@ -201,7 +201,7 @@ def test_win_radar_ignores_malformed_history_rows():
 
 def test_brtI_short_term_trend_does_not_arbitrarily_change_probability():
     rising = [(float(ts), 100500.0 + (ts - 1540) * 0.15) for ts in range(1540, 1601)]
-    falling = [(float(ts), 100500.0 - (ts - 1540) * 0.15) for ts in range(1540, 1601)]
+    falling = [(float(ts), 100518.0 - (ts - 1540) * 0.15) for ts in range(1540, 1601)]
     engine = SettlementWinRadarEngine()
     rising_report = engine.analyze(
         1600.0, _contract(), rising, rising[-1][1], 0.2, 0.25
