@@ -561,8 +561,13 @@ class PredictionLedger:
             result.append(item)
         return result
 
-    def get_settlement_win_radar_stats(self) -> dict:
+    def get_settlement_win_radar_stats(
+        self, contract_tickers: Optional[List[str]] = None
+    ) -> dict:
         """Return observation metrics and equal-weight contract/checkpoint metrics.
+
+        Optional ticker filtering supports focused diagnostics and isolated
+        tests; the dashboard default remains the full verified/proxy ledger.
 
         Observation rows are repeated samples from the same 15-minute contract.
         They remain useful for measuring the probability path, but must not be
@@ -570,15 +575,26 @@ class PredictionLedger:
         aggregate rows within each ticker, then give every ticker equal weight.
         """
         with self._connection() as conn:
+            ticker_filter = ""
+            params = ()
+            if contract_tickers is not None:
+                tickers = list(dict.fromkeys(str(t) for t in contract_tickers))
+                if not tickers:
+                    ticker_filter = " AND 1=0"
+                else:
+                    ticker_filter = " AND contract_ticker IN (" + ",".join("?" for _ in tickers) + ")"
+                    params = tuple(tickers)
             rows = conn.execute(
                 """SELECT contract_ticker, epoch_ts, seconds_remaining, signal,
                           brier_score, direction_correct, settlement_source
                    FROM settlement_win_radar_observations
-                   WHERE settled = 1 AND actual_outcome IN ('UP','DOWN')
-                   ORDER BY contract_ticker, epoch_ts"""
+                   WHERE settled = 1 AND actual_outcome IN ('UP','DOWN')""" + ticker_filter +
+                " ORDER BY contract_ticker, epoch_ts",
+                params,
             ).fetchall()
             total = conn.execute(
-                "SELECT COUNT(*) AS count FROM settlement_win_radar_observations"
+                "SELECT COUNT(*) AS count FROM settlement_win_radar_observations WHERE 1=1" + ticker_filter,
+                params,
             ).fetchone()
 
         scored = [dict(row) for row in rows]
