@@ -838,7 +838,42 @@ def test_brti_payload_accepts_direct_pass_through_envelope():
     assert parsed == (90000.5, now)
 
 
-def test_official_brti_rest_fallback_signs_the_documented_passthrough_path(monkeypatch):
+def test_brti_latest_values_payload_reads_latest_brtI_with_source_timestamp():
+    now = 1_800_000_000.0
+    parsed = MarketDataHub._parse_brti_latest_values_payload({
+        "data": {
+            "serverTime": "2027-01-15T08:00:00Z",
+            "payload": {
+                "latest_values": {
+                    "BRTI": {
+                        "value": "90021.75",
+                        "time": int((now - 0.4) * 1000),
+                    }
+                }
+            },
+        }
+    }, now=now)
+
+    assert parsed is not None
+    assert parsed[0] == 90021.75
+    assert parsed[1] == pytest.approx(now - 0.4)
+
+
+@pytest.mark.parametrize("item", [
+    {"value": "90000", "time": 1_799_999_000_000},
+    {"value": "90000", "time": 1_800_000_010_000},
+    {"value": "90000", "time": 1_800_000_000_000, "repeatOfPreviousValue": True},
+    {"value": "nan", "time": 1_800_000_000_000},
+    {"value": "90000", "time": None},
+])
+def test_brti_latest_values_payload_rejects_stale_future_repeated_or_invalid_values(item):
+    payload = {"data": {"payload": {"latest_values": {"BRTI": item}}}}
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        payload, now=1_800_000_000.0
+    ) is None
+
+
+def test_official_brti_rest_fallback_uses_latest_values_endpoint_and_signed_path(monkeypatch):
     hub = MarketDataHub()
     signature_calls = []
     monkeypatch.setattr(
@@ -863,7 +898,11 @@ def test_official_brti_rest_fallback_signs_the_documented_passthrough_path(monke
             return {
                 "data": {
                     "serverTime": datetime.now(timezone.utc).isoformat(),
-                    "payload": [{"value": "90012.5", "time": source_ts}],
+                    "payload": {
+                        "latest_values": {
+                            "BRTI": {"value": "90012.5", "time": source_ts}
+                        }
+                    },
                 }
             }
 
@@ -882,14 +921,14 @@ def test_official_brti_rest_fallback_signs_the_documented_passthrough_path(monke
     assert parsed[1] <= time.time()
     assert parsed[2] == "external-api.kalshi.com"
     assert signature_calls == [
-        ("GET", "/trade-api/v2/cfbenchmarks/values")
+        ("GET", "/trade-api/v2/cfbenchmarks/latest_values")
     ]
-    assert session.calls[0][0].endswith("/cfbenchmarks/values")
+    assert session.calls[0][0].endswith("/cfbenchmarks/latest_values")
     assert session.calls[0][1]["params"] == {"id": "BRTI"}
     assert session.calls[0][1]["headers"]["KALSHI-ACCESS-SIGNATURE"] == "test-signature"
 
 
-def test_official_brti_rest_fallback_rejects_stale_or_repeated_source_values(monkeypatch):
+def test_official_brti_rest_fallback_rejects_stale_latest_value(monkeypatch):
     hub = MarketDataHub()
     monkeypatch.setattr(hub, "sign_kalshi", lambda *args: "test-signature")
 
@@ -905,10 +944,14 @@ def test_official_brti_rest_fallback_rejects_stale_or_repeated_source_values(mon
         async def json(self):
             return {
                 "data": {
-                    "payload": [{
-                        "value": "90012.5",
-                        "time": int((time.time() - 8.0) * 1000),
-                    }]
+                    "payload": {
+                        "latest_values": {
+                            "BRTI": {
+                                "value": "90012.5",
+                                "time": int((time.time() - 8.0) * 1000),
+                            }
+                        }
+                    }
                 }
             }
 
@@ -922,6 +965,73 @@ def test_official_brti_rest_fallback_rejects_stale_or_repeated_source_values(mon
     assert parsed[1] is None
     assert parsed[2] is None
     assert any("not fresh" in item for item in parsed[3])
+
+
+def test_brti_rest_worker_refreshes_official_value_when_websocket_is_stale(monkeypatch):
+    import app.feeds as feeds_module
+
+    hub = MarketDataHub()
+    hub._running = True
+    monkeypatch.setattr(feeds_module.aiohttp, "ClientSession", lambda: _AsyncContextManager())
+    calls = []
+
+    async def fake_poll(_session):
+        source_ts = time.time()
+        calls.append(source_ts)
+        return 90033.5, source_ts, "external-api.kalshi.com", []
+
+    async def stop_after_one_poll(_delay):
+        hub._running = False
+
+    monkeypatch.setattr(hub, "_poll_official_brti_rest", fake_poll)
+    monkeypatch.setattr(feeds_module.asyncio, "sleep", stop_after_one_poll)
+
+    class _AsyncContextManager:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return None
+
+    asyncio.run(hub._brti_rest_fallback_loop())
+
+    assert len(calls) == 1
+    assert hub.official_brti_price == 90033.5
+    assert hub.last_brti_ts == pytest.approx(calls[0])
+    assert hub.brti_status == "LIVE"
+    assert "LIVE via external-api.kalshi.com" in hub.brti_rest_detail
+
+
+def test_brti_rest_worker_stays_on_standby_while_websocket_ticks_are_fresh(monkeypatch):
+    import app.feeds as feeds_module
+
+    hub = MarketDataHub()
+    hub._running = True
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90000.0
+    hub.last_brti_ts = time.time()
+    monkeypatch.setattr(feeds_module.aiohttp, "ClientSession", lambda: _AsyncContextManager())
+    calls = []
+
+    async def fake_poll(_session):
+        calls.append(True)
+        return None, None, None, []
+
+    async def stop_after_one_poll_interval(_delay):
+        hub._running = False
+
+    monkeypatch.setattr(hub, "_poll_official_brti_rest", fake_poll)
+    monkeypatch.setattr(feeds_module.asyncio, "sleep", stop_after_one_poll_interval)
+
+    class _AsyncContextManager:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return None
+
+    asyncio.run(hub._brti_rest_fallback_loop())
+
+    assert calls == []
+    assert hub.brti_rest_detail.startswith("standby;")
 
 
 @pytest.mark.parametrize("item", [
