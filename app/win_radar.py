@@ -124,14 +124,20 @@ class SettlementWinRadarEngine:
             if avg_dt > 0:
                 observed_vol = min(2.5, math.sqrt(sum(r * r for r in returns) / len(returns) / avg_dt * (365.25 * 86400.0)))
 
-        vol = observed_vol
-        if vol is None and volatility_annualized is not None:
+        # Use the larger of official-BRTI realized movement and the observed
+        # BTC spot volatility estimate as a conservative risk envelope. Spot is
+        # used only to avoid understating movement risk; it never supplies the
+        # price level, strike distance, trend direction, or winner side.
+        spot_volatility = None
+        if volatility_annualized is not None:
             try:
                 candidate = float(volatility_annualized)
                 if math.isfinite(candidate) and candidate > 0:
-                    vol = min(2.5, candidate)
+                    spot_volatility = min(2.5, candidate)
             except (TypeError, ValueError, OverflowError):
                 pass
+        vol_candidates = [value for value in (observed_vol, spot_volatility) if value is not None and value > 0]
+        vol = max(vol_candidates) if vol_candidates else None
         seconds = max(1.0, float(contract.seconds_remaining))
         expected_move = (
             current * vol * math.sqrt(seconds / (365.25 * 86400.0))
