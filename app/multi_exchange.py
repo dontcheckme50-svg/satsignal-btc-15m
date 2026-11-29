@@ -329,6 +329,8 @@ class MultiExchangeReference:
                             if not self.coinbase.book_snapshot_ready:
                                 self.coinbase.last_error = "Received Coinbase l2update before BTC-USD level2 snapshot"
                                 continue
+                            next_bids = self.coinbase.bids.copy()
+                            next_asks = self.coinbase.asks.copy()
                             valid_changes = 0
                             for change in msg.get("changes", []):
                                 if not isinstance(change, (list, tuple)) or len(change) != 3:
@@ -338,21 +340,24 @@ class MultiExchangeReference:
                                     price, qty = float(price), float(qty)
                                 except (TypeError, ValueError, OverflowError):
                                     continue
-                                if (
-                                    str(side or "").lower() in ("buy", "sell")
-                                    and math.isfinite(price) and price > 0
-                                    and math.isfinite(qty)
-                                ):
-                                    self.coinbase.update_level(side, price, qty)
-                                    valid_changes += 1
+                                normalized_side = str(side or "").lower()
+                                if normalized_side not in ("buy", "sell") or not math.isfinite(price) or price <= 0 or not math.isfinite(qty):
+                                    continue
+                                target = next_bids if normalized_side == "buy" else next_asks
+                                if qty <= 0:
+                                    target.pop(price, None)
+                                else:
+                                    target[price] = qty
+                                valid_changes += 1
                             if valid_changes:
-                                bids = [p for p, q in self.coinbase.bids.items() if q > 0]
-                                asks = [p for p, q in self.coinbase.asks.items() if q > 0]
-                                if bids and asks and max(bids) < min(asks):
+                                if next_bids and next_asks and max(next_bids) < min(next_asks):
+                                    self.coinbase.bids = next_bids
+                                    self.coinbase.asks = next_asks
                                     self.coinbase.last_book_ts = now
                                     self.coinbase.last_book_health_ts = now
                                 else:
-                                    self.coinbase.last_error = "Coinbase level2 update produced an invalid/crossed book"
+                                    self.coinbase.last_error = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
+                                    raise RuntimeError(self.coinbase.last_error)
                         elif typ == "match" and msg.get("product_id") == "BTC-USD":
                             p, q = float(msg["price"]), float(msg["size"])
                             # Coinbase match side is maker-side; invert to aggressor side.
@@ -498,6 +503,20 @@ class MultiExchangeReference:
                     self.kraken.reconnects += 1
                     await asyncio.sleep(1.5)
     async def _bitstamp_poll_loop(self):
+        while self._running:
+            try:
+                await self._bitstamp_poll_session_loop()
+                if self._running:
+                    raise RuntimeError("Bitstamp polling session returned unexpectedly")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.bitstamp.connected = False
+                self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
+                self.bitstamp.reconnects += 1
+                await asyncio.sleep(1.5)
+
+    async def _bitstamp_poll_session_loop(self):
         book_url = "https://www.bitstamp.net/api/v2/order_book/btcusd/?group=1"
         ticker_url = "https://www.bitstamp.net/api/v2/ticker/btcusd/"
         timeout = aiohttp.ClientTimeout(total=4.0, connect=2.0, sock_connect=2.0, sock_read=3.0)
