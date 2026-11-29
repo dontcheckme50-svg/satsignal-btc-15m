@@ -144,3 +144,82 @@ def test_win_radar_waits_when_strike_advantage_is_small_relative_to_remaining_ri
     assert report.signal == Signal.WAIT
     assert report.up_probability < 0.58
     assert report.down_probability < 0.58
+
+
+def test_win_radar_rejects_mismatched_latest_history_and_official_price():
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=_history(price=100500.0),
+        official_brti_price=101000.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+    assert report.status == "BRTI_HISTORY_MISMATCH"
+    assert report.signal == Signal.WAIT
+    assert report.up_probability == pytest.approx(0.5)
+
+
+def test_win_radar_rejects_contract_outside_active_window():
+    report = SettlementWinRadarEngine().analyze(
+        now=1900.0,
+        contract=_contract(),
+        brti_observations=_history(),
+        official_brti_price=100509.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+    assert report.status == "CONTRACT_NOT_ACTIVE"
+    assert report.signal == Signal.WAIT
+
+
+def test_win_radar_rejects_invalid_contract_strike():
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(strike_price=0.0),
+        brti_observations=_history(),
+        official_brti_price=100509.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+    assert report.status == "INVALID_CONTRACT_DATA"
+    assert report.signal == Signal.WAIT
+
+
+def test_win_radar_ignores_malformed_history_rows():
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=_history() + [None, ("bad", 100000.0), (1600.0, float("nan"))],
+        official_brti_price=100509.0,
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+    assert report.status == "READY"
+    assert report.signal == Signal.UP
+
+
+def test_brtI_short_term_trend_does_not_arbitrarily_change_probability():
+    rising = [(float(ts), 100500.0 + (ts - 1540) * 0.15) for ts in range(1540, 1601)]
+    falling = [(float(ts), 100500.0 - (ts - 1540) * 0.15) for ts in range(1540, 1601)]
+    engine = SettlementWinRadarEngine()
+    rising_report = engine.analyze(
+        1600.0, _contract(), rising, rising[-1][1], 0.2, 0.25
+    )
+    falling_report = engine.analyze(
+        1600.0, _contract(), falling, falling[-1][1], 0.2, 0.25
+    )
+    assert rising_report.up_probability == pytest.approx(falling_report.up_probability)
+    assert rising_report.trend_15s_bps > falling_report.trend_15s_bps
+
+
+def test_win_radar_probability_is_monotonic_with_brtI_distance_from_strike():
+    engine = SettlementWinRadarEngine()
+    near = engine.analyze(
+        1600.0, _contract(), _history(price=100100.0), 100109.0, 0.2, 0.25
+    )
+    far = engine.analyze(
+        1600.0, _contract(), _history(price=100500.0), 100509.0, 0.2, 0.25
+    )
+    assert near.status == far.status == "READY"
+    assert far.up_probability > near.up_probability
