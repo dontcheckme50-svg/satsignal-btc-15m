@@ -244,6 +244,7 @@ def test_win_radar_observation_is_idempotent_and_scored_from_verified_result():
         status="READY", payload={"changed": True},
     )
     assert duplicate == first
+    assert ticker in ledger.get_unsettled_contract_tickers()
     before = ledger.get_settlement_win_radar_history(10, ticker)
     assert len(before) == 1
     assert before[0]["signal"] == "UP"
@@ -258,6 +259,9 @@ def test_win_radar_observation_is_idempotent_and_scored_from_verified_result():
     assert after[0]["actual_outcome"] == "UP"
     assert after[0]["direction_correct"] == 1
     assert after[0]["brier_score"] == pytest.approx(0.04)
+    stats = ledger.get_settlement_win_radar_stats()
+    assert stats["official_verified"]["settled_observations"] >= 1
+    assert stats["official_verified"]["brier_score"] is not None
 
 
 def test_win_radar_wait_is_scored_for_probability_but_not_direction_accuracy():
@@ -295,6 +299,8 @@ def test_win_radar_proxy_grades_are_separate_from_verified_kalshi_stats():
     assert row["actual_outcome"] == "DOWN"
     assert row["direction_correct"] == 0
     assert row["settlement_source"] == "SPOT_CLOSE_PROXY"
+    stats = ledger.get_settlement_win_radar_stats()
+    assert stats["price_proxy_separate"]["settled_observations"] >= 1
 
 
 def test_win_radar_rejects_invalid_probability_payloads():
