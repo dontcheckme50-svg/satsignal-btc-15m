@@ -111,6 +111,25 @@ class PredictionLedger:
                     seconds_remaining DOUBLE PRECISION NOT NULL,
                     payload_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS absorption_reversal_observations (
+                    id BIGSERIAL PRIMARY KEY,
+                    contract_ticker TEXT NOT NULL,
+                    observation_bucket BIGINT NOT NULL,
+                    epoch_ts DOUBLE PRECISION NOT NULL,
+                    seconds_remaining DOUBLE PRECISION NOT NULL,
+                    strike_price DOUBLE PRECISION NOT NULL,
+                    classification TEXT NOT NULL,
+                    signal TEXT NOT NULL CHECK (signal IN ('UP','DOWN')),
+                    strength DOUBLE PRECISION NOT NULL,
+                    confidence DOUBLE PRECISION NOT NULL,
+                    reversal_confirmed INTEGER NOT NULL DEFAULT 0,
+                    settled INTEGER NOT NULL DEFAULT 0,
+                    settlement_source TEXT,
+                    actual_outcome TEXT,
+                    direction_correct INTEGER,
+                    payload_json TEXT NOT NULL,
+                    UNIQUE (contract_ticker, observation_bucket)
+                );
                 CREATE TABLE IF NOT EXISTS trades (
                     id BIGSERIAL PRIMARY KEY,
                     mode TEXT NOT NULL,
@@ -154,6 +173,8 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_pred_ticker ON predictions(contract_ticker);
                 CREATE INDEX IF NOT EXISTS idx_pred_settled ON predictions(settled);
                 CREATE INDEX IF NOT EXISTS idx_observation_contract_epoch ON prediction_observations(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_absorption_contract_epoch ON absorption_reversal_observations(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_absorption_unsettled ON absorption_reversal_observations(settled);
                 CREATE INDEX IF NOT EXISTS idx_trades_ticker ON trades(contract_ticker);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_epoch ON multi_exchange_reference(epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_contract ON multi_exchange_reference(contract_ticker);
@@ -212,7 +233,7 @@ class PredictionLedger:
             with self._connection() as conn:
                 conn.execute("SELECT 1").fetchone()
                 counts = {}
-                for table in ("predictions", "prediction_observations", "forecast_locks", "trades", "multi_exchange_reference"):
+                for table in ("predictions", "prediction_observations", "absorption_reversal_observations", "forecast_locks", "trades", "multi_exchange_reference"):
                     counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             return {
                 "status": "HEALTHY",
@@ -473,6 +494,121 @@ class PredictionLedger:
                 result.append(item)
             return result
 
+
+    def record_absorption_reversal_observation(
+        self,
+        contract_ticker: str,
+        epoch_ts: float,
+        seconds_remaining: float,
+        strike_price: float,
+        classification: str,
+        signal: str,
+        strength: float,
+        confidence: float,
+        reversal_confirmed: bool,
+        payload: dict,
+    ) -> int:
+        """Persist an event-level research observation; never an execution lock."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Absorption/reversal observations require an official BTC 15-minute contract")
+        if signal not in ("UP", "DOWN"):
+            raise ValueError("Only directional absorption hypotheses can be recorded")
+        numeric = (epoch_ts, seconds_remaining, strike_price, strength, confidence)
+        if not all(math.isfinite(float(value)) for value in numeric):
+            raise ValueError("Absorption/reversal observation contains a non-finite numeric value")
+        if not 0.0 <= float(strength) <= 100.0 or not 0.0 <= float(confidence) <= 100.0:
+            raise ValueError("Absorption/reversal strength and confidence must be between 0 and 100")
+        observation_bucket = int(float(epoch_ts) // 10.0)
+        encoded = json.dumps(
+            payload,
+            default=lambda value: getattr(value, "value", str(value)),
+            allow_nan=False,
+        )
+        with self._connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO absorption_reversal_observations (
+                    contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                    strike_price, classification, signal, strength, confidence,
+                    reversal_confirmed, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
+                RETURNING id""",
+                (
+                    contract_ticker, observation_bucket, float(epoch_ts),
+                    float(seconds_remaining), float(strike_price), str(classification),
+                    signal, float(strength), float(confidence), int(bool(reversal_confirmed)),
+                    encoded,
+                ),
+            )
+            row = cur.fetchone()
+            if row is not None:
+                return int(row["id"])
+            existing = conn.execute(
+                """SELECT id FROM absorption_reversal_observations
+                   WHERE contract_ticker = ? AND observation_bucket = ?""",
+                (contract_ticker, observation_bucket),
+            ).fetchone()
+            return int(existing["id"])
+
+    def get_absorption_reversal_history(
+        self, limit: int = 100, contract_ticker: Optional[str] = None
+    ) -> List[dict]:
+        limit = max(1, min(int(limit), 2000))
+        with self._connection() as conn:
+            if contract_ticker:
+                rows = conn.execute(
+                    """SELECT * FROM absorption_reversal_observations
+                       WHERE contract_ticker = ? ORDER BY epoch_ts DESC LIMIT ?""",
+                    (contract_ticker, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT * FROM absorption_reversal_observations
+                       ORDER BY epoch_ts DESC LIMIT ?""",
+                    (limit,),
+                ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            result.append(item)
+        return result
+
+    def get_absorption_reversal_stats(self) -> dict:
+        with self._connection() as conn:
+            total_row = conn.execute(
+                "SELECT COUNT(*) AS count FROM absorption_reversal_observations"
+            ).fetchone()
+            rows = conn.execute(
+                """SELECT signal, reversal_confirmed, direction_correct, settlement_source
+                   FROM absorption_reversal_observations
+                   WHERE settled = 1 AND direction_correct IS NOT NULL"""
+            ).fetchall()
+        all_settled = list(rows)
+        # Official-accuracy figures use only verified Kalshi outcomes. Proxy
+        # grades are retained separately and never mixed into that cohort.
+        directional = [row for row in all_settled if row["settlement_source"] == "KALSHI_VERIFIED"]
+        proxy = [row for row in all_settled if row["settlement_source"] != "KALSHI_VERIFIED"]
+        confirmed = [row for row in directional if bool(row["reversal_confirmed"])]
+        correct = sum(int(row["direction_correct"]) for row in directional)
+        confirmed_correct = sum(int(row["direction_correct"]) for row in confirmed)
+        proxy_correct = sum(int(row["direction_correct"]) for row in proxy)
+        return {
+            "observations_total": int(total_row["count"] or 0),
+            "directional_scored": len(directional),
+            "directional_correct": correct,
+            "directional_incorrect": len(directional) - correct,
+            "directional_accuracy_pct": round(correct / len(directional) * 100.0, 2) if directional else None,
+            "confirmed_reversals_scored": len(confirmed),
+            "confirmed_reversals_correct": confirmed_correct,
+            "confirmed_reversals_incorrect": len(confirmed) - confirmed_correct,
+            "confirmed_reversal_accuracy_pct": round(confirmed_correct / len(confirmed) * 100.0, 2) if confirmed else None,
+            "price_proxy_scored": len(proxy),
+            "price_proxy_correct": proxy_correct,
+            "price_proxy_incorrect": len(proxy) - proxy_correct,
+            "price_proxy_accuracy_pct": round(proxy_correct / len(proxy) * 100.0, 2) if proxy else None,
+        }
+
     def record_trade(self, tr: TradeRecord) -> int:
         with self._connection() as conn:
             cur = conn.execute(
@@ -510,6 +646,11 @@ class PredictionLedger:
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM forecast_locks
+                       WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                       GROUP BY contract_ticker
+                       UNION ALL
+                       SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                       FROM absorption_reversal_observations
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
                        GROUP BY contract_ticker
                    )
@@ -562,6 +703,23 @@ class PredictionLedger:
                     (settlement_source, settlement_price, outcome, grade(r["final_signal"]), grade(r["main_signal"]), grade(r["early_signal"]), r["id"]),
                 )
                 updated += 1
+
+            absorption_rows = conn.execute(
+                """SELECT id, signal, strike_price FROM absorption_reversal_observations
+                   WHERE contract_ticker = ? AND settled = 0""",
+                (contract_ticker,),
+            ).fetchall()
+            for observation in absorption_rows:
+                observation_outcome = official_result if official_result in ("UP", "DOWN") else (
+                    "UP" if settlement_price >= float(observation["strike_price"]) else "DOWN"
+                )
+                direction_correct = int(observation["signal"] == observation_outcome)
+                conn.execute(
+                    """UPDATE absorption_reversal_observations SET settled = 1,
+                       settlement_source = ?, actual_outcome = ?, direction_correct = ?
+                       WHERE id = ? AND settled = 0""",
+                    (settlement_source, observation_outcome, direction_correct, observation["id"]),
+                )
 
             forecast_locks = conn.execute(
                 "SELECT * FROM forecast_locks WHERE contract_ticker = ? AND settled = 0",

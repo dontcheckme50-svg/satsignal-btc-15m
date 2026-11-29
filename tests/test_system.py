@@ -159,6 +159,12 @@ def test_http_dashboard_and_health_endpoints():
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["trading_mode"] == "paper"
+    ar_stats = client.get("/api/absorption-reversal/stats")
+    assert ar_stats.status_code == 200
+    assert "confirmed_reversal_accuracy_pct" in ar_stats.json()
+    ar_history = client.get("/api/absorption-reversal/history?limit=5")
+    assert ar_history.status_code == 200
+    assert "observations" in ar_history.json()
 
 
 def test_synthetic_contracts_are_not_scored(tmp_path):
@@ -174,6 +180,7 @@ def test_synthetic_contracts_are_not_scored(tmp_path):
     snapshot = orchestrator.evaluate_once(now=now, record_to_db=True)
     assert snapshot is not None
     assert snapshot.contract.is_official_kalshi is False
+    assert snapshot.absorption_reversal.status == "BLOCKED_NON_OFFICIAL_CONTRACT"
     assert snapshot.final.signal == Signal.WAIT
     assert "official Kalshi contract" in snapshot.final.rationale
     assert ledger.get_recent_predictions() == []
@@ -260,6 +267,11 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert 'id="kalshi-vs-forecast"' in DASHBOARD_HTML
     assert 'id="forecast-research-status"' in DASHBOARD_HTML
     assert 'id="absorption-response"' in DASHBOARD_HTML
+    assert 'id="absorption-reversal-intelligence"' in DASHBOARD_HTML
+    assert 'id="ar-confirmation"' in DASHBOARD_HTML
+    assert 'id="ar-scored"' in DASHBOARD_HTML
+    assert '/api/absorption-reversal/stats' in DASHBOARD_HTML
+    assert 'fetchAbsorptionReversalStats' in DASHBOARD_HTML
     assert 'id="cvd-bias-score"' in DASHBOARD_HTML
     assert 'id="large-order-bias"' in DASHBOARD_HTML
     assert 'id="structure-bias"' in DASHBOARD_HTML
@@ -824,6 +836,92 @@ def test_brti_payload_accepts_direct_pass_through_envelope():
     }, now=now)
 
     assert parsed == (90000.5, now)
+
+
+def test_official_brti_rest_fallback_signs_the_documented_passthrough_path(monkeypatch):
+    hub = MarketDataHub()
+    signature_calls = []
+    monkeypatch.setattr(
+        hub,
+        "sign_kalshi",
+        lambda ts_ms, method, path: (
+            signature_calls.append((method, path)) or "test-signature"
+        ),
+    )
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self):
+            source_ts = int(time.time() * 1000)
+            return {
+                "data": {
+                    "serverTime": datetime.now(timezone.utc).isoformat(),
+                    "payload": [{"value": "90012.5", "time": source_ts}],
+                }
+            }
+
+    class FakeSession:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return FakeResponse()
+
+    session = FakeSession()
+    parsed = asyncio.run(hub._poll_official_brti_rest(session))
+
+    assert parsed[0] == 90012.5
+    assert parsed[1] <= time.time()
+    assert parsed[2] == "external-api.kalshi.com"
+    assert signature_calls == [
+        ("GET", "/trade-api/v2/cfbenchmarks/values")
+    ]
+    assert session.calls[0][0].endswith("/cfbenchmarks/values")
+    assert session.calls[0][1]["params"] == {"id": "BRTI"}
+    assert session.calls[0][1]["headers"]["KALSHI-ACCESS-SIGNATURE"] == "test-signature"
+
+
+def test_official_brti_rest_fallback_rejects_stale_or_repeated_source_values(monkeypatch):
+    hub = MarketDataHub()
+    monkeypatch.setattr(hub, "sign_kalshi", lambda *args: "test-signature")
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def json(self):
+            return {
+                "data": {
+                    "payload": [{
+                        "value": "90012.5",
+                        "time": int((time.time() - 8.0) * 1000),
+                    }]
+                }
+            }
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            return FakeResponse()
+
+    parsed = asyncio.run(hub._poll_official_brti_rest(FakeSession()))
+
+    assert parsed[0] is None
+    assert parsed[1] is None
+    assert parsed[2] is None
+    assert any("not fresh" in item for item in parsed[3])
 
 
 @pytest.mark.parametrize("item", [
@@ -2425,14 +2523,100 @@ def test_coinbase_trade_parser_rejects_missing_exchange_timestamp():
     assert hub._parse_coinbase_match(msg, now=now) is None
 
 
+def test_binance_depth_parser_accepts_partial_book_payload_without_exchange_timestamp():
+    now = time.time()
+    partial = {
+        "lastUpdateId": 160,
+        "bids": [["89999", "1"]],
+        "asks": [["90001", "1"]],
+    }
+
+    # Binance partial depth snapshots have no E/T event timestamp; timestamp
+    # their freshness at local receipt while requiring the snapshot update ID.
+    parsed = MarketDataHub._parse_binance_depth(partial, received_at=now)
+    assert parsed is not None
+    assert parsed[0] == pytest.approx(now)
+    assert parsed[1] == [(89999.0, 1.0)]
+    assert parsed[2] == [(90001.0, 1.0)]
+
+    hub = MarketDataHub()
+    assert hub.ingest_book(parsed[0], parsed[1], parsed[2], source="BINANCE_SPOT") is True
+    assert hub.last_book_source == "BINANCE_SPOT"
+    assert hub.bids == [(89999.0, 1.0)]
+    assert hub.asks == [(90001.0, 1.0)]
+
+    # A payload without exchange time or a verified receipt time is not fresh.
+    assert MarketDataHub._parse_binance_depth(partial) is None
+    assert MarketDataHub._parse_binance_depth(
+        {**partial, "lastUpdateId": True}, received_at=now
+    ) is None
+
+
 def test_binance_depth_parser_rejects_malformed_or_crossed_books():
     now = time.time()
     ts = int(now * 1000)
-    good = {"E": ts, "bids": [["89999", "1"]], "asks": [["90001", "1"]]}
+    good = {
+        "E": ts,
+        "lastUpdateId": 160,
+        "bids": [["89999", "1"]],
+        "asks": [["90001", "1"]],
+    }
     assert MarketDataHub._parse_binance_depth(good) is not None
     assert MarketDataHub._parse_binance_depth({**good, "bids": [["bad", "1"]]}) is None
     assert MarketDataHub._parse_binance_depth({**good, "asks": [["89998", "1"]]}) is None
-    assert MarketDataHub._parse_binance_depth({k: v for k, v in good.items() if k != "E"}) is None
+    assert MarketDataHub._parse_binance_depth(
+        {**good, "E": "bad"}, received_at=now
+    ) is None
+
+
+def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(monkeypatch):
+    from types import SimpleNamespace
+    import json
+    import app.feeds as feeds_module
+
+    hub = MarketDataHub()
+    hub._running = True
+    monkeypatch.setattr(
+        feeds_module,
+        "settings",
+        SimpleNamespace(
+            binance_ws_url="wss://test.invalid/stream",
+            stale_feed_threshold_sec=0.02,
+        ),
+    )
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def recv(self):
+            await asyncio.sleep(0.005)
+            return json.dumps({
+                "stream": "btcusdt@depth20@100ms",
+                "data": {
+                    "lastUpdateId": 160,
+                    "bids": [["89999", "1"]],
+                    "asks": [["90001", "1"]],
+                },
+            })
+
+    monkeypatch.setattr(
+        feeds_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    with pytest.raises(RuntimeError, match="aggregate-trade stream is silent/stale"):
+        asyncio.run(hub._run_binance_ws())
+
+    assert hub.last_book_source == "BINANCE_SPOT"
+    assert hub.bids == [(89999.0, 1.0)]
+    assert hub.asks == [(90001.0, 1.0)]
+    assert hub.last_spot_ts == 0.0
+    assert hub.trade_stream_source == "NONE"
 
 
 def test_short_price_history_does_not_create_rsi_volatility_or_momentum():

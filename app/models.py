@@ -88,6 +88,27 @@ class WeaknessReport(BaseModel):
     momentum_fading: bool = False
     feed_degraded: bool = False
 
+
+class AbsorptionReversalReport(BaseModel):
+    status: str = "INSUFFICIENT_HISTORY"
+    classification: str = "INSUFFICIENT_HISTORY"
+    directional_bias: Signal = Signal.WAIT
+    reversal_signal: Signal = Signal.WAIT
+    absorption_detected: bool = False
+    reversal_watch: bool = False
+    reversal_confirmed: bool = False
+    strength: float = 0.0
+    confidence: float = 0.0
+    buy_volume_15s: float = 0.0
+    sell_volume_15s: float = 0.0
+    trade_count_15s: int = 0
+    flow_dominance: float = 0.0
+    trade_sample_quality: float = 0.0
+    price_return_bps: Optional[float] = None
+    prior_price_return_bps: Optional[float] = None
+    aligned_response_bps: Optional[float] = None
+    rationale: str = "Waiting for sufficient aligned trade-flow and price history."
+
 class RegimeReport(BaseModel):
     regime: MarketRegime
     volatility_percentile: float
@@ -234,6 +255,7 @@ class DashboardSnapshot(BaseModel):
     final: FinalDecisionReport
     engines: EngineStatusSummary
     forecast: ForecastReport = Field(default_factory=ForecastReport)
+    absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
     scoreboard: Scoreboard
     recent_predictions: List[PredictionRecord]
     recent_trades: List[TradeRecord]

@@ -9,6 +9,7 @@ A FastAPI monitoring and prediction service for BTC 15-minute Kalshi markets. Th
 - Synthetic fallback windows are dashboard-only and cannot generate paper trades or enter the official prediction scoreboard.
 - The scoreboard counts one official prediction lock per contract. Live engine snapshots are stored separately as observations and never inflate prediction totals. A directional Final Decision must agree on two consecutive one-second evaluations for the same official contract before it locks; WAIT, reversal, or contract rollover resets confirmation. If no confirmed direction exists at the 65-second final-entry cutoff, WAIT is locked. Locks are immutable and settlement grades only the lock.
 - `/api/prediction-observations` returns the separate rolling observation history for analysis (limit 1,000; optional contract ticker filter).
+- `/api/absorption-reversal/history` returns event-level absorption/reversal research observations (limit 2,000; optional contract ticker filter); `/api/absorption-reversal/stats` reports settlement-graded results with Kalshi-verified outcomes separated from price-proxy grades. These observations are research-only and do not affect UP/DOWN/WAIT decisions or execution.
 - `/api/forecast` exposes Engine F and its independent lock state; `POST /api/forecast/lock` manually locks a current, fresh, directional forecast for an official Kalshi contract.
 - Prediction accuracy is based on settled official-contract locks. Pending locks are not wins or losses; WAIT signals are excluded from directional accuracy.
 - Paper-trading P&L is reported separately from prediction accuracy.
@@ -46,7 +47,7 @@ Supabase PostgreSQL is the only supported persistence backend. Set `DATABASE_URL
 - Binance aggregate trades and depth stream are primary.
 - Coinbase WebSocket is fallback; its fallback order book is top-of-book only, not 20 levels.
 - Kalshi polling accepts only currently active KXBTC15M markets with a valid official `floor_strike`.
-- Official CF Benchmarks BRTI is streamed primarily from Kalshi's authenticated `cfbenchmarks_value_5hz` WebSocket channel (`index_ids: ["BRTI"]`) using the documented 5Hz production WebSocket endpoint and signed `/trade-api/ws/v2` handshake. The worker confirms the `subscribed` acknowledgement and checks the channel's `indexlist` for `BRTI` before treating the stream as available. If the 5Hz index or first tick is unavailable, it falls back to Kalshi's authenticated `cfbenchmarks_value` channel (about one tick per second), still for the official BRTI index. Ticks are accepted only when the source timestamp is valid, fresh, non-future, and strictly advances; reconnects use the supported production WebSocket host pair with exponential backoff. The REST passthrough remains a documented endpoint for diagnostics/history, not the primary live-tick transport. When BRTI is fresh and no synthetic benchmark is eligible, BRTI contributes 35% of the Evidence Engine's strike-distance Z-score while primary spot retains 65%; when both are eligible, BRTI contributes 25%, the synthetic benchmark 10%, and primary spot 65%; a material spot/BRTI disagreement across the Kalshi strike adds a weakness penalty. BRTI is never replaced by Binance or another exchange. Missing entitlement leaves the BRTI component inactive rather than fabricating a value.
+- Official CF Benchmarks BRTI is streamed primarily from Kalshi's authenticated `cfbenchmarks_value_5hz` WebSocket channel (`index_ids: ["BRTI"]`) using the documented 5Hz production WebSocket endpoint and signed `/trade-api/ws/v2` handshake. The worker confirms the `subscribed` acknowledgement and checks the channel's `indexlist` for `BRTI` before treating the stream as available. If the 5Hz index or first tick is unavailable, it falls back to Kalshi's authenticated `cfbenchmarks_value` channel (about one tick per second), still for the official BRTI index. If both WebSocket channels are unavailable, it attempts the authenticated official CF Benchmarks REST passthrough for `id=BRTI`; a value is accepted only when its upstream source timestamp is fresh, non-future, and advances beyond the last accepted tick. Reconnects use the supported production WebSocket host pair with exponential backoff. The REST passthrough is a recovery path, not a substitute benchmark; BRTI is never replaced by Binance, spot or a synthetic reference. The official BRTI value is the sole input to the strike-distance Z-score used by Forecast and FinalDecision; there is no spot/BRTI/synthetic weighted blend for that probability input. Primary spot trade flow and the matched spot order book remain separate microstructure evidence, while the synthetic benchmark is displayed as an independent observer and does not replace BRTI. A material primary-spot/BRTI disagreement across the Kalshi strike adds a weakness penalty. Missing entitlement leaves the BRTI component inactive rather than fabricating a value.
 
 ## SATSIGNAL Synthetic Benchmark (guarded supplemental mode)
 
@@ -69,6 +70,7 @@ The synthetic price reference may contribute to strike-distance evidence only wh
 ## Reliability safeguards
 
 - Primary trades/books reject malformed, non-finite, crossed, future-dated and out-of-order data; source switching can recover across small exchange-clock offsets.
+- Binance partial depth snapshots are timestamped at local receipt only when the documented `lastUpdateId` payload omits an exchange timestamp. A moving depth stream cannot keep a silent aggregate-trade price stream marked healthy: after the five-second trade-silence deadline, the existing Coinbase fallback is activated.
 - Primary feeds use exchange event timestamps when available. Closed one-second bars use the actual final trade price from that second.
 - Stale order-book depth is excluded from evidence and forces a degraded WAIT state.
 - Order-book depth must match the active spot-feed source; after a Binance/Coinbase source switch, mismatched depth is excluded and the forecast waits for a matching book.
@@ -80,7 +82,7 @@ The synthetic price reference may contribute to strike-distance evidence only wh
 
 ## Tests
 
-Tests require `TEST_DATABASE_URL` to point to a dedicated disposable PostgreSQL test database. The test bootstrap routes the suite to this URL and clears only the four SATSIGNAL test tables before each test. Never point it at the production Supabase database.
+Tests require `TEST_DATABASE_URL` to point to a dedicated disposable PostgreSQL test database. The test bootstrap routes the suite to this URL and clears the SATSIGNAL ledger tables before each test. Never point it at the production Supabase database.
 
 
 ```powershell

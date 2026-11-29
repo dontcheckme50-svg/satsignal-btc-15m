@@ -3,10 +3,10 @@ from typing import Callable, List, Optional
 from scipy.stats import norm
 from app.config import settings
 from app.database import PredictionLedger
-from app.engines import EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RegimeEngine, WeaknessEngine
+from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RegimeEngine, WeaknessEngine
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, Signal
+from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +17,7 @@ class PredictorOrchestrator:
         self.executor = ExecutionManager(hub, ledger)
         self.evidence_engine = EvidenceEngine()
         self.weakness_engine = WeaknessEngine()
+        self.absorption_reversal_engine = AbsorptionReversalEngine()
         self.regime_engine = RegimeEngine()
         self.early_engine = EarlyPredictionEngine()
         self.final_engine = FinalDecisionEngine()
@@ -33,6 +34,8 @@ class PredictorOrchestrator:
         self._directional_lock_candidate_count: int = 0
         self.last_logged_ts: float = 0.0
         self.last_multi_exchange_logged_ts: float = 0.0
+        self.last_absorption_logged_ts: float = 0.0
+        self.last_absorption_logged_ticker: Optional[str] = None
         self.latest_snapshot: Optional[DashboardSnapshot] = None
         self.latest_baseline_z_prob: Optional[float] = None
         self._listeners: List[Callable[[DashboardSnapshot], None]] = []
@@ -231,6 +234,8 @@ class PredictorOrchestrator:
             # Do not settle a synthetic contract using a price from the next
             # contract window. Synthetic contracts lack an official outcome.
             self.last_logged_ts = 0.0
+            self.last_absorption_logged_ts = 0.0
+            self.last_absorption_logged_ticker = new_contract.ticker
             # Start a fresh shadow-history cadence for each official contract.
             self.last_multi_exchange_logged_ts = 0.0
             self._reset_directional_lock_candidate()
@@ -336,6 +341,44 @@ class PredictorOrchestrator:
             book_source_matches=book_source_matches,
             require_official_brti=True,
         )
+        # Independent research: compare 15s aggressive trade flow with the
+        # observed spot-price response and the preceding 15s trend. This
+        # report is diagnostic only and is not supplied to Engine E/F scoring.
+        absorption_reversal = self.absorption_reversal_engine.analyze(
+            now=ts,
+            contract=new_contract,
+            trades=list(self.hub.trades),
+            bars_1s=observed_bars,
+            spot_age_sec=spot_age,
+        )
+        if (
+            record_to_db
+            and new_contract.is_official_kalshi
+            and new_contract.strike_source == "KALSHI_OFFICIAL"
+            and absorption_reversal.status == "READY"
+            and absorption_reversal.absorption_detected
+            and (
+                self.last_absorption_logged_ticker != new_contract.ticker
+                or ts - self.last_absorption_logged_ts >= 10.0
+            )
+        ):
+            try:
+                self.ledger.record_absorption_reversal_observation(
+                    contract_ticker=new_contract.ticker,
+                    epoch_ts=ts,
+                    seconds_remaining=round(new_contract.seconds_remaining, 1),
+                    strike_price=new_contract.strike_price,
+                    classification=absorption_reversal.classification,
+                    signal=absorption_reversal.directional_bias.value,
+                    strength=absorption_reversal.strength,
+                    confidence=absorption_reversal.confidence,
+                    reversal_confirmed=absorption_reversal.reversal_confirmed,
+                    payload=absorption_reversal.model_dump(),
+                )
+                self.last_absorption_logged_ts = ts
+                self.last_absorption_logged_ticker = new_contract.ticker
+            except Exception:
+                logger.exception("Failed to persist absorption/reversal research observation")
         regime = self.regime_engine.analyze(ev, weakness, observed_bars)
         early = self.early_engine.analyze(ev, weakness, new_contract)
 
@@ -410,6 +453,7 @@ class PredictorOrchestrator:
                 "contract": new_contract.model_dump(),
                 "evidence": ev.model_dump(),
                 "weakness": weakness.model_dump(),
+                "absorption_reversal": absorption_reversal.model_dump(),
                 "regime": regime.model_dump(),
                 "early": early.model_dump(),
                 "final": final.model_dump(),
@@ -538,7 +582,7 @@ class PredictorOrchestrator:
                 "locked_at_iso": stored_forecast_lock["timestamp_iso"],
                 "lock_ticker": stored_forecast_lock["contract_ticker"],
             })
-        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
+        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:

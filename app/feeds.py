@@ -571,10 +571,32 @@ class MarketDataHub:
         return ts, price, qty, data["m"]
 
     @classmethod
-    def _parse_binance_depth(cls, data):
+    def _parse_binance_depth(
+        cls, data, received_at: Optional[float] = None
+    ):
+        """Parse Binance partial depth snapshots.
+
+        Binance's partial-book stream (the configured @depth20 stream) carries
+        lastUpdateId, bids, and asks, but no exchange event timestamp. For that
+        payload only, use the local WebSocket receive time as the freshness
+        timestamp. If an exchange E/T timestamp is present, validate and use
+        it instead; never replace a malformed supplied timestamp with receipt
+        time.
+        """
         if not isinstance(data, dict):
             return None
-        ts = cls._parse_exchange_timestamp(data.get("E", data.get("T")))
+        raw_timestamp = data.get("E", data.get("T"))
+        if raw_timestamp is None:
+            update_id = data.get("lastUpdateId")
+            if (
+                isinstance(update_id, bool)
+                or not isinstance(update_id, int)
+                or update_id < 0
+            ):
+                return None
+            ts = cls._parse_exchange_timestamp(received_at)
+        else:
+            ts = cls._parse_exchange_timestamp(raw_timestamp)
         if ts is None:
             return None
         try:
@@ -729,9 +751,21 @@ class MarketDataHub:
     async def _run_binance_ws(self) -> None:
         async with websockets.connect(settings.binance_ws_url, ping_interval=20, open_timeout=8) as ws:
             self.mark_trade_stream_connected("BINANCE_SPOT")
+            loop = asyncio.get_running_loop()
+            last_valid_trade_mono = loop.time()
+            silence_limit = max(1.0, float(settings.stale_feed_threshold_sec))
             try:
-                async for raw in ws:
-                    if not self._running: break
+                while self._running:
+                    try:
+                        raw = await asyncio.wait_for(
+                            ws.recv(), timeout=silence_limit
+                        )
+                    except asyncio.TimeoutError as exc:
+                        raise RuntimeError(
+                            "Binance WebSocket produced no frames before the feed-silence deadline"
+                        ) from exc
+                    if raw is None:
+                        raise RuntimeError("Binance WebSocket closed")
                     payload = json.loads(raw)
                     stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
                     if "aggTrade" in stream:
@@ -744,13 +778,28 @@ class MarketDataHub:
                             accepted = self.ingest_trade(
                                 trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT"
                             )
-                            if not accepted:
+                            if accepted:
+                                last_valid_trade_mono = loop.time()
+                            else:
                                 self.mark_trade_stream_incomplete("BINANCE_SPOT")
                     elif "depth20" in stream:
-                        book = self._parse_binance_depth(data)
+                        book = self._parse_binance_depth(data, received_at=now)
                         if book is not None:
                             book_ts, bids, asks = book
                             self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT")
+
+                    # A depth-only connection is not a healthy primary spot
+                    # feed. If the book is still moving but valid aggregate
+                    # trades stop arriving, close this socket so the existing
+                    # Coinbase fallback can take over instead of leaving the
+                    # displayed spot price stale indefinitely.
+                    trade_silence = loop.time() - last_valid_trade_mono
+                    if trade_silence > silence_limit:
+                        self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                        raise RuntimeError(
+                            "Binance aggregate-trade stream is silent/stale "
+                            f"({trade_silence:.2f}s without a valid trade)"
+                        )
             finally:
                 self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
@@ -1028,6 +1077,68 @@ class MarketDataHub:
             f"payload_type={type(inner).__name__}, rows={len(rows)}, "
             f"first_row_fields={first_keys}"
         )
+
+    async def _poll_official_brti_rest(self, session):
+        """Read the official CF Benchmarks BRTI passthrough if its WebSocket is down.
+
+        This is an authenticated Kalshi endpoint and is used only as a recovery
+        path for the same official BRTI index. It never substitutes spot or a
+        synthetic benchmark. The upstream source timestamp, not HTTP receipt
+        time, determines freshness.
+        """
+        signed_path = "/trade-api/v2/cfbenchmarks/values"
+        timeout = aiohttp.ClientTimeout(
+            total=6.0, connect=3.0, sock_connect=3.0, sock_read=4.0
+        )
+        attempts = []
+        for base_url in self._kalshi_rest_base_urls(settings.kalshi_public_base_url):
+            host = base_url.split("://", 1)[-1].split("/", 1)[0]
+            ts_ms = str(int(time.time() * 1000))
+            headers = {
+                "KALSHI-ACCESS-KEY": settings.kalshi_key_id or "",
+                "KALSHI-ACCESS-SIGNATURE": self.sign_kalshi(
+                    ts_ms, "GET", signed_path
+                ),
+                "KALSHI-ACCESS-TIMESTAMP": ts_ms,
+            }
+            try:
+                async with session.get(
+                    f"{base_url}/cfbenchmarks/values",
+                    params={"id": "BRTI"},
+                    headers=headers,
+                    timeout=timeout,
+                ) as response:
+                    if response.status != 200:
+                        body = (await response.text())[:180]
+                        attempts.append(
+                            f"{host} HTTP {response.status}"
+                            + (f": {body}" if body else "")
+                        )
+                        continue
+                    payload = await response.json()
+                    now = time.time()
+                    parsed = self._parse_brti_payload(payload, now=now)
+                    if parsed is None:
+                        attempts.append(
+                            f"{host}: {self._brti_payload_shape_detail(payload)}"
+                        )
+                        continue
+                    value, source_ts = parsed
+                    age = now - source_ts
+                    if not 0.0 <= age <= settings.stale_feed_threshold_sec:
+                        attempts.append(
+                            f"{host}: official BRTI source tick is not fresh "
+                            f"(age={age:.3f}s)"
+                        )
+                        continue
+                    return value, source_ts, host, attempts
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                attempts.append(
+                    f"{host}: {self._kalshi_request_exception_detail(exc, 'BRTI REST passthrough')}"
+                )
+        return None, None, None, attempts
     async def _brti_websocket_loop(self) -> None:
         """Stream official BRTI; verify subscription/index availability before waiting for ticks."""
         signed_path = "/trade-api/ws/v2"
@@ -1146,13 +1257,53 @@ class MarketDataHub:
                             # Do not mark a connected-but-unsubscribed socket LIVE.
                             # A prior official tick is downgraded by source-age checks.
                 if self._running:
-                    self.brti_detail = (
-                        "BRTI 5Hz and standard WebSocket attempts failed; "
-                        + " | ".join(attempt_details)
-                        + f"; reconnecting in {backoff_seconds:.0f}s"
+                    # WebSockets remain the primary 5Hz/1Hz feeds. During an
+                    # outage, attempt the same official BRTI index through
+                    # Kalshi's authenticated CF Benchmarks REST passthrough.
+                    # Only its upstream source timestamp can refresh BRTI.
+                    rest_value, rest_source_ts, rest_host, rest_attempts = (
+                        await self._poll_official_brti_rest(session)
                     )
-                    await asyncio.sleep(backoff_seconds)
-                    backoff_seconds = min(backoff_seconds * 2.0, 20.0)
+                    attempt_details.extend(rest_attempts)
+                    if (
+                        rest_value is not None
+                        and rest_source_ts is not None
+                        and (
+                            self._last_brti_source_ts is None
+                            or rest_source_ts > self._last_brti_source_ts
+                        )
+                    ):
+                        self.official_brti_price = rest_value
+                        self.last_brti_ts = rest_source_ts
+                        self.brti_status = "LIVE"
+                        self.brti_detail = (
+                            "Official CF Benchmarks BRTI REST passthrough fallback "
+                            f"via {rest_host}; WebSocket reconnecting"
+                        )
+                        self._last_brti_source_ts = rest_source_ts
+                        self._last_brti_value = rest_value
+                    elif rest_value is not None and rest_source_ts is not None:
+                        current_age = max(0.0, time.time() - rest_source_ts)
+                        attempt_details.append(
+                            "REST passthrough returned no newer source tick "
+                            f"(latest source age={current_age:.3f}s)"
+                        )
+                    if self._running:
+                        self.brti_detail = (
+                            "BRTI WebSocket reconnecting; official REST fallback "
+                            + (
+                                "LIVE"
+                                if self.brti_status == "LIVE"
+                                and safe_age_seconds(self.last_brti_ts) is not None
+                                and safe_age_seconds(self.last_brti_ts) <= settings.stale_feed_threshold_sec
+                                else "not fresh"
+                            )
+                            + "; "
+                            + " | ".join(attempt_details)
+                            + f"; retrying WebSocket in {backoff_seconds:.0f}s"
+                        )
+                        await asyncio.sleep(backoff_seconds)
+                        backoff_seconds = min(backoff_seconds * 2.0, 20.0)
     def get_feed_statuses(self) -> List[FeedStatus]:
         now = time.time()
         def status_for(ts):

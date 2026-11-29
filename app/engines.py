@@ -294,6 +294,254 @@ class WeaknessEngine:
             penalty += 15.0; flags.append("Balanced/indecisive order flow")
         return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, absorption_bias_score=absorption_bias, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad)
 
+
+class AbsorptionReversalEngine:
+    """Research-only detector for aggressive flow that fails to move price.
+
+    The detector uses timestamped aggressor trades and observed spot-price bars.
+    It does not consume order-book imbalance, does not modify WeaknessEngine,
+    and never emits an actionable trading decision.
+    """
+
+    WINDOW_SECONDS = 15.0
+    MIN_TRADES = 6
+    MIN_VOLUME_BTC = 0.03
+    MIN_TRADE_SPAN_SECONDS = 5.0
+    MIN_PRICE_BARS = 8
+    MIN_PRICE_SPAN_SECONDS = 7.0
+    MIN_FLOW_DOMINANCE = 0.35
+    MAX_ALIGNED_RESPONSE_BPS = 0.8
+    MIN_PRIOR_TREND_BPS = 1.0
+    MIN_ADVERSE_MOVE_BPS = 0.5
+
+    @staticmethod
+    def _return_bps(samples: List[Tuple[int, float, float]]) -> Optional[float]:
+        if len(samples) < AbsorptionReversalEngine.MIN_PRICE_BARS:
+            return None
+        ordered = sorted(samples, key=lambda item: item[0])
+        span = float(ordered[-1][0] - ordered[0][0])
+        first, last = float(ordered[0][1]), float(ordered[-1][1])
+        if (
+            span < AbsorptionReversalEngine.MIN_PRICE_SPAN_SECONDS
+            or not math.isfinite(first) or not math.isfinite(last)
+            or first <= 0 or last <= 0
+        ):
+            return None
+        return ((last - first) / first) * 10000.0
+
+    @staticmethod
+    def _empty(
+        status: str,
+        classification: str,
+        rationale: str,
+    ) -> "AbsorptionReversalReport":
+        from app.models import AbsorptionReversalReport
+        return AbsorptionReversalReport(
+            status=status,
+            classification=classification,
+            rationale=rationale,
+        )
+
+    def analyze(
+        self,
+        now: float,
+        contract: ContractInfo,
+        trades: List[Tuple[float, float, float, bool]],
+        bars_1s: List[Tuple[int, float, float]],
+        spot_age_sec: Optional[float],
+    ) -> "AbsorptionReversalReport":
+        from app.models import AbsorptionReversalReport
+
+        if (
+            not contract.is_official_kalshi
+            or contract.strike_source != "KALSHI_OFFICIAL"
+        ):
+            return self._empty(
+                "BLOCKED_NON_OFFICIAL_CONTRACT",
+                "NOT_AVAILABLE",
+                "Absorption/reversal research is recorded only against an official Kalshi BTC 15-minute contract.",
+            )
+
+        if (
+            spot_age_sec is None
+            or not math.isfinite(float(spot_age_sec))
+            or not 0.0 <= float(spot_age_sec) <= settings.stale_feed_threshold_sec
+        ):
+            return self._empty(
+                "STALE_INPUTS",
+                "NOT_AVAILABLE",
+                "Spot input is stale or unavailable; no absorption or reversal inference is made.",
+            )
+
+        window_start = now - self.WINDOW_SECONDS
+        prior_start = now - (2.0 * self.WINDOW_SECONDS)
+        valid_trades = []
+        for trade in trades:
+            try:
+                ts, _price, volume, buyer_is_maker = trade
+                ts, volume = float(ts), float(volume)
+                if (
+                    contract.open_timestamp <= ts <= now
+                    and window_start <= ts <= now
+                    and math.isfinite(ts) and math.isfinite(volume)
+                    and volume > 0
+                ):
+                    valid_trades.append((ts, volume, bool(buyer_is_maker)))
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
+
+        valid_bars = []
+        for bar in bars_1s:
+            try:
+                ts, price, volume = bar
+                ts, price = int(ts), float(price)
+                if (
+                    contract.open_timestamp <= ts <= now
+                    and prior_start <= ts <= now
+                    and math.isfinite(price) and price > 0
+                ):
+                    valid_bars.append((ts, price, float(volume)))
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
+
+        recent_bars = [bar for bar in valid_bars if bar[0] >= window_start]
+        prior_bars = [bar for bar in valid_bars if prior_start <= bar[0] < window_start]
+        recent_return = self._return_bps(recent_bars)
+        prior_return = self._return_bps(prior_bars)
+
+        trade_count = len(valid_trades)
+        buy_volume = sum(volume for _ts, volume, buyer_is_maker in valid_trades if not buyer_is_maker)
+        sell_volume = sum(volume for _ts, volume, buyer_is_maker in valid_trades if buyer_is_maker)
+        total_volume = buy_volume + sell_volume
+        trade_span = (
+            max(item[0] for item in valid_trades) - min(item[0] for item in valid_trades)
+            if trade_count >= 2 else 0.0
+        )
+        latest_bar_age = now - max((bar[0] for bar in recent_bars), default=-math.inf)
+
+        if latest_bar_age < 0 or latest_bar_age > settings.stale_feed_threshold_sec:
+            return self._empty(
+                "STALE_INPUTS",
+                "NOT_AVAILABLE",
+                "The latest observed price bar is stale; no absorption or reversal inference is made.",
+            )
+
+        if (
+            trade_count < self.MIN_TRADES
+            or total_volume < self.MIN_VOLUME_BTC
+            or trade_span < self.MIN_TRADE_SPAN_SECONDS
+            or recent_return is None
+            or prior_return is None
+        ):
+            return AbsorptionReversalReport(
+                status="INSUFFICIENT_HISTORY",
+                classification="INSUFFICIENT_HISTORY",
+                buy_volume_15s=round(buy_volume, 6),
+                sell_volume_15s=round(sell_volume, 6),
+                trade_count_15s=trade_count,
+                price_return_bps=None if recent_return is None else round(recent_return, 4),
+                prior_price_return_bps=None if prior_return is None else round(prior_return, 4),
+                rationale=(
+                    "Insufficient aligned 15-second trade and price history. "
+                    "The detector requires adequate aggressor volume, trade coverage, "
+                    "and observed price bars in both the current and preceding windows."
+                ),
+            )
+
+        dominance = abs(buy_volume - sell_volume) / total_volume if total_volume > 0 else 0.0
+        flow_direction = 1 if buy_volume > sell_volume else -1 if sell_volume > buy_volume else 0
+        trade_quality = min(1.0, trade_count / 12.0)
+        volume_quality = min(1.0, total_volume / 0.06)
+        trade_coverage = min(1.0, trade_span / 10.0)
+        price_coverage = min(1.0, len(recent_bars) / 12.0) * min(1.0, len(prior_bars) / 12.0)
+        sample_quality = float(np.clip(
+            trade_quality * volume_quality * trade_coverage * price_coverage,
+            0.0, 1.0,
+        ))
+
+        if flow_direction == 0 or dominance < self.MIN_FLOW_DOMINANCE:
+            return AbsorptionReversalReport(
+                status="READY",
+                classification="BALANCED_FLOW",
+                buy_volume_15s=round(buy_volume, 6),
+                sell_volume_15s=round(sell_volume, 6),
+                trade_count_15s=trade_count,
+                flow_dominance=round(dominance, 4),
+                trade_sample_quality=round(sample_quality, 4),
+                price_return_bps=round(recent_return, 4),
+                prior_price_return_bps=round(prior_return, 4),
+                rationale="No sufficiently dominant aggressive side; order-book changes alone are not treated as absorption.",
+            )
+
+        aligned_response = flow_direction * recent_return
+        if aligned_response > self.MAX_ALIGNED_RESPONSE_BPS:
+            return AbsorptionReversalReport(
+                status="READY",
+                classification="FLOW_ALIGNED",
+                buy_volume_15s=round(buy_volume, 6),
+                sell_volume_15s=round(sell_volume, 6),
+                trade_count_15s=trade_count,
+                flow_dominance=round(dominance, 4),
+                trade_sample_quality=round(sample_quality, 4),
+                price_return_bps=round(recent_return, 4),
+                prior_price_return_bps=round(prior_return, 4),
+                aligned_response_bps=round(aligned_response, 4),
+                rationale="Aggressive trade flow and observed price response are moving in the same direction; absorption is not detected.",
+            )
+
+        absorption_signal = Signal.DOWN if flow_direction > 0 else Signal.UP
+        resistance = float(np.clip(
+            (self.MAX_ALIGNED_RESPONSE_BPS - aligned_response) / 2.0,
+            0.0, 1.0,
+        ))
+        strength = float(np.clip(
+            100.0 * (0.45 * dominance + 0.35 * resistance + 0.20 * sample_quality),
+            0.0, 100.0,
+        ))
+        reversal_confirmed = bool(
+            prior_return * flow_direction >= self.MIN_PRIOR_TREND_BPS
+            and aligned_response <= -self.MIN_ADVERSE_MOVE_BPS
+        )
+        classification = (
+            "BEARISH_REVERSAL_CONFIRMED" if flow_direction > 0
+            else "BULLISH_REVERSAL_CONFIRMED"
+        ) if reversal_confirmed else (
+            "BUYER_ABSORPTION" if flow_direction > 0 else "SELLER_ABSORPTION"
+        )
+        confidence = float(np.clip(
+            50.0 + 30.0 * sample_quality + 15.0 * dominance + (5.0 if reversal_confirmed else 0.0),
+            0.0, 95.0,
+        ))
+        rationale = (
+            "Aggressive buying is present, but the observed spot price has turned down after an earlier upward move."
+            if flow_direction > 0 and reversal_confirmed else
+            "Aggressive selling is present, but the observed spot price has turned up after an earlier downward move."
+            if flow_direction < 0 and reversal_confirmed else
+            "Aggressive buying is not producing the expected upward price response; bearish reversal pressure is on watch."
+            if flow_direction > 0 else
+            "Aggressive selling is not producing the expected downward price response; bullish reversal pressure is on watch."
+        )
+        return AbsorptionReversalReport(
+            status="READY",
+            classification=classification,
+            directional_bias=absorption_signal,
+            reversal_signal=absorption_signal if reversal_confirmed else Signal.WAIT,
+            absorption_detected=True,
+            reversal_watch=not reversal_confirmed,
+            reversal_confirmed=reversal_confirmed,
+            strength=round(strength, 1),
+            confidence=round(confidence, 1),
+            buy_volume_15s=round(buy_volume, 6),
+            sell_volume_15s=round(sell_volume, 6),
+            trade_count_15s=trade_count,
+            flow_dominance=round(dominance, 4),
+            trade_sample_quality=round(sample_quality, 4),
+            price_return_bps=round(recent_return, 4),
+            prior_price_return_bps=round(prior_return, 4),
+            aligned_response_bps=round(aligned_response, 4),
+            rationale=rationale,
+        )
+
 class RegimeEngine:
     def analyze(self, ev: EvidenceMetrics, weakness: WeaknessReport, bars_1s: List[Tuple[int, float, float]]) -> RegimeReport:
         prices = [b[1] for b in bars_1s[-180:]]
