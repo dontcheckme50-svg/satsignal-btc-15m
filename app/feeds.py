@@ -1529,7 +1529,10 @@ class MarketDataHub:
                         + " | ".join(attempt_details)
                         + f"; retrying WebSocket in {backoff_seconds:.0f}s"
                     )
-                    await asyncio.sleep(backoff_seconds)
+                    delay = min(backoff_seconds, 20.0) + random.uniform(
+                        0.0, min(1.0, backoff_seconds * 0.25)
+                    )
+                    await asyncio.sleep(delay)
                     backoff_seconds = min(backoff_seconds * 2.0, 20.0)
     def get_feed_statuses(self) -> List[FeedStatus]:
         now = time.time()
