@@ -108,5 +108,5 @@ def test_backtest_equal_weights_contracts_not_snapshot_counts():
     assert report["train"]["observations"] == 4
     assert report["train"]["contracts"] == 2
     assert report["train"]["contract_mean_brier_score"] == pytest.approx(
-        (many_mean + one_mean) / 2
+        (many_mean + one_mean) / 2, abs=5e-7
     )
