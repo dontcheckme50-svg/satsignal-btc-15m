@@ -2569,6 +2569,55 @@ def test_binance_depth_parser_rejects_malformed_or_crossed_books():
     ) is None
 
 
+def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(monkeypatch):
+    from types import SimpleNamespace
+    import app.feeds as feeds_module
+
+    hub = MarketDataHub()
+    hub._running = True
+    monkeypatch.setattr(
+        feeds_module,
+        "settings",
+        SimpleNamespace(
+            binance_ws_url="wss://test.invalid/stream",
+            stale_feed_threshold_sec=0.02,
+        ),
+    )
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def recv(self):
+            await asyncio.sleep(0.005)
+            return json.dumps({
+                "stream": "btcusdt@depth20@100ms",
+                "data": {
+                    "lastUpdateId": 160,
+                    "bids": [["89999", "1"]],
+                    "asks": [["90001", "1"]],
+                },
+            })
+
+    monkeypatch.setattr(
+        feeds_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    with pytest.raises(RuntimeError, match="aggregate-trade stream is silent/stale"):
+        asyncio.run(hub._run_binance_ws())
+
+    assert hub.last_book_source == "BINANCE_SPOT"
+    assert hub.bids == [(89999.0, 1.0)]
+    assert hub.asks == [(90001.0, 1.0)]
+    assert hub.last_spot_ts == 0.0
+    assert hub.trade_stream_source == "NONE"
+
+
 def test_short_price_history_does_not_create_rsi_volatility_or_momentum():
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 100.0, close_timestamp=now + 800.0)
