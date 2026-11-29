@@ -290,6 +290,7 @@ class DashboardSnapshot(BaseModel):
     forecast: ForecastReport = Field(default_factory=ForecastReport)
     absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
     radar_leadership: RadarLeadershipReport = Field(default_factory=RadarLeadershipReport)
+    settlement_win_radar: SettlementWinRadarReport = Field(default_factory=SettlementWinRadarReport)
     scoreboard: Scoreboard
     recent_predictions: List[PredictionRecord]
     recent_trades: List[TradeRecord]
