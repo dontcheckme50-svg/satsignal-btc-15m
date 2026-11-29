@@ -25,6 +25,60 @@ def test_venue_snapshot_calculates_mid_spread_and_imbalance():
     assert snapshot["imbalance"] == 0.0
 
 
+def test_venue_heartbeat_confirms_quiet_book_without_faking_book_update_time():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    _book(venue, 90000.0, 90010.0, 3.0)
+    venue.book_snapshot_ready = True
+    venue.last_book_ts = now - 12.0
+    venue.last_book_health_ts = now
+    venue.last_message_ts = now
+    snapshot = venue.snapshot(now)
+
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["freshness_source"] == "HEARTBEAT"
+    assert snapshot["age_seconds"] == 0.0
+    assert snapshot["book_update_age_seconds"] == 12.0
+
+
+def test_disconnected_quiet_book_does_not_use_old_heartbeat_as_freshness():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    _book(venue, 90000.0, 90010.0, 3.0)
+    venue.book_snapshot_ready = True
+    venue.last_book_ts = now - 12.0
+    venue.last_book_health_ts = now
+    venue.connected = False
+
+    snapshot = venue.snapshot(now)
+
+    assert snapshot["status"] == "STALE"
+    assert snapshot["freshness_source"] == "BOOK_UPDATE"
+    assert snapshot["book_update_age_seconds"] == 12.0
+
+
+def test_coinbase_subscription_requires_level2_matches_and_heartbeat():
+    reference = MultiExchangeReference()
+    complete = {
+        "type": "subscriptions",
+        "channels": [
+            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+            {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+        ],
+    }
+    without_heartbeat = {
+        "type": "subscriptions",
+        "channels": [
+            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+        ],
+    }
+
+    assert reference._coinbase_subscription_confirmed(complete) is True
+    assert reference._coinbase_subscription_confirmed(without_heartbeat) is False
+
+
 def test_multi_exchange_reference_requires_two_live_venues():
     reference = MultiExchangeReference()
     _book(reference.coinbase, 90000, 90010, 5.0)
@@ -304,6 +358,8 @@ async def test_clean_websocket_close_marks_venue_disconnected_and_backoffs(monke
             return None
         async def send(self, _message):
             return None
+        async def recv(self):
+            return None
         def __aiter__(self):
             async def empty():
                 if False:
@@ -323,6 +379,141 @@ async def test_clean_websocket_close_marks_venue_disconnected_and_backoffs(monke
     assert venue.reconnects == 1
     assert "closed cleanly" in venue.last_error
 
+
+
+@pytest.mark.asyncio
+async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venue_live(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    now = time.time()
+    messages = [
+        {
+            "method": "subscribe",
+            "result": {"channel": "book", "symbol": "BTC/USD", "depth": 10},
+            "success": True,
+            "req_id": 1001,
+        },
+        {
+            "method": "subscribe",
+            "result": {"channel": "trade", "symbol": "BTC/USD"},
+            "success": True,
+            "req_id": 1002,
+        },
+        {
+            "channel": "book",
+            "type": "snapshot",
+            "data": [{
+                "symbol": "BTC/USD",
+                "bids": [{"price": 90000.0, "qty": 2.0}],
+                "asks": [{"price": 90010.0, "qty": 3.0}],
+            }],
+        },
+        {"channel": "heartbeat"},
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return None
+        async def send(self, _message):
+            return None
+        async def recv(self):
+            message = messages.pop(0)
+            if not messages:
+                reference._running = False
+            return json.dumps(message)
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await reference._kraken_loop()
+
+    snap = reference.kraken.snapshot(time.time())
+    assert reference.kraken.connected is True
+    assert reference.kraken.book_snapshot_ready is True
+    assert snap["status"] == "LIVE"
+    assert snap["freshness_source"] == "HEARTBEAT"
+    assert snap["mid"] == 90005.0
+
+
+@pytest.mark.asyncio
+async def test_bitstamp_order_book_survives_independent_ticker_endpoint_failure(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    requests = []
+
+    class FakeResponse:
+        def __init__(self, payload=None, error=None):
+            self.payload = payload
+            self.error = error
+        async def __aenter__(self):
+            if self.error:
+                raise self.error
+            return self
+        async def __aexit__(self, *args):
+            return None
+        def raise_for_status(self):
+            return None
+        async def json(self):
+            return self.payload
+
+    class FakeSession:
+        def __init__(self, timeout=None):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return None
+        def get(self, url):
+            requests.append(url)
+            if "order_book" in url:
+                return FakeResponse({
+                    "timestamp": str(int(time.time())),
+                    "bids": [["90000", "1.2"], ["89999", "2.0"]],
+                    "asks": [["90010", "1.4"], ["90011", "2.0"]],
+                })
+            return FakeResponse(error=RuntimeError("ticker endpoint temporarily unavailable"))
+
+    monkeypatch.setattr(multi_exchange_module.aiohttp, "ClientSession", FakeSession)
+
+    async def stop_after_first_poll(_seconds):
+        reference._running = False
+
+    monkeypatch.setattr(multi_exchange_module.asyncio, "sleep", stop_after_first_poll)
+    await reference._bitstamp_poll_loop()
+
+    snapshot = reference.bitstamp.snapshot()
+    assert any("order_book" in url for url in requests)
+    assert any("ticker" in url for url in requests)
+    assert reference.bitstamp.connected is True
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["mid"] == 90005.0
+    assert "ticker endpoint temporarily unavailable" in reference.bitstamp.last_error
+
+
+def test_usd_composite_remains_live_on_heartbeat_confirmed_unchanged_coinbase_and_kraken_books():
+    reference = MultiExchangeReference()
+    now = time.time()
+    _book(reference.coinbase, 90000.0, 90010.0, 4.0)
+    _book(reference.kraken, 90002.0, 90012.0, 3.0)
+
+    for venue in (reference.coinbase, reference.kraken):
+        venue.book_snapshot_ready = True
+        venue.last_book_ts = now - 9.0
+        venue.last_book_health_ts = now
+        venue.last_message_ts = now
+        venue.connected = True
+
+    snapshot = reference.get_snapshot(now)
+
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["usd_venue_count_live"] == 2
+    assert set(snapshot["included_venues"]) == {"COINBASE", "KRAKEN"}
+    assert snapshot["reference_price"] is not None
 
 
 def test_shadow_trade_ingestion_rejects_nonfinite_and_invalid_values():
