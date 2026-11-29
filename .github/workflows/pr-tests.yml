@@ -10,6 +10,7 @@ on:
       - memory-ledger-targeted-v1
       - memory-ledger-transfer
       - supabase-only-memory-ledger-v1
+      - feat/absorption-reversal-intelligence-20261129
 
 permissions:
   contents: read
