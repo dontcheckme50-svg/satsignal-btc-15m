@@ -590,9 +590,7 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.bitstamp.connected = False
-                self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
-                self.bitstamp.reconnects += 1
+                self.bitstamp.record_failure(f"{type(exc).__name__}: {exc}")
                 await asyncio.sleep(1.5)
 
     async def _bitstamp_poll_session_loop(self):
@@ -616,7 +614,7 @@ class MultiExchangeReference:
                     errors = []
 
                     if isinstance(book_result, Exception):
-                        self.bitstamp.connected = False
+                        self.bitstamp.update_state(connected=False)
                         errors.append(f"order_book: {type(book_result).__name__}: {book_result}")
                     elif isinstance(book_result, dict):
                         bids, asks = {}, {}
@@ -639,17 +637,12 @@ class MultiExchangeReference:
                             if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
                                 asks[price] = qty
                         if bids and asks and max(bids) < min(asks):
-                            self.bitstamp.bids = bids
-                            self.bitstamp.asks = asks
-                            self.bitstamp.last_book_ts = now
-                            self.bitstamp.last_book_health_ts = now
-                            self.bitstamp.book_snapshot_ready = True
-                            self.bitstamp.connected = True
+                            self.bitstamp.update_book(bids, asks, now, health_ts=now)
                         else:
-                            self.bitstamp.connected = False
+                            self.bitstamp.update_state(connected=False)
                             errors.append("order_book: missing, malformed, or crossed BTC/USD book")
                     else:
-                        self.bitstamp.connected = False
+                        self.bitstamp.update_state(connected=False)
                         errors.append("order_book: unexpected response type")
 
                     if isinstance(ticker_result, Exception):
@@ -661,21 +654,20 @@ class MultiExchangeReference:
                             last = None
                         if last is not None and math.isfinite(last) and last > 0:
                             # A REST ticker is not an execution stream.
-                            self.bitstamp.last_trade_price = last
-                            self.bitstamp.last_ticker_ts = now
+                            self.bitstamp.update_state(last_trade_price=last, last_ticker_ts=now)
                         else:
                             errors.append("ticker: missing/invalid last price")
                     else:
                         errors.append("ticker: unexpected response type")
 
-                    self.bitstamp.last_message_ts = now
-                    self.bitstamp.last_error = "; ".join(errors) if errors else None
+                    self.bitstamp.update_state(
+                        last_message_ts=now,
+                        last_error="; ".join(errors) if errors else None,
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    self.bitstamp.connected = False
-                    self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
-                    self.bitstamp.reconnects += 1
+                    self.bitstamp.record_failure(f"{type(exc).__name__}: {exc}")
                 await asyncio.sleep(2.0)
     @staticmethod
     def _aggregate_trade_flow(venues: List[dict], windows=(15, 60, 180)) -> dict:
