@@ -810,17 +810,13 @@ class PredictorOrchestrator:
         # FinalDecisionEngine explicitly records its strict Engine-F + BRTI
         # Settlement-Radar consensus. Research output remains visible even
         # when the immutable official lock is not yet authorized.
-        strict_brti_consensus = any(
-            "Engine F official-BRTI model" in detail
-            and "Official BRTI Settlement Radar" in detail
-            for detail in final.agreement_details
+        strict_brti_consensus = bool(
+            final.benchmark_override
+            and final.agreement_status == "STRONG_CONSENSUS"
         )
         official_brti_lock_eligible = bool(
             brti_is_fresh
-            and (not ev.brti_conflict or (
-                final.agreement_status == "STRONG_CONSENSUS"
-                and strict_brti_consensus
-            ))
+            and (not ev.brti_conflict or strict_brti_consensus)
         )
         if record_to_db:
             if not new_contract.is_official_kalshi or self.ledger.has_official_prediction_lock(new_contract.ticker):
