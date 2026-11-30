@@ -716,3 +716,56 @@ def test_market_history_snapshots_are_safe_during_concurrent_feed_updates():
     assert len(hub.snapshot_trade_history()) == 1000
     assert len(hub.snapshot_bar_history()) > 0
     assert len(hub.snapshot_brti_history()) == 1000
+
+def test_atomic_market_snapshot_keeps_order_book_fields_from_one_update():
+    hub = MarketDataHub()
+    start = time.time() - 5.0
+
+    def write_books():
+        for index in range(500):
+            timestamp = start + index * 0.001
+            bid = 1000.0 + index
+            assert hub.ingest_book(
+                timestamp,
+                [(bid, 2.0)],
+                [(bid + 2.0, 3.0)],
+                source=f"BOOK_{index}",
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(write_books)
+        while not writer.done():
+            state = hub.snapshot_market_state()
+            assert isinstance(state["bids"], list)
+            assert isinstance(state["asks"], list)
+            if state["bids"] and state["asks"]:
+                bid = state["bids"][0][0]
+                ask = state["asks"][0][0]
+                # Every published book uses a two-point spread. A mixed
+                # bid/ask generation would violate this invariant.
+                assert ask - bid == pytest.approx(2.0)
+                assert state["last_book_source"].startswith("BOOK_")
+        writer.result()
+
+    final_state = hub.snapshot_market_state()
+    assert final_state["last_book_ts"] > 0
+    assert final_state["asks"][0][0] - final_state["bids"][0][0] == pytest.approx(2.0)
+
+
+def test_atomic_market_snapshot_returns_independent_history_copies():
+    hub = MarketDataHub()
+    now = time.time() - 1.0
+    assert hub.ingest_trade(now, 60000.0, 0.01, False, "TEST_SPOT")
+    hub._record_official_brti_tick(90000.0, now)
+
+    state = hub.snapshot_market_state()
+    state["trades"].clear()
+    state["bars_1s"].clear()
+    state["brti_history"].clear()
+    state["bids"].append((1.0, 1.0))
+    state["asks"].append((2.0, 1.0))
+
+    assert len(hub.snapshot_trade_history()) == 1
+    assert len(hub.snapshot_brti_history()) == 1
+    assert not hub.bids
+    assert not hub.asks
