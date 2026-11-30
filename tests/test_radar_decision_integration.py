@@ -302,6 +302,7 @@ def _venue_flow(name, delta_ratio, *, age=1.0, trades=10, classified=1.0):
             "windows": {
                 "15": {
                     "trade_count": trades,
+                    "classified_trade_count": trades,
                     "classified_volume_btc": classified,
                     "delta_ratio": delta_ratio,
                 }
