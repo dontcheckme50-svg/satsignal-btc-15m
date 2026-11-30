@@ -148,6 +148,56 @@ def _score_model(rows: list[dict], model: str) -> dict:
     }
 
 
+
+
+def _score_families(rows: list[dict], min_quality: float = 0.50) -> dict:
+    """Score diagnostic family directions without combining them into a vote."""
+    by_family: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    qualities: dict[str, list[float]] = defaultdict(list)
+    observations: dict[str, int] = defaultdict(int)
+    for row in rows:
+        evidence = row["payload"].get("evidence") or {}
+        families = evidence.get("evidence_families") or {}
+        if not isinstance(families, dict):
+            continue
+        for name, family in families.items():
+            if not isinstance(family, dict):
+                continue
+            if family.get("contract_ticker") != row["contract_ticker"]:
+                continue
+            if not _finite(family.get("quality")):
+                continue
+            quality = max(0.0, min(1.0, float(family["quality"])))
+            observations[name] += 1
+            qualities[name].append(quality)
+            signal = str(family.get("signal") or "").upper()
+            if quality >= min_quality and signal in ("UP", "DOWN"):
+                by_family[name][row["contract_ticker"]].append(
+                    int(signal == row["actual_outcome"])
+                )
+    result = {}
+    for name in sorted(set(observations) | set(by_family)):
+        contract_rates = [
+            sum(calls) / len(calls)
+            for calls in by_family[name].values() if calls
+        ]
+        calls = sum(len(values) for values in by_family[name].values())
+        result[name] = {
+            "observations": observations[name],
+            "directional_calls": calls,
+            "mean_quality": round(sum(qualities[name]) / len(qualities[name]), 4)
+            if qualities[name] else None,
+            "directional_accuracy_pct": round(
+                sum(sum(values) for values in by_family[name].values()) / calls * 100.0, 2
+            ) if calls else None,
+            "contract_balanced_accuracy_pct": round(
+                sum(contract_rates) / len(contract_rates) * 100.0, 2
+            ) if contract_rates else None,
+            "minimum_quality_for_scoring": min_quality,
+            "is_independent_vote": False,
+        }
+    return result
+
 def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
     """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
 
@@ -205,6 +255,10 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             }
             for partition, partition_rows in partitions.items()
         },
+        "family_diagnostics": {
+            partition: _score_families(partition_rows)
+            for partition, partition_rows in partitions.items()
+        },
         "checkpoint_metrics": {},
         "context": {
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
@@ -222,6 +276,9 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
     for checkpoint, (low, high) in CHECKPOINT_WINDOWS.items():
         subset = [r for r in accepted if low <= r["seconds_remaining"] <= high]
         report["checkpoint_metrics"][checkpoint] = {
-            model: _score_model(subset, model) for model in model_names
+            "models": {
+                model: _score_model(subset, model) for model in model_names
+            },
+            "families": _score_families(subset),
         }
     return report
