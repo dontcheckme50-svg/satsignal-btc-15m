@@ -258,7 +258,11 @@ def _score_diagnostic_component(
             continue
         quality = max(0.0, min(1.0, quality))
         qualities.append(quality)
-        if quality < min_quality or not eligible_fn(section):
+        try:
+            eligible = bool(eligible_fn(section))
+        except (TypeError, ValueError, OverflowError):
+            eligible = False
+        if quality < min_quality or not eligible:
             continue
         signal = str(section.get(signal_key) or "").upper()
         if signal not in ("UP", "DOWN"):
