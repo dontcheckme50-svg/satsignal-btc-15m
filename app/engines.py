@@ -622,8 +622,11 @@ class RadarLeadershipEngine:
                 "cross_venue_sources": [],
             }
 
+        venue_items = snapshot.get("venues")
+        if not isinstance(venue_items, list):
+            venue_items = []
         votes = []
-        for venue in snapshot.get("venues", []):
+        for venue in venue_items:
             if not isinstance(venue, dict):
                 continue
             name = str(venue.get("venue") or "UNKNOWN")
@@ -638,7 +641,7 @@ class RadarLeadershipEngine:
                 continue
             age = flow.get("latest_trade_age_seconds")
             ratio = window.get("delta_ratio")
-            count = window.get("trade_count", 0)
+            count = window.get("classified_trade_count", 0)
             classified = window.get("classified_volume_btc", 0.0)
             try:
                 age, ratio = float(age), float(ratio)
