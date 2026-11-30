@@ -1087,3 +1087,62 @@ def test_weakness_engine_exports_family_reliability_without_directional_votes():
     assert stale_brti.family_quality["official_settlement_location"] == 0.0
     # Engine B reports reliability only; it does not manufacture a direction.
     assert not hasattr(fresh, "signal")
+
+
+def test_early_engine_groups_correlated_inputs_into_shared_families():
+    from app.intelligence import build_evidence_family
+
+    c = contract()
+    families = {
+        "aggressive_flow": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=300.0, age_seconds=0.2,
+            horizon_seconds=60.0, score=0.7, quality=0.8,
+            source="spot_trade_tape", independence_group="AGGRESSOR_FLOW",
+            components=["buy_sell_pressure_60s", "trade_delta_60s"],
+        ),
+        "passive_liquidity": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=300.0, age_seconds=0.2,
+            horizon_seconds=0.0, score=-0.2, quality=0.9,
+            source="spot_order_book", independence_group="RESTING_LIQUIDITY",
+            components=["orderbook_imbalance", "large_order_bias"],
+        ),
+        "price_response": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=300.0, age_seconds=0.2,
+            horizon_seconds=120.0, score=0.5, quality=0.8,
+            source="active_contract_trade_bars", independence_group="PRICE_RESPONSE",
+            components=["momentum_30s", "price_structure"],
+        ),
+    }
+    shared_quality = {
+        "aggressive_flow": 0.8,
+        "passive_liquidity": 0.9,
+        "price_response": 0.8,
+    }
+    w = weakness(family_quality=shared_quality)
+    bullish_raw = evidence(
+        evidence_families=families,
+        trade_delta_60s=10.0,
+        buying_pressure_pct=90.0,
+        selling_pressure_pct=10.0,
+        momentum_score=60.0,
+        structure_bias="BULLISH_HH_HL",
+        orderbook_imbalance=0.9,
+    )
+    bearish_raw = evidence(
+        evidence_families=families,
+        trade_delta_60s=-10.0,
+        buying_pressure_pct=10.0,
+        selling_pressure_pct=90.0,
+        momentum_score=-60.0,
+        structure_bias="BEARISH_LH_LL",
+        orderbook_imbalance=-0.9,
+    )
+
+    first = EarlyPredictionEngine().analyze(bullish_raw, w, c)
+    second = EarlyPredictionEngine().analyze(bearish_raw, w, c)
+
+    # Once family snapshots exist, raw correlated sub-signals cannot each
+    # amplify the same evidence a second time.
+    assert first.up_prob == second.up_prob
+    assert first.down_prob == second.down_prob
+    assert first.signal == second.signal
