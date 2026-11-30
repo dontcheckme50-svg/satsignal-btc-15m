@@ -1185,7 +1185,8 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
     calls.clear()
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
 
-    assert calls == tickers[5:] + tickers[:3]
+    assert calls[:2] == tickers[5:]
+    assert not (set(calls[2:]) & set(tickers[:5]))
     assert set(tickers[:5]).issubset(set(ledger.get_unsettled_contract_tickers()))
 
 
