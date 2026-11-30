@@ -204,7 +204,9 @@ async def get_forecast():
 @app.post("/api/forecast/lock")
 async def lock_forecast():
     try:
-        row = orchestrator.lock_forecast()
+        # The orchestrator state lock may wait for an in-progress worker-thread
+        # evaluation. Keep that wait off FastAPI's event loop.
+        row = await asyncio.to_thread(orchestrator.lock_forecast)
         return {
             "ok": True,
             "lock": row,
