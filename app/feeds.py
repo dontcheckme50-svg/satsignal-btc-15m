@@ -112,6 +112,10 @@ def safe_age_seconds(timestamp: Optional[float], now: Optional[float] = None) ->
     return max(0.0, current - ts)
 
 class MarketDataHub:
+    # Keep silent-stream recovery aligned with the five-second feed freshness gate.
+    KALSHI_TICKER_IDLE_TIMEOUT_SECONDS = 6.0
+    BRTI_TICK_IDLE_TIMEOUT_SECONDS = 6.0
+
     def __init__(self):
         self.live_price: Optional[float] = None
         self.active_spot_source: str = "NONE"
@@ -1095,7 +1099,7 @@ class MarketDataHub:
                                     or current.close_timestamp <= time.time()
                                 ):
                                     break
-                                timeout = 5.0 if not acknowledged else 6.0
+                                timeout = 5.0 if not acknowledged else self.KALSHI_TICKER_IDLE_TIMEOUT_SECONDS
                                 stage = "ticker subscription acknowledgement" if not acknowledged else "ticker update"
                                 frame = await ws.receive(timeout=timeout)
                                 if frame.type == aiohttp.WSMsgType.PING:
@@ -1452,7 +1456,7 @@ class MarketDataHub:
                                         timeout = 6.0 if channel == "cfbenchmarks_value" else 4.0
                                         stage = "first BRTI source tick"
                                     else:
-                                        timeout = 6.0
+                                        timeout = self.BRTI_TICK_IDLE_TIMEOUT_SECONDS
                                         stage = "next BRTI source tick"
                                     frame = await ws.receive(timeout=timeout)
                                     if frame.type == aiohttp.WSMsgType.TEXT:
