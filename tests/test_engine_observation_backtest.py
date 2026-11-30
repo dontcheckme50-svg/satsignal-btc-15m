@@ -160,3 +160,62 @@ def test_engine_backtest_rejects_malformed_historical_payloads_without_crashing(
     report = evaluate_engine_observations([malformed_contract, malformed_json])
     assert report["accepted_observations"] == 0
     assert report["rejected_observations"] == 2
+
+
+def test_radar_and_absorption_diagnostics_are_scored_separately_from_engine_votes():
+    rows = [
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0, outcome="UP"),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0, outcome="UP"),
+        _observation("KXBTC15M-C", 2400.0, 3000.0, 600.0, outcome="DOWN"),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0, outcome="DOWN"),
+    ]
+    for row in rows:
+        row["payload"]["radar_leadership"] = {
+            "status": "READY",
+            "dominant_aggressor": "UP",
+            "provisional_leader": "UP",
+            "leadership_state": "UP_LEAD",
+            "provisional_quality": 0.8,
+            "effective_control": "UP",
+            "reversal_confirmed": True,
+            "evidence_quality": 0.9,
+            "kalshi_market_status": "READY",
+            "kalshi_market_signal": "UP",
+            "kalshi_yes_probability": 0.75,
+            "kalshi_quote_spread": 0.02,
+            "cross_venue_status": "READY",
+            "cross_venue_signal": "UP",
+            "cross_venue_venue_count": 3,
+            "cross_venue_agreement_ratio": 0.8,
+        }
+        row["payload"]["absorption_reversal"] = {
+            "status": "READY",
+            "reversal_signal": "UP",
+            "reversal_confirmed": True,
+            "trade_sample_quality": 0.9,
+        }
+        row["payload"]["settlement_win_radar"] = {
+            "status": "READY",
+            "signal": "UP",
+            "up_probability": 0.8,
+            "evidence_quality": 0.9,
+        }
+
+    # Engine B/settlement checks may disqualify a reversal; it must not be
+    # scored as a confirmed reversal merely because its signal field is UP.
+    rows[1]["payload"]["radar_leadership"]["reversal_confirmed"] = False
+    rows[1]["payload"]["absorption_reversal"]["reversal_confirmed"] = False
+
+    report = evaluate_engine_observations(rows, holdout_fraction=0.25)
+    radar = report["radar_diagnostics"]["train"]
+
+    assert radar["dominant_aggressor"]["directional_calls"] == 3
+    assert radar["provisional_leader"]["directional_calls"] == 3
+    assert radar["confirmed_control"]["directional_calls"] == 2
+    assert radar["cross_venue_flow"]["directional_calls"] == 3
+    assert radar["kalshi_market"]["directional_calls"] == 3
+    assert radar["confirmed_absorption_reversal"]["directional_calls"] == 2
+    assert radar["official_brti_settlement_radar"]["directional_calls"] == 3
+    assert radar["official_brti_settlement_radar"]["brier_score"] == 0.04
+    assert radar["cross_venue_flow"]["is_independent_vote"] is False
+    assert radar["confirmed_control"]["diagnostic_only"] is True
