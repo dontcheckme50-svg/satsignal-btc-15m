@@ -4,6 +4,7 @@ import json
 import math
 import time
 from collections import deque
+from threading import RLock
 from typing import Dict, List, Optional, Tuple
 
 import websockets
@@ -23,6 +24,10 @@ class VenueBook:
         self.last_ticker_ts: float = 0.0
         self.last_trade_price: Optional[float] = None
         self.trades = deque(maxlen=50000)
+        # Multi-exchange WebSocket workers append while the orchestrator reads
+        # cross-venue flow in a worker thread. Protect the deque and its
+        # associated latest-trade metadata, and iterate only copied snapshots.
+        self._trades_lock = RLock()
         self.connected = False
         self.last_error: Optional[str] = None
         self.reconnects = 0
@@ -51,13 +56,19 @@ class VenueBook:
             return False
         if side not in ("buy", "sell", "unknown"):
             side = "unknown"
-        self.trades.append((ts, price, qty, side))
-        self.last_trade_price, self.last_trade_ts = price, ts
+        with self._trades_lock:
+            self.trades.append((ts, price, qty, side))
+            self.last_trade_price, self.last_trade_ts = price, ts
         return True
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
         now = time.time() if now is None else now
-        latest_trade_age = (now - self.last_trade_ts) if self.last_trade_ts and now >= self.last_trade_ts else None
+        # Copy the bounded deque and matching timestamp under one lock.
+        # Evaluation runs in a worker thread while venue WebSockets append.
+        with self._trades_lock:
+            trades = list(self.trades)
+            last_trade_ts = self.last_trade_ts
+        latest_trade_age = (now - last_trade_ts) if last_trade_ts and now >= last_trade_ts else None
         result = {
             "latest_trade_age_seconds": round(latest_trade_age, 3) if latest_trade_age is not None else None,
             "windows": {},
@@ -65,7 +76,7 @@ class VenueBook:
         max_window = max(windows) if windows else 0
         # Exclude future-dated records as well as trades outside the rolling window.
         recent_max = []
-        for trade in self.trades:
+        for trade in trades:
             try:
                 ts, price, qty, side = trade
                 ts, price, qty = float(ts), float(price), float(qty)
