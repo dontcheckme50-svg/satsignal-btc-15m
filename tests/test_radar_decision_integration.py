@@ -558,3 +558,58 @@ def test_final_decision_keeps_directional_analysis_active_inside_final_entry_loc
 
     assert final.signal == Signal.UP
     assert final.agreement_status == "STRONG_CONSENSUS"
+
+
+
+def test_wait_is_neutral_when_cross_venue_has_a_direction():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={"signal": Signal.WAIT})
+    forecast = forecast.model_copy(update={
+        "signal": Signal.WAIT, "model_signal": Signal.WAIT,
+        "confidence": 52.0, "up_probability": 0.52, "down_probability": 0.48,
+    })
+    cross_venue = RadarLeadershipReport(
+        cross_venue_status="READY", cross_venue_signal=Signal.UP,
+        cross_venue_venue_count=2, cross_venue_agreement_ratio=1.0,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {},
+        forecast=forecast, inputs_fresh=True, radar_leadership=cross_venue,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+    assert not any("opposing the Evidence direction WAIT" in item for item in final.agreement_details)
+    assert "one or more required engines lack" in final.rationale.lower()
+
+
+def test_wait_is_neutral_when_kalshi_market_has_a_direction():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={"signal": Signal.WAIT})
+    forecast = forecast.model_copy(update={
+        "signal": Signal.WAIT, "model_signal": Signal.WAIT,
+        "confidence": 52.0, "up_probability": 0.52, "down_probability": 0.48,
+    })
+    market = RadarLeadershipReport(
+        kalshi_market_status="READY", kalshi_market_signal=Signal.DOWN,
+        kalshi_yes_probability=0.30, kalshi_quote_spread=0.03,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {},
+        forecast=forecast, inputs_fresh=True, radar_leadership=market,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+    assert "opposing the Evidence direction WAIT" not in final.rationale
+
+
+def test_opposition_requires_two_actual_directional_sides():
+    from app.intelligence import has_opposing_directional_votes, opposes
+
+    assert not opposes(Signal.UP, Signal.WAIT)
+    assert not opposes(Signal.WAIT, Signal.DOWN)
+    assert not has_opposing_directional_votes([Signal.WAIT, Signal.UP])
+    assert has_opposing_directional_votes([Signal.UP, Signal.WAIT, Signal.DOWN])
