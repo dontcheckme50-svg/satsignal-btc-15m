@@ -5,8 +5,7 @@ from scipy.stats import norm
 from app.config import settings
 from app.intelligence import (
     build_evidence_family, clamp_quality, direction_from_probability,
-    direction_from_score, has_opposing_directional_votes,
-    is_usable_evidence_family, opposes,
+    direction_from_score, is_usable_evidence_family, opposes,
 )
 from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
