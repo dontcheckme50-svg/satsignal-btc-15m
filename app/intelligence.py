@@ -9,6 +9,39 @@ from typing import Iterable
 from app.models import Signal
 
 
+def build_evidence_family(
+    *,
+    contract_ticker: str,
+    observed_at: float,
+    horizon_seconds: float,
+    score: float,
+    quality: float,
+    source: str,
+    independence_group: str,
+    components: Iterable[str],
+):
+    """Build a bounded, timestamped family observation without creating a new vote."""
+    from app.models import EvidenceFamilySnapshot
+
+    safe_score = float(score) if math.isfinite(float(score)) else 0.0
+    safe_score = max(-1.0, min(1.0, safe_score))
+    safe_time = float(observed_at) if math.isfinite(float(observed_at)) else 0.0
+    safe_horizon = max(0.0, float(horizon_seconds)) if math.isfinite(float(horizon_seconds)) else 0.0
+    safe_quality = clamp_quality(quality)
+    return EvidenceFamilySnapshot(
+        contract_ticker=str(contract_ticker),
+        observed_at=safe_time,
+        horizon_seconds=safe_horizon,
+        score=round(safe_score, 6),
+        signal=direction_from_score(safe_score, 0.12),
+        quality=safe_quality,
+        source=str(source),
+        independence_group=str(independence_group),
+        components=list(components),
+    )
+
+
+
 def clamp_quality(value: float) -> float:
     """Normalize a finite evidence-quality value to the inclusive 0..1 range."""
     try:
