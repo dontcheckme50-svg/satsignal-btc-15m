@@ -966,6 +966,7 @@ class FinalDecisionEngine:
         weights: dict,
         forecast: Optional[ForecastReport] = None,
         inputs_fresh: bool = False,
+        radar_leadership: Optional[RadarLeadershipReport] = None,
     ) -> FinalDecisionReport:
         z_terminal = (
             float(ev.strike_z_score)
@@ -992,15 +993,33 @@ class FinalDecisionEngine:
             down_prob = round(1.0 - up_prob, 4)
 
         forecast_signal = forecast.signal if forecast is not None else Signal.WAIT
+        # Radar is a conservative control check, not another independent score.
+        # Only a READY, adequate-quality confirmed-control report participates.
+        # A provisional leader or unconfirmed absorption must never veto a
+        # directional vote or create one on its own.
+        radar_signal = Signal.WAIT
+        radar_confirmed = bool(
+            radar_leadership is not None
+            and radar_leadership.status == "READY"
+            and radar_leadership.effective_control in (Signal.UP, Signal.DOWN)
+            and radar_leadership.evidence_quality >= RadarLeadershipEngine.MIN_SAMPLE_QUALITY
+        )
+        if radar_confirmed:
+            radar_signal = radar_leadership.effective_control
+
         components = [("Evidence", ev.signal)]
         if early.active_window:
             components.append(("Early", early.signal))
         components.append(("Forecast", forecast_signal))
+        if radar_confirmed:
+            components.append(("Radar Control", radar_signal))
         component_text = [f"{name}={signal.value}" for name, signal in components]
 
         # Evidence and Forecast are the core engines. During the configured
         # early window, Engine D is also required to cast the same directional
         # vote. A neutral WAIT is insufficient evidence, not silent approval.
+        # Confirmed Radar control is a one-way safety gate: it can withhold a
+        # conflicting direction, but cannot supply a missing directional vote.
         core_agrees = (
             ev.signal in (Signal.UP, Signal.DOWN)
             and forecast_signal in (Signal.UP, Signal.DOWN)
@@ -1008,16 +1027,29 @@ class FinalDecisionEngine:
         )
         early_required_but_neutral = early.active_window and early.signal == Signal.WAIT
         directional_votes = [
-            signal for signal in (ev.signal, forecast_signal, early.signal if early.active_window else Signal.WAIT)
+            signal for signal in (
+                ev.signal,
+                forecast_signal,
+                early.signal if early.active_window else Signal.WAIT,
+                radar_signal if radar_confirmed else Signal.WAIT,
+            )
             if signal in (Signal.UP, Signal.DOWN)
         ]
         has_opposing_votes = len(set(directional_votes)) > 1
         early_agrees = not early.active_window or early.signal == ev.signal
-        actionable_consensus = core_agrees and early_agrees
+        radar_agrees = not radar_confirmed or radar_signal == ev.signal
+        radar_conflict = radar_confirmed and not radar_agrees
+        actionable_consensus = core_agrees and early_agrees and radar_agrees
 
-        if actionable_consensus and early.active_window:
+        if actionable_consensus and early.active_window and radar_confirmed:
+            agreement = "STRONG_CONSENSUS"
+            details = ["Evidence, Early, Forecast, and confirmed Radar Control agree: " + ev.signal.value + "."]
+        elif actionable_consensus and early.active_window:
             agreement = "STRONG_CONSENSUS"
             details = ["Evidence, Early, and Forecast engines agree: " + ev.signal.value + "."]
+        elif actionable_consensus and radar_confirmed:
+            agreement = "STRONG_CONSENSUS"
+            details = ["Evidence, Forecast, and confirmed Radar Control agree: " + ev.signal.value + "."]
         elif actionable_consensus:
             agreement = "STRONG_CONSENSUS"
             details = ["Evidence and Forecast agree: " + ev.signal.value + "."]
@@ -1083,11 +1115,17 @@ class FinalDecisionEngine:
         elif contract.seconds_remaining <= settings.final_lockout_seconds:
             rationale = "WAIT: Final settlement averaging window active; no late directional entry."
         elif not actionable_consensus:
-            rationale = (
-                "WAIT: Conflicting engine evidence; arbiter withheld an UP/DOWN verdict."
-                if has_opposing_votes
-                else "WAIT: One or more required engines lack sufficient directional evidence."
-            )
+            if radar_conflict:
+                rationale = (
+                    f"WAIT: Confirmed Radar Control is {radar_signal.value}, opposing "
+                    f"the Evidence/Forecast direction {ev.signal.value}; control conflict must clear."
+                )
+            else:
+                rationale = (
+                    "WAIT: Conflicting engine evidence; arbiter withheld an UP/DOWN verdict."
+                    if has_opposing_votes
+                    else "WAIT: One or more required engines lack sufficient directional evidence."
+                )
         elif confidence < regime.min_confidence_required:
             rationale = f"WAIT: Calibrated probability {confidence}% is below the {regime.regime.value} hurdle ({regime.min_confidence_required}%)."
         elif ev.signal == Signal.UP and up_prob > 0.5:
