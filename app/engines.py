@@ -574,16 +574,25 @@ class RadarLeadershipEngine:
         cls, contract: ContractInfo, quote_age_sec: Optional[float] = None
     ) -> dict:
         """Read the YES quote as implied UP probability; reject missing/wide quotes."""
+        quote_side = "YES"
         try:
             bid = float(contract.yes_bid_dollars)
             ask = float(contract.yes_ask_dollars)
         except (TypeError, ValueError, OverflowError):
-            return {
-                "kalshi_market_status": "UNAVAILABLE",
-                "kalshi_market_signal": Signal.WAIT,
-                "kalshi_yes_probability": None,
-                "kalshi_quote_spread": None,
-            }
+            try:
+                no_bid = float(contract.no_bid_dollars)
+                no_ask = float(contract.no_ask_dollars)
+                if not math.isfinite(no_bid) or not math.isfinite(no_ask) or not 0.0 <= no_bid <= no_ask <= 1.0:
+                    raise ValueError("invalid NO quote")
+                bid, ask = no_bid, no_ask
+                quote_side = "NO_COMPLEMENT"
+            except (TypeError, ValueError, OverflowError):
+                return {
+                    "kalshi_market_status": "UNAVAILABLE",
+                    "kalshi_market_signal": Signal.WAIT,
+                    "kalshi_yes_probability": None,
+                    "kalshi_quote_spread": None,
+                }
         if (
             not math.isfinite(bid) or not math.isfinite(ask)
             or bid < 0.0 or ask > 1.0 or bid > ask
@@ -593,7 +602,7 @@ class RadarLeadershipEngine:
             signal = Signal.WAIT
         else:
             spread = ask - bid
-            probability = (bid + ask) / 2.0
+            probability = 1.0 - ((bid + ask) / 2.0) if quote_side == "NO_COMPLEMENT" else (bid + ask) / 2.0
             if spread > cls.MAX_KALSHI_QUOTE_SPREAD:
                 status = "WIDE_SPREAD"
                 signal = Signal.WAIT
