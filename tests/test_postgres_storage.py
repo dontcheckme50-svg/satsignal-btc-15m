@@ -141,3 +141,174 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
     assert matching[0]["settlement_source"] == "KALSHI_VERIFIED"
     assert matching[0]["actual_outcome"] == "UP"
     assert matching[0]["payload"]["contract"]["ticker"] == ticker
+
+
+def test_postgres_contract_scoped_locks_are_first_write_wins_under_concurrency():
+    from concurrent.futures import ThreadPoolExecutor
+
+    ticker = "KXBTC15M-IMM-" + uuid.uuid4().hex[:12]
+    ledger = PredictionLedger()
+
+    def write_forecast(index):
+        signal = "UP" if index % 2 == 0 else "DOWN"
+        up_prob = 0.8 if signal == "UP" else 0.2
+        return ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": f"2026-11-20 12:00:{index:02d} UTC",
+            "epoch_ts": 1795176000.0 + index,
+            "signal": signal,
+            "confidence": 80.0,
+            "up_prob": up_prob,
+            "down_prob": 1.0 - up_prob,
+            "forecast_mode": "OFFICIAL_BRTI",
+            "kalshi_yes_probability": 0.7,
+            "strike_price": 90000.0,
+            "btc_price_at_lock": 90010.0,
+        })
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        forecast_rows = list(pool.map(write_forecast, range(8)))
+
+    stored_forecast = ledger.get_forecast_lock(ticker)
+    assert stored_forecast is not None
+    assert stored_forecast["signal"] in ("UP", "DOWN")
+    assert all(row["signal"] == stored_forecast["signal"] for row in forecast_rows)
+    assert all(row["timestamp_iso"] == stored_forecast["timestamp_iso"] for row in forecast_rows)
+
+    def write_checkpoint(index):
+        signal = "UP" if index % 2 == 0 else "DOWN"
+        up_prob = 0.75 if signal == "UP" else 0.25
+        return ledger.record_checkpoint_prediction(
+            contract_ticker=ticker,
+            checkpoint_type="PRIMARY_10M",
+            timestamp_iso=f"2026-11-20 12:00:{index:02d} UTC",
+            epoch_ts=1795176000.0 + index,
+            strike_price=90000.0,
+            btc_price_at_pred=90010.0 + index,
+            seconds_remaining=600.0,
+            signal=signal,
+            confidence=75.0,
+            up_prob=up_prob,
+            down_prob=1.0 - up_prob,
+            status="LOCKED",
+            rationale=f"concurrent candidate {index}",
+            payload={"candidate": index},
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        checkpoint_rows = list(pool.map(write_checkpoint, range(8)))
+
+    stored_checkpoint = ledger.get_checkpoint_predictions(ticker, limit=10)
+    assert len([row for row in stored_checkpoint if row["checkpoint_type"] == "PRIMARY_10M"]) == 1
+    first_checkpoint = next(row for row in stored_checkpoint if row["checkpoint_type"] == "PRIMARY_10M")
+    assert all(row["id"] == first_checkpoint["id"] for row in checkpoint_rows)
+    assert all(row["signal"] == first_checkpoint["signal"] for row in checkpoint_rows)
+    assert all(row["payload"] == first_checkpoint["payload"] for row in checkpoint_rows)
+
+
+def test_postgres_settlement_grades_all_research_records_once():
+    ticker = "KXBTC15M-GRADE-" + uuid.uuid4().hex[:12]
+    ledger = PredictionLedger()
+    prediction = PredictionRecord(
+        contract_ticker=ticker,
+        timestamp_iso="2026-11-20 12:00:00 UTC",
+        epoch_ts=1795176000.0,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        seconds_remaining=300.0,
+        main_signal=Signal.UP,
+        early_signal=Signal.UP,
+        final_signal=Signal.UP,
+        confidence=75.0,
+        up_prob=0.75,
+        down_prob=0.25,
+        regime=MarketRegime.STABLE,
+    )
+    ledger.record_prediction(prediction)
+    ledger.record_forecast_lock({
+        "contract_ticker": ticker,
+        "timestamp_iso": "2026-11-20 12:00:00 UTC",
+        "epoch_ts": 1795176000.0,
+        "signal": "UP",
+        "confidence": 75.0,
+        "up_prob": 0.75,
+        "down_prob": 0.25,
+        "forecast_mode": "OFFICIAL_BRTI",
+        "kalshi_yes_probability": 0.7,
+        "strike_price": 90000.0,
+        "btc_price_at_lock": 90010.0,
+    })
+    ledger.record_checkpoint_prediction(
+        contract_ticker=ticker,
+        checkpoint_type="PRIMARY_10M",
+        timestamp_iso="2026-11-20 12:00:00 UTC",
+        epoch_ts=1795176000.0,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        seconds_remaining=600.0,
+        signal="UP",
+        confidence=75.0,
+        up_prob=0.75,
+        down_prob=0.25,
+        status="LOCKED",
+    )
+    ledger.record_absorption_reversal_observation(
+        contract_ticker=ticker,
+        epoch_ts=1795176010.0,
+        seconds_remaining=290.0,
+        strike_price=90000.0,
+        classification="CONFIRMED_REVERSAL",
+        signal="UP",
+        strength=80.0,
+        confidence=75.0,
+        reversal_confirmed=True,
+        payload={"diagnostic": "absorption"},
+    )
+    ledger.record_settlement_win_radar_observation(
+        contract_ticker=ticker,
+        epoch_ts=1795176020.0,
+        seconds_remaining=280.0,
+        strike_price=90000.0,
+        brti_price=90010.0,
+        up_probability=0.8,
+        down_probability=0.2,
+        signal="UP",
+        evidence_quality=0.9,
+        status="READY",
+        payload={"diagnostic": "official_brti_radar"},
+    )
+
+    assert ledger.settle_contract(
+        ticker, settlement_price=89990.0,
+        official_result="DOWN", settlement_source="KALSHI_VERIFIED",
+    ) == 1
+    assert ledger.settle_contract(
+        ticker, settlement_price=89990.0,
+        official_result="DOWN", settlement_source="KALSHI_VERIFIED",
+    ) == 0
+
+    with ledger._connection() as conn:
+        forecast = conn.execute(
+            "SELECT signal, actual_outcome, won, settlement_source FROM forecast_locks WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+        checkpoint = conn.execute(
+            "SELECT signal, actual_outcome, won, settlement_source FROM checkpoint_predictions WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+        absorption = conn.execute(
+            "SELECT signal, actual_outcome, direction_correct, settlement_source FROM absorption_reversal_observations WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+        radar = conn.execute(
+            "SELECT signal, actual_outcome, direction_correct, brier_score, settlement_source FROM settlement_win_radar_observations WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+
+    assert forecast["actual_outcome"] == "DOWN" and forecast["won"] == 0
+    assert checkpoint["actual_outcome"] == "DOWN" and checkpoint["won"] == 0
+    assert absorption["actual_outcome"] == "DOWN" and absorption["direction_correct"] == 0
+    assert radar["actual_outcome"] == "DOWN" and radar["direction_correct"] == 0
+    assert radar["brier_score"] == pytest.approx(0.64)
+    assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in
+               (forecast, checkpoint, absorption, radar))
