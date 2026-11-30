@@ -9,6 +9,7 @@ from app.database import PredictionLedger
 from app.feeds import MarketDataHub, iso_now
 from app.models import DashboardSnapshot
 from app.orchestrator import PredictorOrchestrator
+from app.intelligence_diagnostics import build_intelligence_diagnostics
 from app.win_radar_backtest import evaluate_settlement_win_radar
 
 hub = MarketDataHub()
@@ -134,6 +135,15 @@ async def get_engines():
     if orchestrator.latest_snapshot is None: return {"status": "warming_up"}
     s = orchestrator.latest_snapshot
     return {"summary": s.engines.model_dump(), "evidence": s.evidence.model_dump(), "weakness": s.weakness.model_dump(), "absorption_reversal": s.absorption_reversal.model_dump(), "radar_leadership": s.radar_leadership.model_dump(), "regime": s.regime.model_dump(), "early": s.early.model_dump(), "final": s.final.model_dump(), "forecast": s.forecast.model_dump()}
+
+@app.get("/api/intelligence/diagnostics")
+async def get_intelligence_diagnostics():
+    """Expose read-only explanations of evidence windows and engine disagreements."""
+    if orchestrator.latest_snapshot is None:
+        return {"status": "warming_up", "mode": "READ_ONLY_DIAGNOSTICS", "observations": []}
+    snapshot = orchestrator.latest_snapshot.model_dump()
+    return build_intelligence_diagnostics(snapshot)
+
 
 @app.get("/api/radar/leadership")
 async def get_radar_leadership():
