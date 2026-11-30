@@ -1,4 +1,5 @@
 import asyncio, math, time, logging
+from threading import RLock
 from typing import Callable, List, Optional
 from scipy.stats import norm
 from app.config import settings
@@ -15,6 +16,9 @@ class PredictorOrchestrator:
     def __init__(self, hub: MarketDataHub, ledger: PredictionLedger):
         self.hub = hub
         self.ledger = ledger
+        # Evaluation runs in a worker thread while API requests can lock forecasts.
+        # Serialize mutations of checkpoint candidates and the published snapshot.
+        self._state_lock = RLock()
         self.executor = ExecutionManager(hub, ledger)
         self.evidence_engine = EvidenceEngine()
         self.weakness_engine = WeaknessEngine()
@@ -462,6 +466,10 @@ class PredictorOrchestrator:
                 )
 
     def evaluate_once(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
+        with self._state_lock:
+            return self._evaluate_once_unlocked(now=now, record_to_db=record_to_db)
+
+    def _evaluate_once_unlocked(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
         ts = now if now is not None else time.time()
         market_state = self.hub.snapshot_market_state()
         live_price = market_state["live_price"]
@@ -888,6 +896,10 @@ class PredictorOrchestrator:
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:
+        with self._state_lock:
+            return self._lock_forecast_unlocked()
+
+    def _lock_forecast_unlocked(self) -> dict:
         """Manually freeze Engine F's current directional forecast for this contract."""
         snap = self.latest_snapshot
         if snap is None:
@@ -925,12 +937,15 @@ class PredictorOrchestrator:
         })
         # Use the row returned from PostgreSQL, so repeated requests display the
         # original immutable per-contract lock rather than a newer forecast.
-        snap.forecast = snap.forecast.model_copy(update={
+        updated_forecast = snap.forecast.model_copy(update={
             "locked": True,
             "locked_signal": Signal(row["signal"]),
             "locked_at_iso": row["timestamp_iso"],
             "lock_ticker": row["contract_ticker"],
         })
+        # Publish a replacement snapshot atomically; readers never observe
+        # a partially mutated DashboardSnapshot.
+        self.latest_snapshot = snap.model_copy(update={"forecast": updated_forecast})
         return row
 
     def _schedule_settlement_reconciliation(self, current_ticker: str) -> None:
