@@ -805,13 +805,31 @@ class PredictorOrchestrator:
             brti_cohort = "DISAGREE"
 
         # Official directional locks require two consecutive evaluations
-        # agreeing on the same direction. WAIT, a reversal, or rollover resets
-        # confirmation. At the final-entry cutoff, an unconfirmed direction
-        # becomes a single immutable WAIT lock.
+        # agreeing on the same direction and a fresh official BRTI reference.
+        # A spot/BRTI cross-strike conflict is lock-eligible only when the
+        # FinalDecisionEngine explicitly records its strict Engine-F + BRTI
+        # Settlement-Radar consensus. Research output remains visible even
+        # when the immutable official lock is not yet authorized.
+        strict_brti_consensus = any(
+            "Engine F official-BRTI model" in detail
+            and "Official BRTI Settlement Radar" in detail
+            for detail in final.agreement_details
+        )
+        official_brti_lock_eligible = bool(
+            brti_is_fresh
+            and (not ev.brti_conflict or (
+                final.agreement_status == "STRONG_CONSENSUS"
+                and strict_brti_consensus
+            ))
+        )
         if record_to_db:
             if not new_contract.is_official_kalshi or self.ledger.has_official_prediction_lock(new_contract.ticker):
                 self._reset_directional_lock_candidate()
-            elif final.signal in (Signal.UP, Signal.DOWN) and engine_inputs_fresh:
+            elif (
+                final.signal in (Signal.UP, Signal.DOWN)
+                and engine_inputs_fresh
+                and official_brti_lock_eligible
+            ):
                 if (
                     self._directional_lock_candidate_ticker == new_contract.ticker
                     and self._directional_lock_candidate == final.signal
@@ -826,6 +844,7 @@ class PredictorOrchestrator:
 
             confirmed_direction = (
                 engine_inputs_fresh
+                and official_brti_lock_eligible
                 and new_contract.is_official_kalshi
                 and self._directional_lock_candidate_ticker == new_contract.ticker
                 and self._directional_lock_candidate in (Signal.UP, Signal.DOWN)
