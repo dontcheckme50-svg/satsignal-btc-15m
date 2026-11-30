@@ -50,6 +50,11 @@ def test_contract_rollover_resets_observation_throttle(tmp_path):
     first_obs = ledger.get_recent_prediction_observations(limit=10)
     assert len(first_obs) == 1
     assert first_obs[0]["contract_ticker"] == first.ticker
+    # Keep the radar's actual historical read with the engine observation.
+    # This supports later outcome analysis without changing live scoring.
+    assert "radar_leadership" in first_obs[0]["payload"]
+    assert "effective_control" in first_obs[0]["payload"]["radar_leadership"]
+    assert "absorption_reversal" in first_obs[0]["payload"]
 
     next_now = now + 1.0
     second = _official_contract("KXBTC15M-SECOND", next_now, strike=90100.0)
