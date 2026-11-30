@@ -453,7 +453,7 @@ def test_kalshi_ticker_parser_rejects_crossed_or_invalid_quotes():
 
 
 
-def test_kalshi_websocket_heartbeat_keeps_active_market_feed_healthy_without_new_ticker_change(monkeypatch):
+def test_kalshi_websocket_heartbeat_does_not_mask_stale_quote_age(monkeypatch):
     from types import SimpleNamespace
     import app.feeds as feeds
     from app.models import ContractInfo
@@ -463,6 +463,7 @@ def test_kalshi_websocket_heartbeat_keeps_active_market_feed_healthy_without_new
     now = time.time()
     hub.last_kalshi_ts = now - 30.0
     hub.last_kalshi_ws_heartbeat_ts = now - 2.0
+    hub._feed_runtime["Kalshi Ticker WebSocket Worker"]["state"] = "RUNNING"
     hub.kalshi_contract = ContractInfo(
         ticker="KXBTC15M-HEARTBEAT",
         strike_price=90000.0,
@@ -479,3 +480,4 @@ def test_kalshi_websocket_heartbeat_keeps_active_market_feed_healthy_without_new
     assert statuses["Kalshi KXBTC15M"].status == "STALE"
     assert statuses["Kalshi KXBTC15M"].age_seconds == pytest.approx(30.0, abs=0.1)
     assert "WebSocket heartbeat" in statuses["Kalshi KXBTC15M"].detail
+    assert statuses["Kalshi Ticker WebSocket Worker"].status == "RUNNING"
