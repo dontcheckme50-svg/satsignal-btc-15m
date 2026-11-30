@@ -216,3 +216,41 @@ def test_market_data_readiness_degrades_when_official_brti_is_missing():
     assert health["market_data_health"] == "DEGRADED"
     assert health["market_data_ready"] is False
     assert health["official_brti_fresh"] is False
+
+
+def test_integrity_guard_warns_on_unverified_coinbase_without_misreporting_worker_liveness():
+    orchestrator = _health_only_orchestrator()
+    now = time.time()
+    orchestrator.last_cycle_success_ts = now
+    orchestrator.latest_snapshot = object()
+    orchestrator.hub.last_spot_ts = now
+    orchestrator.hub.last_book_ts = now
+    orchestrator.hub.last_kalshi_ts = now
+    orchestrator.hub.active_spot_source = "COINBASE_FALLBACK"
+    orchestrator.hub.last_book_source = "COINBASE_FALLBACK"
+    orchestrator.hub.last_brti_ts = now
+    orchestrator.hub.brti_status = "LIVE"
+    orchestrator.hub.official_brti_price = 90010.0
+    orchestrator.hub.bids = [(90009.0, 1.0)]
+    orchestrator.hub.asks = [(90011.0, 1.0)]
+    orchestrator.hub.trade_stream_integrity_ok = False
+    orchestrator.active_contract = ContractInfo(
+        ticker="KXBTC15M-COINBASE-GUARD",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+
+    health = orchestrator.get_runtime_health()
+    issues = {item["name"] for item in health["integrity_guard"]["issues"]}
+
+    # Worker liveness and market-data quality remain separate fields.
+    assert health["health"] == "HEALTHY"
+    assert health["market_data_ready"] is True
+    assert health["integrity_guard"]["status"] == "WARNING"
+    assert "trade_stream_integrity" in issues
+    assert "order_book_depth" in issues
