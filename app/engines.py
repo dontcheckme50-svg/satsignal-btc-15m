@@ -1430,5 +1430,6 @@ class FinalDecisionEngine:
             down_probability=down_prob,
             agreement_status=agreement,
             agreement_details=details,
+            benchmark_override=benchmark_override,
             rationale=rationale,
         )
