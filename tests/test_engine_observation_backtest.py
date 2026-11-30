@@ -45,6 +45,8 @@ def test_engine_backtest_uses_only_verified_official_settled_contracts():
     assert report["accepted_observations"] == 1
     assert report["rejected_observations"] == 3
     assert report["independent_contracts"] == 1
+    assert report["walk_forward_status"] == "INSUFFICIENT_CONTRACTS"
+    assert report["walk_forward_summary"] is None
 
 
 def test_engine_backtest_splits_all_observations_by_contract_chronologically():
@@ -61,6 +63,13 @@ def test_engine_backtest_splits_all_observations_by_contract_chronologically():
     assert report["holdout_contracts"] == ["KXBTC15M-D"]
     assert report["models"]["train"]["final"]["observations"] == 5
     assert report["models"]["holdout"]["final"]["observations"] == 1
+    assert report["walk_forward_status"] == "READY"
+    folds = report["walk_forward_folds"]
+    assert [fold["test_contract"] for fold in folds] == ["KXBTC15M-C", "KXBTC15M-D"]
+    assert folds[0]["prior_contracts"] == ["KXBTC15M-A", "KXBTC15M-B"]
+    assert folds[1]["prior_contracts"] == ["KXBTC15M-A", "KXBTC15M-B", "KXBTC15M-C"]
+    assert all(fold["test_contract"] not in fold["prior_contracts"] for fold in folds)
+    assert report["walk_forward_summary"]["models"]["final"]["observations"] == 3
 
 
 def test_engine_backtest_scores_wait_probabilities_but_not_directional_accuracy():
