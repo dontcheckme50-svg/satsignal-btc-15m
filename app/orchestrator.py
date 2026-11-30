@@ -582,7 +582,7 @@ class PredictorOrchestrator:
                 new_contract.open_timestamp, now=ts, market_state=market_state
             ),
             trade_flow_history_complete=self.hub.is_trade_flow_window_complete(
-                window_seconds=60.0, now=ts
+                window_seconds=60.0, now=ts, market_state=market_state
             ),
         )
         weakness = self.weakness_engine.analyze(
