@@ -5,6 +5,7 @@ from scipy.stats import norm
 from app.config import settings
 from app.intelligence import (
     clamp_quality, direction_from_probability, direction_from_score,
+    build_evidence_family, clamp_quality, direction_from_probability, direction_from_score,
     has_opposing_directional_votes, opposes,
 )
 from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
@@ -164,7 +165,62 @@ class EvidenceEngine:
             -80.0, 80.0,
         ))
         sig = direction_from_score(raw_score, 18.0)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        # Publish a common, normalized evidence-family contract for later
+        # arbitration/backtesting. Correlated measurements are grouped rather
+        # than exposed as independent engine votes. These diagnostics do not
+        # change the current Evidence score or any actionability threshold.
+        structure_component = (
+            1.0 if structure == "BULLISH_HH_HL"
+            else -1.0 if structure == "BEARISH_LH_LL" else 0.0
+        )
+        flow_pressure = ((buy_pct - sell_pct) / 100.0) * flow_sample_quality
+        flow_score = 0.80 * flow_pressure + 0.20 * cvd_bias_score
+        liquidity_score = 0.65 * obi + 0.35 * large_bias
+        price_response_score = (
+            0.80 * float(np.clip(mom_score / 100.0, -1.0, 1.0))
+            + 0.20 * structure_component
+        )
+        settlement_score = math.tanh(float(strike_z)) if strike_z is not None else 0.0
+        evidence_families = {
+            "aggressive_flow": build_evidence_family(
+                contract_ticker=contract.ticker, observed_at=now,
+                horizon_seconds=60.0, score=flow_score,
+                quality=flow_sample_quality, source="spot_trade_tape",
+                independence_group="AGGRESSOR_FLOW",
+                components=["buy_sell_pressure_60s", "trade_delta_60s"]
+                + (["contract_cvd"] if cvd_history_complete else []),
+            ),
+            "passive_liquidity": build_evidence_family(
+                contract_ticker=contract.ticker, observed_at=now,
+                horizon_seconds=0.0, score=liquidity_score,
+                quality=1.0 if (bid_depth + ask_depth) > 0 else 0.0,
+                source="spot_order_book",
+                independence_group="RESTING_LIQUIDITY",
+                components=["orderbook_imbalance", "large_order_bias"],
+            ),
+            "price_response": build_evidence_family(
+                contract_ticker=contract.ticker, observed_at=now,
+                horizon_seconds=120.0, score=price_response_score,
+                quality=1.0 if momentum_30s_available else (
+                    0.5 if structure_history_sufficient else 0.0
+                ),
+                source="active_contract_trade_bars",
+                independence_group="PRICE_RESPONSE",
+                components=["momentum_30s", "momentum_120s", "price_structure"],
+            ),
+            "official_settlement_location": build_evidence_family(
+                contract_ticker=contract.ticker, observed_at=now,
+                horizon_seconds=max(0.0, contract.seconds_remaining),
+                score=settlement_score,
+                quality=1.0 if (brti_valid and volatility_history_sufficient) else (
+                    0.5 if brti_valid else 0.0
+                ),
+                source="CF_BENCHMARKS_BRTI",
+                independence_group="OFFICIAL_SETTLEMENT_REFERENCE",
+                components=["official_brti_vs_kalshi_strike", "observed_volatility"],
+            ),
+        }
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid, evidence_families=evidence_families)
 
     @staticmethod
     def _resample_prices_to_seconds(
