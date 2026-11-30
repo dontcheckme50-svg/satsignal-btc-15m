@@ -392,6 +392,74 @@ async def test_kalshi_market_poller_fails_over_to_supported_host_after_timeout(m
     assert "via external-api.kalshi.com" in hub.kalshi_status_detail
 
 
+
+@pytest.mark.asyncio
+async def test_kalshi_market_poller_retries_empty_active_market_list_quickly(monkeypatch):
+    from types import SimpleNamespace
+    import app.feeds as feeds
+
+    monkeypatch.setattr(
+        feeds,
+        "settings",
+        SimpleNamespace(
+            kalshi_public_base_url="https://api.elections.kalshi.com/trade-api/v2",
+            checkpoint_interval_sec=180,
+            kalshi_key_id=None,
+            kalshi_private_key=None,
+            kalshi_private_key_path=None,
+        ),
+    )
+    hub = MarketDataHub()
+    hub._running = True
+    sleep_calls = []
+    request_calls = []
+
+    class FakeResponse:
+        status = 200
+
+        async def json(self):
+            return {"markets": []}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeRequest:
+        async def __aenter__(self):
+            return FakeResponse()
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def get(self, url, **_kwargs):
+            request_calls.append(url)
+            return FakeRequest()
+
+    async def stop_after_retry_delay(seconds):
+        sleep_calls.append(seconds)
+        hub._running = False
+
+    monkeypatch.setattr(feeds.aiohttp, "ClientSession", FakeSession)
+    monkeypatch.setattr(feeds.asyncio, "sleep", stop_after_retry_delay)
+
+    await hub._kalshi_market_loop()
+
+    assert len(request_calls) == 1
+    assert sleep_calls == [1.0]
+    assert hub.kalshi_contract is None
+    assert hub.last_kalshi_contract_ts > 0
+    assert "No currently active KXBTC15M contract" in hub.kalshi_status_detail
+
+
 def test_kalshi_ticker_parser_accepts_fresh_exact_market_quotes():
     now = 1_800_000_000.25
     event = {
