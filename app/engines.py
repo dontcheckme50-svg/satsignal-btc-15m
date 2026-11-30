@@ -1407,17 +1407,6 @@ class FinalDecisionEngine:
             and ev.signal == forecast_signal
         )
         early_required_but_neutral = early.active_window and early.signal == Signal.WAIT
-        directional_votes = [
-            signal for signal in (
-                ev.signal,
-                forecast_signal,
-                radar_signal if radar_confirmed else Signal.WAIT,
-                kalshi_market_signal if kalshi_market_confirmed else Signal.WAIT,
-                cross_venue_signal if cross_venue_confirmed else Signal.WAIT,
-            )
-            if signal in (Signal.UP, Signal.DOWN)
-        ]
-        has_opposing_votes = has_opposing_directional_votes(directional_votes)
         # Engine D and Engine A consume the same normalized evidence families.
         # D is therefore a consistency check on the family interpretation, not
         # an independent directional vote to count a second time.
@@ -1474,6 +1463,19 @@ class FinalDecisionEngine:
             kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, benchmark_signal)
             cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, benchmark_signal)
         selected_direction = benchmark_signal if benchmark_override else ev.signal
+        # Evidence and Forecast are the independent core models. Confirmed
+        # Radar, Kalshi, and cross-venue readings are safety controls; they can
+        # withhold a direction but are not counted as independent core votes.
+        has_opposing_votes = (
+            not benchmark_override and opposes(ev.signal, forecast_signal)
+        )
+        control_conflicts = []
+        if radar_conflict:
+            control_conflicts.append("Confirmed Radar Control")
+        if kalshi_market_conflict:
+            control_conflicts.append("Kalshi Market")
+        if cross_venue_conflict:
+            control_conflicts.append("Cross-Venue Flow")
         early_family_mismatch = bool(
             early.active_window
             and early.signal in (Signal.UP, Signal.DOWN)
@@ -1513,7 +1515,19 @@ class FinalDecisionEngine:
             agreement = "STRONG_CONSENSUS"
         elif has_opposing_votes:
             agreement = "CONFLICTED"
-            details = ["Opposing directional engine votes; arbiter withheld a directional verdict."]
+            details = [
+                "Independent core models disagree: Evidence="
+                + ev.signal.value + ", Forecast=" + forecast_signal.value
+                + "; arbiter withheld a directional verdict."
+            ]
+            if control_conflicts:
+                details.append("Additional safety-control conflicts: " + ", ".join(control_conflicts) + ".")
+        elif control_conflicts:
+            agreement = "CONTROL_CONFLICT"
+            details = [
+                "A confirmed safety control opposes the selected direction; the control withheld actionability."
+            ]
+            details.extend(control_conflicts)
         elif early_required_but_neutral:
             agreement = "INSUFFICIENT_EARLY_EVIDENCE"
             details = ["Engine D is active but has no directional family reading; the early consistency check is not satisfied."]
