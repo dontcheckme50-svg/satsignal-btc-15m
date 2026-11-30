@@ -613,3 +613,20 @@ def test_opposition_requires_two_actual_directional_sides():
     assert not opposes(Signal.WAIT, Signal.DOWN)
     assert not has_opposing_directional_votes([Signal.WAIT, Signal.UP])
     assert has_opposing_directional_votes([Signal.UP, Signal.WAIT, Signal.DOWN])
+
+
+def test_early_window_wait_remains_a_required_checkpoint_not_an_opposing_vote():
+    evidence, weakness, regime, _early, contract, forecast = _inputs()
+    early = EarlyPredictionReport(
+        active_window=True, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="early sample is neutral",
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {},
+        forecast=forecast, inputs_fresh=True,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EARLY_EVIDENCE"
+    assert not any("opposing" in item.lower() for item in final.agreement_details)
