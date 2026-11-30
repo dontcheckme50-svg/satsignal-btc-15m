@@ -1590,7 +1590,8 @@ class MarketDataHub:
                             attempt_details.append(f"{host}: {detail}")
                             self.brti_detail = "BRTI stream reconnecting: " + " | ".join(attempt_details)
                             if self.official_brti_price is None:
-                                self.brti_status = "UNAVAILABLE"
+                                with self._history_lock:
+                                    self.brti_status = "UNAVAILABLE"
                             # Do not mark a connected-but-unsubscribed socket LIVE.
                             # A prior official tick is downgraded by source-age checks.
                 if self._running:
