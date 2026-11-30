@@ -1,4 +1,5 @@
 import pytest
+from datetime import datetime, timezone
 from app.database import PredictionLedger
 from app.feeds import MarketDataHub
 from app.models import ContractInfo, FinalDecisionReport, MarketRegime, PredictionRecord, Signal
@@ -116,7 +117,7 @@ def test_synthetic_contract_never_creates_official_lock_or_observation(tmp_path)
 def _prediction(ticker: str, ts: float, signal: Signal) -> PredictionRecord:
     return PredictionRecord(
         contract_ticker=ticker,
-        timestamp_iso=f"2027-01-01 {int(ts)}",
+        timestamp_iso=datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         epoch_ts=ts,
         strike_price=90000.0,
         btc_price_at_pred=90010.0,
