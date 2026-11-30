@@ -606,3 +606,36 @@ async def test_brti_rest_fallback_applies_only_new_official_source_tick(monkeypa
     assert hub.last_brti_ts == source_ts
     assert hub.brti_history[-1] == (source_ts, 90123.45)
     assert "LIVE via external-api.kalshi.com" in hub.brti_rest_detail
+
+
+def test_brti_feed_status_exposes_separate_websocket_rest_and_source_freshness_diagnostics():
+    hub = MarketDataHub()
+    now = time.time()
+    hub.brti_status = "STALE"
+    hub.official_brti_price = 90123.45
+    hub.last_brti_ts = now - 30.0
+    hub.brti_detail = "BRTI stream reconnecting: subscription acknowledgement timeout"
+    hub.brti_rest_detail = "no fresh official BRTI: external-api.kalshi.com HTTP 403"
+    hub._feed_runtime["BRTI Feed Worker"].update({
+        "state": "RUNNING", "restart_count": 3, "last_error": "subscription acknowledgement timeout",
+    })
+    hub._feed_runtime["BRTI REST Fallback Worker"].update({
+        "state": "RUNNING", "restart_count": 1, "last_error": None,
+    })
+
+    statuses = {item.name: item for item in hub.get_feed_statuses()}
+    brti = statuses["CF Benchmarks BRTI"]
+    diagnostics = brti.diagnostics
+
+    assert brti.status == "STALE"
+    assert diagnostics["authoritative_source"] == "CF_BENCHMARKS_BRTI"
+    assert diagnostics["index_id"] == "BRTI"
+    assert diagnostics["websocket_worker_state"] == "RUNNING"
+    assert diagnostics["websocket_restart_count"] == 3
+    assert diagnostics["rest_worker_state"] == "RUNNING"
+    assert diagnostics["rest_restart_count"] == 1
+    assert diagnostics["subscription_state"] == "AWAITING_ACKNOWLEDGEMENT"
+    assert diagnostics["entitlement_state"] == "ACCESS_DENIED"
+    assert diagnostics["official_tick_fresh"] is False
+    assert diagnostics["last_official_tick_age_seconds"] == pytest.approx(30.0, abs=0.2)
+    assert "HTTP 403" in diagnostics["rest_detail"]
