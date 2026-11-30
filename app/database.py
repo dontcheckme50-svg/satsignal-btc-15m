@@ -111,6 +111,32 @@ class PredictionLedger:
                     seconds_remaining DOUBLE PRECISION NOT NULL,
                     payload_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS checkpoint_predictions (
+                    id BIGSERIAL PRIMARY KEY,
+                    contract_ticker TEXT NOT NULL,
+                    checkpoint_type TEXT NOT NULL CHECK (
+                        checkpoint_type IN ('PRIMARY_10M','CONFIRM_7M','BACKUP_5M','REVERSAL_WARNING')
+                    ),
+                    timestamp_iso TEXT NOT NULL,
+                    epoch_ts DOUBLE PRECISION NOT NULL,
+                    strike_price DOUBLE PRECISION NOT NULL,
+                    btc_price_at_pred DOUBLE PRECISION NOT NULL,
+                    seconds_remaining DOUBLE PRECISION NOT NULL,
+                    signal TEXT NOT NULL CHECK (signal IN ('UP','DOWN','WAIT')),
+                    confidence DOUBLE PRECISION NOT NULL,
+                    up_prob DOUBLE PRECISION NOT NULL,
+                    down_prob DOUBLE PRECISION NOT NULL,
+                    status TEXT NOT NULL,
+                    reference_signal TEXT,
+                    rationale TEXT NOT NULL,
+                    settled INTEGER NOT NULL DEFAULT 0,
+                    settlement_source TEXT,
+                    settlement_price DOUBLE PRECISION,
+                    actual_outcome TEXT,
+                    won INTEGER,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    UNIQUE (contract_ticker, checkpoint_type)
+                );
                 CREATE TABLE IF NOT EXISTS absorption_reversal_observations (
                     id BIGSERIAL PRIMARY KEY,
                     contract_ticker TEXT NOT NULL,
@@ -184,6 +210,8 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_pred_ticker ON predictions(contract_ticker);
                 CREATE INDEX IF NOT EXISTS idx_pred_settled ON predictions(settled);
                 CREATE INDEX IF NOT EXISTS idx_observation_contract_epoch ON prediction_observations(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_checkpoint_contract_epoch ON checkpoint_predictions(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_checkpoint_unsettled ON checkpoint_predictions(settled);
                 CREATE INDEX IF NOT EXISTS idx_absorption_contract_epoch ON absorption_reversal_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_absorption_unsettled ON absorption_reversal_observations(settled);
                 CREATE INDEX IF NOT EXISTS idx_win_radar_contract_epoch ON settlement_win_radar_observations(contract_ticker, epoch_ts);
@@ -246,7 +274,7 @@ class PredictionLedger:
             with self._connection() as conn:
                 conn.execute("SELECT 1").fetchone()
                 counts = {}
-                for table in ("predictions", "prediction_observations", "absorption_reversal_observations", "settlement_win_radar_observations", "forecast_locks", "trades", "multi_exchange_reference"):
+                for table in ("predictions", "prediction_observations", "checkpoint_predictions", "absorption_reversal_observations", "settlement_win_radar_observations", "forecast_locks", "trades", "multi_exchange_reference"):
                     counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             return {
                 "status": "HEALTHY",
@@ -507,6 +535,134 @@ class PredictionLedger:
                 result.append(item)
             return result
 
+
+    def record_checkpoint_prediction(
+        self,
+        *,
+        contract_ticker: str,
+        checkpoint_type: str,
+        timestamp_iso: str,
+        epoch_ts: float,
+        strike_price: float,
+        btc_price_at_pred: float,
+        seconds_remaining: float,
+        signal: str,
+        confidence: float,
+        up_prob: float,
+        down_prob: float,
+        status: str,
+        reference_signal: Optional[str] = None,
+        rationale: str = "",
+        payload: Optional[dict] = None,
+    ) -> dict:
+        allowed_types = {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M", "REVERSAL_WARNING"}
+        if not contract_ticker.startswith("KXBTC15M"):
+            raise ValueError("Checkpoint records require an official KXBTC15M contract ticker")
+        if checkpoint_type not in allowed_types:
+            raise ValueError("Unsupported checkpoint type")
+        if signal not in ("UP", "DOWN", "WAIT"):
+            raise ValueError("Checkpoint signal must be UP, DOWN, or WAIT")
+        if reference_signal is not None and reference_signal not in ("UP", "DOWN", "WAIT"):
+            raise ValueError("Invalid checkpoint reference signal")
+        numeric = {
+            "epoch_ts": epoch_ts, "strike_price": strike_price,
+            "btc_price_at_pred": btc_price_at_pred, "seconds_remaining": seconds_remaining,
+            "confidence": confidence, "up_prob": up_prob, "down_prob": down_prob,
+        }
+        for name, value in numeric.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"Invalid checkpoint {name}") from None
+            if not math.isfinite(number):
+                raise ValueError(f"Invalid checkpoint {name}")
+            numeric[name] = number
+        if numeric["strike_price"] <= 0 or numeric["btc_price_at_pred"] <= 0 or numeric["seconds_remaining"] < 0:
+            raise ValueError("Checkpoint prices must be positive and seconds remaining non-negative")
+        if not 0.0 <= numeric["confidence"] <= 100.0:
+            raise ValueError("Checkpoint confidence must be between 0 and 100")
+        if not 0.0 <= numeric["up_prob"] <= 1.0 or not 0.0 <= numeric["down_prob"] <= 1.0:
+            raise ValueError("Checkpoint probabilities must be between 0 and 1")
+        if abs(numeric["up_prob"] + numeric["down_prob"] - 1.0) > 0.02:
+            raise ValueError("Checkpoint probabilities must sum to approximately 1")
+        if not timestamp_iso or not status:
+            raise ValueError("Checkpoint timestamp and status are required")
+
+        with self._connection() as conn:
+            conn.execute(
+                """INSERT INTO checkpoint_predictions (
+                    contract_ticker, checkpoint_type, timestamp_iso, epoch_ts,
+                    strike_price, btc_price_at_pred, seconds_remaining, signal,
+                    confidence, up_prob, down_prob, status, reference_signal,
+                    rationale, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contract_ticker, checkpoint_type) DO NOTHING""",
+                (
+                    contract_ticker, checkpoint_type, timestamp_iso, numeric["epoch_ts"],
+                    numeric["strike_price"], numeric["btc_price_at_pred"], numeric["seconds_remaining"],
+                    signal, numeric["confidence"], numeric["up_prob"], numeric["down_prob"],
+                    status, reference_signal, rationale,
+                    json.dumps(payload or {}, default=lambda value: getattr(value, "value", str(value))),
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM checkpoint_predictions WHERE contract_ticker = ? AND checkpoint_type = ?",
+                (contract_ticker, checkpoint_type),
+            ).fetchone()
+            return self._checkpoint_row_to_dict(row)
+
+    @staticmethod
+    def _checkpoint_row_to_dict(row) -> dict:
+        item = dict(row)
+        item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        item["settled"] = bool(item.get("settled"))
+        if item.get("won") is not None:
+            item["won"] = bool(item["won"])
+        return item
+
+    def get_checkpoint_predictions(
+        self, contract_ticker: Optional[str] = None, limit: int = 20
+    ) -> List[dict]:
+        with self._connection() as conn:
+            if contract_ticker:
+                rows = conn.execute(
+                    """SELECT * FROM checkpoint_predictions
+                       WHERE contract_ticker = ? ORDER BY epoch_ts ASC LIMIT ?""",
+                    (contract_ticker, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM checkpoint_predictions ORDER BY epoch_ts DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [self._checkpoint_row_to_dict(row) for row in rows]
+
+    def get_checkpoint_scoreboard(self) -> List[dict]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT checkpoint_type,
+                          COUNT(*) AS total,
+                          SUM(CASE WHEN signal = 'WAIT' THEN 1 ELSE 0 END) AS passes,
+                          SUM(CASE WHEN settled = 0 AND signal IN ('UP','DOWN') THEN 1 ELSE 0 END) AS pending,
+                          SUM(CASE WHEN settled = 1 AND won = 1 THEN 1 ELSE 0 END) AS wins,
+                          SUM(CASE WHEN settled = 1 AND won = 0 THEN 1 ELSE 0 END) AS losses
+                   FROM checkpoint_predictions
+                   WHERE checkpoint_type <> 'REVERSAL_WARNING'
+                   GROUP BY checkpoint_type
+                   ORDER BY CASE checkpoint_type
+                       WHEN 'PRIMARY_10M' THEN 1
+                       WHEN 'CONFIRM_7M' THEN 2
+                       WHEN 'BACKUP_5M' THEN 3 ELSE 4 END"""
+            ).fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                wins, losses = int(item["wins"] or 0), int(item["losses"] or 0)
+                item["accuracy_pct"] = round(wins / (wins + losses) * 100.0, 2) if wins + losses else None
+                for key in ("total", "passes", "pending", "wins", "losses"):
+                    item[key] = int(item[key] or 0)
+                result.append(item)
+            return result
 
     def record_settlement_win_radar_observation(self, contract_ticker: str, epoch_ts: float,
             seconds_remaining: float, strike_price: float, brti_price: float,
@@ -897,6 +1053,11 @@ class PredictionLedger:
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                       FROM checkpoint_predictions
+                       WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                       GROUP BY contract_ticker
+                       UNION ALL
+                       SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM absorption_reversal_observations
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
                        GROUP BY contract_ticker
@@ -994,6 +1155,26 @@ class PredictionLedger:
                        brier_score = ? WHERE id = ? AND settled = 0""",
                     (settlement_source, actual_outcome_for_radar, direction_correct,
                      brier, observation["id"]),
+                )
+
+            checkpoint_rows = conn.execute(
+                """SELECT id, signal, strike_price FROM checkpoint_predictions
+                   WHERE contract_ticker = ? AND settled = 0""",
+                (contract_ticker,),
+            ).fetchall()
+            for checkpoint in checkpoint_rows:
+                checkpoint_outcome = official_result if official_result in ("UP", "DOWN") else (
+                    "UP" if settlement_price >= float(checkpoint["strike_price"]) else "DOWN"
+                )
+                checkpoint_won = (
+                    None if checkpoint["signal"] == "WAIT"
+                    else int(checkpoint["signal"] == checkpoint_outcome)
+                )
+                conn.execute(
+                    """UPDATE checkpoint_predictions SET settled = 1,
+                       settlement_source = ?, settlement_price = ?, actual_outcome = ?, won = ?
+                       WHERE id = ? AND settled = 0""",
+                    (settlement_source, settlement_price, checkpoint_outcome, checkpoint_won, checkpoint["id"]),
                 )
 
             forecast_locks = conn.execute(
