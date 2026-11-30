@@ -1207,14 +1207,43 @@ class ForecastEngine:
             # estimate its strike probability, retain a separate tape-only
             # research vote. This never substitutes spot/tape for official
             # BRTI actionability and never uses BRTI-trained calibration.
-            flow_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
-            flow_component = math.tanh(ev.trade_delta_60s / flow_scale) * ev.flow_sample_quality
-            raw = (
-                0.45 * (float(ev.raw_score) / 100.0)
-                + 0.25 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
-                + 0.15 * flow_component
-                + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
-            )
+            family_snapshots = ev.evidence_families or {}
+            if family_snapshots:
+                # Production path: use one contribution per validated family.
+                # Do not add raw_score, momentum, delta, or absorption again:
+                # those are already represented by these correlated families.
+                evaluated_at = contract.close_timestamp - contract.seconds_remaining
+                family_limits = {
+                    "aggressive_flow": 60.0,
+                    "price_response": settings.stale_feed_threshold_sec,
+                    "passive_liquidity": settings.stale_feed_threshold_sec,
+                }
+                family_weights = {
+                    "aggressive_flow": 0.45,
+                    "price_response": 0.35,
+                    "passive_liquidity": 0.20,
+                }
+                raw = 0.0
+                for family_name, family_weight in family_weights.items():
+                    snapshot = family_snapshots.get(family_name)
+                    if snapshot is None or not is_usable_evidence_family(
+                        snapshot,
+                        contract_ticker=contract.ticker,
+                        now=evaluated_at,
+                        max_snapshot_age_seconds=settings.stale_feed_threshold_sec,
+                        max_source_age_seconds=family_limits[family_name],
+                        min_quality=0.50,
+                    ):
+                        continue
+                    family_quality = clamp_quality(
+                        weakness.family_quality.get(family_name, snapshot.quality)
+                    )
+                    raw += family_weight * float(snapshot.score) * family_quality
+            else:
+                # Compatibility for pre-family historical/unit-test snapshots:
+                # raw_score is already the combined evidence-family score.
+                # Never add its correlated momentum/flow components again.
+                raw = 0.75 * float(np.clip(ev.raw_score / 100.0, -1.0, 1.0))
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             # BRTI absence is a disclosure/quality penalty, not permission to
             # pretend another price feed is the official benchmark.
