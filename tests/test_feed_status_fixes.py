@@ -608,6 +608,44 @@ async def test_brti_rest_fallback_applies_only_new_official_source_tick(monkeypa
     assert "LIVE via external-api.kalshi.com" in hub.brti_rest_detail
 
 
+def test_kalshi_feed_status_exposes_separate_quote_contract_and_websocket_diagnostics():
+    from app.models import ContractInfo
+
+    hub = MarketDataHub()
+    now = time.time()
+    hub.kalshi_contract = ContractInfo(
+        ticker="KXBTC15M-DIAGNOSTICS",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+    hub.last_kalshi_contract_ts = now
+    hub.last_kalshi_ts = now - 30.0
+    hub.last_kalshi_ws_heartbeat_ts = now - 2.0
+    hub._feed_runtime["Kalshi Ticker WebSocket Worker"].update({
+        "state": "RESTARTING", "restart_count": 4,
+        "last_error": "ticker update timeout",
+    })
+
+    statuses = {item.name: item for item in hub.get_feed_statuses()}
+    kalshi = statuses["Kalshi KXBTC15M"]
+    diagnostics = kalshi.diagnostics
+
+    assert kalshi.status == "STALE"
+    assert diagnostics["active_contract_ticker"] == "KXBTC15M-DIAGNOSTICS"
+    assert diagnostics["quote_snapshot_fresh"] is False
+    assert diagnostics["quote_snapshot_age_seconds"] == pytest.approx(30.0, abs=0.1)
+    assert diagnostics["contract_refresh_age_seconds"] == pytest.approx(0.0, abs=0.1)
+    assert diagnostics["ticker_websocket_worker_state"] == "RESTARTING"
+    assert diagnostics["ticker_websocket_restart_count"] == 4
+    assert diagnostics["ticker_websocket_last_error"] == "ticker update timeout"
+    assert diagnostics["websocket_heartbeat_age_seconds"] == pytest.approx(2.0, abs=0.1)
+
+
 def test_brti_feed_status_exposes_separate_websocket_rest_and_source_freshness_diagnostics():
     hub = MarketDataHub()
     now = time.time()
