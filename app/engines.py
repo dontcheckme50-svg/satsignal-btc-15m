@@ -1091,13 +1091,17 @@ class EarlyPredictionEngine:
             early_signal = direction_from_score(early_logit, 1e-9)
             if early_signal == Signal.UP:
                 sig, rationale = Signal.UP, (
-                    f"Independent early tape evidence favors upside "
-                    f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
+                    f"Early evidence-family balance favors upside "
+                    f"(aggressive flow {flow_component:+.2f}, "
+                    f"price response {price_response_component:+.2f}, "
+                    f"liquidity {liquidity_component:+.2f})."
                 )
             elif early_signal == Signal.DOWN:
                 sig, rationale = Signal.DOWN, (
-                    f"Independent early tape evidence favors downside "
-                    f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
+                    f"Early evidence-family balance favors downside "
+                    f"(aggressive flow {flow_component:+.2f}, "
+                    f"price response {price_response_component:+.2f}, "
+                    f"liquidity {liquidity_component:+.2f})."
                 )
             else:
                 sig, rationale = Signal.WAIT, "Early evidence is neutral inside the shared directional deadband."
