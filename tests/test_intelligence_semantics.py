@@ -42,3 +42,78 @@ def test_quality_is_bounded_and_invalid_values_are_zero():
     assert clamp_quality(-1.0) == 0.0
     assert clamp_quality(float("nan")) == 0.0
     assert clamp_quality(None) == 0.0
+
+
+
+def test_evidence_family_builder_bounds_score_and_quality_and_keeps_provenance():
+    from app.intelligence import build_evidence_family
+
+    family = build_evidence_family(
+        contract_ticker="KXBTC15M-TEST",
+        observed_at=1234.5,
+        horizon_seconds=60.0,
+        score=2.0,
+        quality=1.7,
+        source="spot_trade_tape",
+        independence_group="AGGRESSOR_FLOW",
+        components=["buy_sell_pressure_60s", "trade_delta_60s"],
+    )
+
+    assert family.contract_ticker == "KXBTC15M-TEST"
+    assert family.observed_at == 1234.5
+    assert family.horizon_seconds == 60.0
+    assert family.score == 1.0
+    assert family.signal == Signal.UP
+    assert family.quality == 1.0
+    assert family.independence_group == "AGGRESSOR_FLOW"
+    assert family.components == ["buy_sell_pressure_60s", "trade_delta_60s"]
+
+
+def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vote():
+    from app.engines import EvidenceEngine
+    from app.models import ContractInfo
+
+    now = 1000.0
+    contract = ContractInfo(
+        ticker="KXBTC15M-FAMILY-TEST",
+        strike_price=100.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=700.0,
+        close_timestamp=1600.0,
+        seconds_remaining=600.0,
+        checkpoint_seconds_remaining=300.0,
+        is_official_kalshi=True,
+    )
+    trades = [(950.0 + i, 100.0, 0.02, False) for i in range(6)]
+    bars = [(940 + i, 100.0 + i * 0.01, 0.01) for i in range(61)]
+
+    metrics = EvidenceEngine().analyze(
+        now=now,
+        live_price=100.60,
+        contract=contract,
+        trades=trades,
+        bars_1s=bars,
+        bids=[(100.59, 3.0), (100.58, 2.0)],
+        asks=[(100.61, 1.0), (100.62, 1.0)],
+        official_brti_price=None,
+        official_brti_age_sec=None,
+        cvd_history_complete=False,
+        trade_flow_history_complete=True,
+    )
+
+    families = metrics.evidence_families
+    assert set(families) == {
+        "aggressive_flow",
+        "passive_liquidity",
+        "price_response",
+        "official_settlement_location",
+    }
+    assert all(item.contract_ticker == contract.ticker for item in families.values())
+    assert all(item.observed_at == now for item in families.values())
+    assert families["aggressive_flow"].independence_group == "AGGRESSOR_FLOW"
+    assert "trade_delta_60s" in families["aggressive_flow"].components
+    assert "contract_cvd" not in families["aggressive_flow"].components
+    assert families["official_settlement_location"].source == "CF_BENCHMARKS_BRTI"
+    assert families["official_settlement_location"].quality == 0.0
+    # Family diagnostics are observational only in this stage.
+    assert metrics.signal == direction_from_score(metrics.raw_score, 18.0)
