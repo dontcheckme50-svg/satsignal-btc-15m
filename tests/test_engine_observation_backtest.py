@@ -100,3 +100,49 @@ def test_engine_backtest_rejects_post_close_or_contract_mismatched_observations(
 def test_engine_backtest_rejects_invalid_holdout_fraction():
     with pytest.raises(ValueError):
         evaluate_engine_observations([], holdout_fraction=1.0)
+
+
+
+def test_family_diagnostics_require_fresh_quality_and_never_mark_family_as_vote():
+    rows = [
+        _observation("KXBTC15M-A", 940.0, 1000.0, 60.0, outcome="UP"),
+        _observation("KXBTC15M-B", 1940.0, 2000.0, 60.0, outcome="DOWN"),
+    ]
+    for row, signal in zip(rows, ("UP", "UP")):
+        row["payload"]["evidence"]["evidence_families"] = {
+            "aggressive_flow": {
+                "contract_ticker": row["contract_ticker"],
+                "evaluated_at": row["epoch_ts"],
+                "age_seconds": 1.0,
+                "score": 0.5,
+                "signal": signal,
+                "quality": 0.8,
+                "source": "spot_trade_tape",
+                "independence_group": "AGGRESSOR_FLOW",
+                "components": ["buy_sell_pressure_60s", "trade_delta_60s"],
+            }
+        }
+        row["payload"]["weakness"] = {"family_quality": {"aggressive_flow": 0.7}}
+
+    # A third stale observation is ignored by family attribution.
+    stale = _observation("KXBTC15M-C", 2940.0, 3000.0, 60.0, outcome="DOWN")
+    stale["payload"]["evidence"]["evidence_families"] = {
+        "aggressive_flow": {
+            "contract_ticker": stale["contract_ticker"],
+            "evaluated_at": stale["epoch_ts"],
+            "age_seconds": 75.0,
+            "score": 0.5,
+            "signal": "UP",
+            "quality": 1.0,
+            "source": "spot_trade_tape",
+            "independence_group": "AGGRESSOR_FLOW",
+            "components": ["buy_sell_pressure_60s", "trade_delta_60s"],
+        }
+    }
+
+    report = evaluate_engine_observations(rows + [stale])
+    family = report["family_diagnostics"]["train"]["aggressive_flow"]
+    assert family["observations"] == 2
+    assert family["directional_calls"] == 2
+    assert family["directional_accuracy_pct"] == 50.0
+    assert family["is_independent_vote"] is False
