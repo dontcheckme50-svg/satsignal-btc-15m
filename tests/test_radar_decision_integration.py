@@ -454,6 +454,7 @@ def test_official_brti_consensus_can_arbitrate_spot_conflict():
         "signal": Signal.DOWN,
         "model_signal": Signal.DOWN,
         "research_mode": "OFFICIAL_BRTI",
+        "research_eligible": True,
         "confidence": 80.0,
         "up_probability": 0.20,
         "down_probability": 0.80,
@@ -464,6 +465,8 @@ def test_official_brti_consensus_can_arbitrate_spot_conflict():
         up_probability=0.25,
         down_probability=0.75,
         confidence=90.0,
+        brti_price=99980.0,
+        strike_price=100000.0,
         evidence_quality=0.90,
     )
 
@@ -491,6 +494,8 @@ def test_spot_conflict_without_official_brti_model_and_radar_agreement_still_wai
         "signal": Signal.DOWN,
         "model_signal": Signal.DOWN,
         "research_mode": "OFFICIAL_BRTI",
+        "research_eligible": True,
+        "confidence": 80.0,
         "up_probability": 0.20,
         "down_probability": 0.80,
     })
@@ -523,6 +528,7 @@ def test_official_brti_conflict_override_does_not_bypass_stale_input_guard():
     settlement_radar = SettlementWinRadarReport(
         status="READY", signal=Signal.DOWN,
         up_probability=0.25, down_probability=0.75,
+        brti_price=99980.0, strike_price=100000.0,
         evidence_quality=0.90,
     )
 
