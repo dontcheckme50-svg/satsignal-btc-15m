@@ -113,7 +113,7 @@ def safe_age_seconds(timestamp: Optional[float], now: Optional[float] = None) ->
 
 class MarketDataHub:
     # Keep silent-stream recovery aligned with the five-second feed freshness gate.
-    KALSHI_TICKER_IDLE_TIMEOUT_SECONDS = 6.0
+    KALSHI_TICKER_IDLE_TIMEOUT_SECONDS = 20.0
     BRTI_TICK_IDLE_TIMEOUT_SECONDS = 6.0
 
     def __init__(self):
