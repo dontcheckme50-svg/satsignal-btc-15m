@@ -1413,12 +1413,15 @@ class MarketDataHub:
                         self._last_brti_source_ts is None
                         or source_ts > self._last_brti_source_ts
                     ):
-                        self.official_brti_price = value
-                        self.last_brti_ts = source_ts
-                        self._record_official_brti_tick(value, source_ts)
-                        self.brti_status = "LIVE"
-                        self._last_brti_source_ts = source_ts
-                        self._last_brti_value = value
+                        with self._history_lock:
+                            if self._last_brti_source_ts is not None and source_ts <= self._last_brti_source_ts:
+                                continue
+                            self.official_brti_price = value
+                            self.last_brti_ts = source_ts
+                            self._record_official_brti_tick(value, source_ts)
+                            self.brti_status = "LIVE"
+                            self._last_brti_source_ts = source_ts
+                            self._last_brti_value = value
                         self.brti_rest_detail = (
                             f"LIVE via {host}; latest official source tick "
                             f"{source_age:.2f}s old"
@@ -1537,14 +1540,17 @@ class MarketDataHub:
                                         value, source_ts = parsed
                                         if self._last_brti_source_ts is not None and source_ts <= self._last_brti_source_ts:
                                             continue
-                                        self.official_brti_price = value
-                                        self.last_brti_ts = source_ts
-                                        self._record_official_brti_tick(value, source_ts)
-                                        self.brti_status = "LIVE"
-                                        label = "5Hz" if channel == "cfbenchmarks_value_5hz" else "1Hz fallback"
-                                        self.brti_detail = f"Official CF Benchmarks BRTI {label} via {host}"
-                                        self._last_brti_source_ts = source_ts
-                                        self._last_brti_value = value
+                                        with self._history_lock:
+                                            if self._last_brti_source_ts is not None and source_ts <= self._last_brti_source_ts:
+                                                continue
+                                            self.official_brti_price = value
+                                            self.last_brti_ts = source_ts
+                                            self._record_official_brti_tick(value, source_ts)
+                                            self.brti_status = "LIVE"
+                                            label = "5Hz" if channel == "cfbenchmarks_value_5hz" else "1Hz fallback"
+                                            self.brti_detail = f"Official CF Benchmarks BRTI {label} via {host}"
+                                            self._last_brti_source_ts = source_ts
+                                            self._last_brti_value = value
                                         last_tick_mono = asyncio.get_running_loop().time()
                                         backoff_seconds = 1.0
                                     elif frame.type == aiohttp.WSMsgType.ERROR:
