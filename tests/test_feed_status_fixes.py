@@ -684,28 +684,35 @@ def test_brti_feed_status_exposes_separate_websocket_rest_and_source_freshness_d
 
 def test_market_history_snapshots_are_safe_during_concurrent_feed_updates():
     hub = MarketDataHub()
-    start = time.time()
+    # Spread trades across multiple seconds so this test exercises bar appends,
+    # not only the trade deque. Keep timestamps safely behind wall-clock time.
+    start = time.time() - 20.0
 
-    def write_trades():
+    def write_market_history():
         for index in range(1000):
-            timestamp = start + (index * 0.0001)
+            timestamp = start + (index * 0.01)
             assert hub.ingest_trade(
                 timestamp, 60000.0 + index, 0.001, bool(index % 2), "TEST_SPOT"
             )
+            hub._record_official_brti_tick(90000.0 + index, timestamp)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        writer = pool.submit(write_trades)
+        writer = pool.submit(write_market_history)
         while not writer.done():
             # Each returned list must remain a stable copy while the writer
             # continues appending to the underlying bounded deques.
-            trades = hub.snapshot_trade_history()
-            bars = hub.snapshot_bar_history()
-            assert isinstance(trades, list)
-            assert isinstance(bars, list)
-            if trades:
-                captured_length = len(trades)
+            snapshots = (
+                hub.snapshot_trade_history(),
+                hub.snapshot_bar_history(),
+                hub.snapshot_brti_history(),
+            )
+            assert all(isinstance(snapshot, list) for snapshot in snapshots)
+            for snapshot in snapshots:
+                captured_length = len(snapshot)
                 time.sleep(0)
-                assert len(trades) == captured_length
+                assert len(snapshot) == captured_length
         writer.result()
 
     assert len(hub.snapshot_trade_history()) == 1000
+    assert len(hub.snapshot_bar_history()) > 0
+    assert len(hub.snapshot_brti_history()) == 1000
