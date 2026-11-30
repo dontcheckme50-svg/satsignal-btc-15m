@@ -1031,3 +1031,59 @@ def test_engine_f_keeps_research_forecast_active_inside_final_entry_lockout():
     assert report.model_signal == Signal.UP
     assert report.research_mode == "OFFICIAL_BRTI"
     assert report.research_eligible is True
+
+
+def test_weakness_engine_exports_family_reliability_without_directional_votes():
+    from app.engines import WeaknessEngine
+    from app.intelligence import build_evidence_family
+
+    def family(name, quality):
+        return build_evidence_family(
+            contract_ticker="TEST-BTC-15M",
+            evaluated_at=1000.0,
+            age_seconds=0.2,
+            horizon_seconds=60.0,
+            score=0.4,
+            quality=quality,
+            source=name,
+            independence_group=name.upper(),
+            components=[name],
+        )
+
+    families = {
+        "aggressive_flow": family("aggressive_flow", 0.8),
+        "passive_liquidity": family("passive_liquidity", 0.9),
+        "price_response": family("price_response", 0.7),
+        "official_settlement_location": family("official_settlement_location", 0.95),
+    }
+    ev = evidence(evidence_families=families)
+    engine = WeaknessEngine()
+
+    fresh = engine.analyze(
+        ev, spot_age_sec=0.2, book_age_sec=0.2,
+        book_source_matches=True, require_official_brti=True,
+    )
+    assert fresh.family_quality == {
+        "aggressive_flow": 0.8,
+        "passive_liquidity": 0.9,
+        "price_response": 0.7,
+        "official_settlement_location": 0.95,
+    }
+
+    mismatched_book = engine.analyze(
+        ev, spot_age_sec=0.2, book_age_sec=0.2,
+        book_source_matches=False, require_official_brti=True,
+    )
+    assert mismatched_book.family_quality["passive_liquidity"] == 0.0
+
+    stale_brti = engine.analyze(
+        evidence(
+            official_brti_age_seconds=99.0,
+            evidence_families=families,
+        ),
+        spot_age_sec=0.2, book_age_sec=0.2,
+        book_source_matches=True, require_official_brti=True,
+    )
+    assert stale_brti.family_quality["official_settlement_location"] == 0.0
+    # Engine B reports reliability only; it does not manufacture a direction.
+    assert not hasattr(fresh, "signal")
