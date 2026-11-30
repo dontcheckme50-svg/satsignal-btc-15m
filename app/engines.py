@@ -1134,11 +1134,8 @@ class FinalDecisionEngine:
             radar_leadership is not None
             and radar_leadership.status == "READY"
             and radar_leadership.effective_control in (Signal.UP, Signal.DOWN)
+            and radar_leadership.reversal_confirmed
             and radar_leadership.evidence_quality >= RadarLeadershipEngine.MIN_SAMPLE_QUALITY
-            and (
-                radar_leadership.absorption_state == "NONE"
-                or radar_leadership.reversal_confirmed
-            )
         )
         if radar_confirmed:
             radar_signal = radar_leadership.effective_control
