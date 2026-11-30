@@ -78,6 +78,11 @@ def test_engine_backtest_scores_wait_probabilities_but_not_directional_accuracy(
     assert train["probability_observations"] == 2
     assert train["directional_calls"] == 1
     assert train["coverage_pct"] == 50.0
+    assert train["brier_score"] == 0.17125
+    assert train["log_loss"] == 0.510826
+    assert train["expected_calibration_error"] == 0.375
+    assert train["calibration_bins"][2]["count"] == 1
+    assert train["calibration_bins"][4]["count"] == 1
 
 
 def test_engine_backtest_uses_forecast_model_signal_not_display_signal():
