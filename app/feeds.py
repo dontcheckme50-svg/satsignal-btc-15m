@@ -316,6 +316,7 @@ class MarketDataHub:
         if not math.isfinite(current) or not math.isfinite(duration) or duration <= 0:
             return False
         window_start = current - duration
+        trades = self.snapshot_trade_history()
         connected_since = self.trade_stream_connected_since_ts
         source_since = self.active_spot_source_since_ts
         if (
@@ -339,9 +340,9 @@ class MarketDataHub:
             return False
         if (
             self.trades.maxlen is not None
-            and len(self.trades) >= self.trades.maxlen
-            and self.trades
-            and self.trades[0][0] > window_start
+            and len(trades) >= self.trades.maxlen
+            and trades
+            and trades[0][0] > window_start
         ):
             return False
         return True
@@ -355,6 +356,7 @@ class MarketDataHub:
             return False
         if not math.isfinite(opened) or opened <= 0 or not math.isfinite(current):
             return False
+        trades = self.snapshot_trade_history()
         connected_since = self.trade_stream_connected_since_ts
         if (
             connected_since is None
@@ -375,9 +377,9 @@ class MarketDataHub:
             return False
         if (
             self.trades.maxlen is not None
-            and len(self.trades) >= self.trades.maxlen
-            and self.trades
-            and self.trades[0][0] > opened
+            and len(trades) >= self.trades.maxlen
+            and trades
+            and trades[0][0] > opened
         ):
             return False
         return True
