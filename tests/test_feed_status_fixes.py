@@ -1,5 +1,6 @@
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -679,3 +680,32 @@ def test_brti_feed_status_exposes_separate_websocket_rest_and_source_freshness_d
     assert diagnostics["official_tick_fresh"] is False
     assert diagnostics["last_official_tick_age_seconds"] == pytest.approx(30.0, abs=0.2)
     assert "HTTP 403" in diagnostics["rest_detail"]
+
+
+def test_market_history_snapshots_are_safe_during_concurrent_feed_updates():
+    hub = MarketDataHub()
+    start = time.time()
+
+    def write_trades():
+        for index in range(1000):
+            timestamp = start + (index * 0.0001)
+            assert hub.ingest_trade(
+                timestamp, 60000.0 + index, 0.001, bool(index % 2), "TEST_SPOT"
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(write_trades)
+        while not writer.done():
+            # Each returned list must remain a stable copy while the writer
+            # continues appending to the underlying bounded deques.
+            trades = hub.snapshot_trade_history()
+            bars = hub.snapshot_bar_history()
+            assert isinstance(trades, list)
+            assert isinstance(bars, list)
+            if trades:
+                captured_length = len(trades)
+                time.sleep(0)
+                assert len(trades) == captured_length
+        writer.result()
+
+    assert len(hub.snapshot_trade_history()) == 1000
