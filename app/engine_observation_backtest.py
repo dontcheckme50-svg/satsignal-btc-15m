@@ -121,31 +121,70 @@ def _score_model(rows: list[dict], model: str) -> dict:
         snapshot = _model_snapshot(row, model)
         if snapshot is not None:
             by_contract[row["contract_ticker"]].append((row, snapshot))
-    briers, contract_briers, calls, contract_accuracy = [], [], [], []
-    observations = 0
+    contract_briers, contract_log_losses, calls, contract_accuracy = [], [], [], []
+    reliability_bins = [
+        {"lower": index / 5.0, "upper": (index + 1) / 5.0,
+         "count": 0, "predicted_sum": 0.0, "observed_sum": 0.0}
+        for index in range(5)
+    ]
+    observations = probability_observations = 0
     for contract_rows in by_contract.values():
-        local_briers, local_calls = [], []
+        local_briers, local_log_losses, local_calls = [], [], []
         for row, snapshot in contract_rows:
             observations += 1
             actual_up = 1.0 if row["actual_outcome"] == "UP" else 0.0
             probability = snapshot["up_probability"]
             if probability is not None:
+                probability_observations += 1
                 score = (probability - actual_up) ** 2
-                briers.append(score)
                 local_briers.append(score)
+                clipped = min(1.0 - 1e-6, max(1e-6, probability))
+                local_log_losses.append(
+                    -(actual_up * math.log(clipped)
+                      + (1.0 - actual_up) * math.log(1.0 - clipped))
+                )
+                bin_index = min(4, int(probability * 5.0))
+                bucket = reliability_bins[bin_index]
+                bucket["count"] += 1
+                bucket["predicted_sum"] += probability
+                bucket["observed_sum"] += actual_up
             if snapshot["signal"] in ("UP", "DOWN"):
                 correct = int(snapshot["signal"] == row["actual_outcome"])
                 calls.append(correct)
                 local_calls.append(correct)
         if local_briers:
             contract_briers.append(sum(local_briers) / len(local_briers))
+            contract_log_losses.append(sum(local_log_losses) / len(local_log_losses))
         if local_calls:
             contract_accuracy.append(sum(local_calls) / len(local_calls))
+
+    total_probabilities = sum(bucket["count"] for bucket in reliability_bins)
+    expected_calibration_error = 0.0
+    calibration_output = []
+    for bucket in reliability_bins:
+        count = bucket["count"]
+        mean_predicted = bucket["predicted_sum"] / count if count else None
+        observed_rate = bucket["observed_sum"] / count if count else None
+        gap = abs(mean_predicted - observed_rate) if count else None
+        if count and total_probabilities:
+            expected_calibration_error += (count / total_probabilities) * gap
+        calibration_output.append({
+            "lower_bound": bucket["lower"],
+            "upper_bound": bucket["upper"],
+            "count": count,
+            "mean_predicted_up": round(mean_predicted, 4) if mean_predicted is not None else None,
+            "observed_up_rate": round(observed_rate, 4) if observed_rate is not None else None,
+            "absolute_calibration_gap": round(gap, 4) if gap is not None else None,
+        })
     return {
         "observations": observations,
         "contracts": len(by_contract),
-        "probability_observations": len(briers),
+        "probability_observations": probability_observations,
         "brier_score": round(sum(contract_briers) / len(contract_briers), 6) if contract_briers else None,
+        "log_loss": round(sum(contract_log_losses) / len(contract_log_losses), 6) if contract_log_losses else None,
+        "expected_calibration_error": round(expected_calibration_error, 6)
+        if total_probabilities else None,
+        "calibration_bins": calibration_output,
         "directional_calls": len(calls),
         "coverage_pct": round(len(calls) / observations * 100.0, 2) if observations else None,
         "directional_accuracy_pct": round(sum(calls) / len(calls) * 100.0, 2) if calls else None,
@@ -154,7 +193,6 @@ def _score_model(rows: list[dict], model: str) -> dict:
             if contract_accuracy else None
         ),
     }
-
 
 
 
