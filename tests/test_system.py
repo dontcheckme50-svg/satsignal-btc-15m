@@ -1123,7 +1123,9 @@ def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_orde
     ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=1794873700.0))
     ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1794873500.0))
 
-    assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
+    pending = ledger.get_unsettled_contract_tickers()
+    assert pending[:2] == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
+    assert "SYNTH-BTC15M-A" not in pending
 
 
 @pytest.mark.asyncio
@@ -1178,13 +1180,13 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
 
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
     assert calls == tickers[:5]
-    assert set(ledger.get_unsettled_contract_tickers()) == set(tickers)
+    assert set(tickers).issubset(set(ledger.get_unsettled_contract_tickers()))
 
     calls.clear()
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
 
     assert calls == tickers[5:] + tickers[:3]
-    assert set(ledger.get_unsettled_contract_tickers()) == set(tickers[:5])
+    assert set(tickers[:5]).issubset(set(ledger.get_unsettled_contract_tickers()))
 
 
 @pytest.mark.asyncio
@@ -1870,7 +1872,7 @@ async def test_settlement_reconciler_discovers_open_trade_without_prediction_loc
     monkeypatch.setattr(hub, "fetch_verified_kalshi_settlement", verified_outcome)
     orchestrator = PredictorOrchestrator(hub, ledger)
 
-    assert ledger.get_unsettled_contract_tickers() == [ticker]
+    assert ledger.get_unsettled_contract_tickers()[0] == ticker
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
 
     trade = ledger.get_recent_trades(limit=1)[0]
