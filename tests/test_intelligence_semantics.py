@@ -72,7 +72,7 @@ def test_evidence_family_builder_bounds_score_and_quality_and_keeps_provenance()
     assert family.components == ["buy_sell_pressure_60s", "trade_delta_60s"]
 
 
-def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vote():
+def test_evidence_engine_uses_the_shared_family_composite_for_its_vote():
     from app.engines import EvidenceEngine
     from app.models import ContractInfo
 
@@ -142,7 +142,12 @@ def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vo
         book_source_matches=False,
     )
     assert stale_book_metrics.evidence_families["passive_liquidity"].quality == 0.0
-    # Family diagnostics are observational only in this stage.
+    expected_family_score = (
+        40.0 * families["aggressive_flow"].score * families["aggressive_flow"].quality
+        + 31.25 * families["price_response"].score * families["price_response"].quality
+        + 25.0 * families["passive_liquidity"].score * families["passive_liquidity"].quality
+    )
+    assert metrics.raw_score == round(max(-80.0, min(80.0, expected_family_score)), 1)
     assert metrics.signal == direction_from_score(metrics.raw_score, 18.0)
 
 
