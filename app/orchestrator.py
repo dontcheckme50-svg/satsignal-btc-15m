@@ -962,7 +962,7 @@ class PredictorOrchestrator:
         self.latest_snapshot = snap.model_copy(update={"forecast": updated_forecast})
         return row
 
-    def _schedule_settlement_reconciliation(self, current_ticker: str) -> None:
+    def _schedule_settlement_reconciliation(self, current_ticker: str, fallback_price: float) -> None:
         # Settlement is independent of spot-feed health. Count every worker
         # loop, including loops that cannot produce a prediction snapshot.
         self._reconcile_cycle_counter += 1
@@ -971,7 +971,7 @@ class PredictorOrchestrator:
         self._reconcile_cycle_counter = 0
         if self._settlement_task is None or self._settlement_task.done():
             self._settlement_task = asyncio.create_task(
-                self._settlement_worker(current_ticker, self.hub.live_price or 0.0),
+                self._settlement_worker(current_ticker, fallback_price),
                 name="settlement-reconciliation",
             )
 
@@ -1123,9 +1123,15 @@ class PredictorOrchestrator:
                         asyncio.to_thread(self.ledger.get_recent_predictions, limit=20),
                         asyncio.to_thread(self.ledger.get_recent_trades, limit=15),
                     )
-                    snap.scoreboard = scoreboard
-                    snap.recent_predictions = recent_predictions
-                    snap.recent_trades = recent_trades
+                    # Publish a replacement object; API readers may be
+                    # serializing the previous snapshot concurrently.
+                    with self._state_lock:
+                        snap = snap.model_copy(update={
+                            "scoreboard": scoreboard,
+                            "recent_predictions": recent_predictions,
+                            "recent_trades": recent_trades,
+                        })
+                        self.latest_snapshot = snap
                 except Exception:
                     logger.exception("Could not refresh scoreboard/history for snapshot")
                 for cb in list(self._listeners):
@@ -1133,7 +1139,8 @@ class PredictorOrchestrator:
                         cb(snap)
                     except Exception:
                         logger.exception("Snapshot listener failed; other listeners will still be notified")
-            market = self.hub.kalshi_contract
+            market_state = self.hub.snapshot_market_state()
+            market = market_state["kalshi_contract"]
             now = time.time()
             current_ticker = (
                 market.ticker
@@ -1142,7 +1149,7 @@ class PredictorOrchestrator:
                 and market.open_timestamp <= now < market.close_timestamp
                 else ""
             )
-            self._schedule_settlement_reconciliation(current_ticker)
+            self._schedule_settlement_reconciliation(current_ticker, market_state["live_price"] or 0.0)
             await asyncio.sleep(1.0)
 
     def stop(self) -> None:
