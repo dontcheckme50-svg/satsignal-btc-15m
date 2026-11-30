@@ -149,3 +149,14 @@ def test_family_diagnostics_require_fresh_quality_and_never_mark_family_as_vote(
     assert family["directional_calls"] == 2
     assert family["directional_accuracy_pct"] == 50.0
     assert family["is_independent_vote"] is False
+
+
+
+def test_engine_backtest_rejects_malformed_historical_payloads_without_crashing():
+    malformed_contract = _observation("KXBTC15M-A", 400.0, 1000.0, 600.0)
+    malformed_contract["payload"]["contract"] = "not-an-object"
+    malformed_json = _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0)
+    malformed_json["payload"] = "{not valid json"
+    report = evaluate_engine_observations([malformed_contract, malformed_json])
+    assert report["accepted_observations"] == 0
+    assert report["rejected_observations"] == 2
