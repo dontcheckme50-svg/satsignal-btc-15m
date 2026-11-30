@@ -1,0 +1,113 @@
+from types import SimpleNamespace
+
+from app.models import ContractInfo, Signal
+from app.orchestrator import PredictorOrchestrator
+
+
+class FakeLedger:
+    def __init__(self):
+        self.rows = {}
+
+    def get_checkpoint_predictions(self, contract_ticker, limit=10):
+        return [dict(row) for (ticker, _kind), row in self.rows.items() if ticker == contract_ticker]
+
+    def record_checkpoint_prediction(self, **kwargs):
+        key = (kwargs["contract_ticker"], kwargs["checkpoint_type"])
+        if key not in self.rows:
+            row = dict(kwargs, id=len(self.rows) + 1, settled=False, settlement_source=None,
+                       settlement_price=None, actual_outcome=None, won=None, payload=kwargs.get("payload") or {})
+            self.rows[key] = row
+        return dict(self.rows[key])
+
+
+class FakeFinal:
+    def __init__(self, signal):
+        self.signal = signal
+        self.confidence = 70.0
+        self.up_probability = 0.70 if signal == Signal.UP else 0.30 if signal == Signal.DOWN else 0.50
+        self.down_probability = 1.0 - self.up_probability
+        self.rationale = "test verdict"
+
+    def model_dump(self):
+        return {"signal": self.signal.value, "confidence": self.confidence}
+
+
+def _orchestrator():
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = FakeLedger()
+    return orchestrator
+
+
+def _contract(remaining, official=True):
+    return ContractInfo(
+        ticker="KXBTC15M-CHECKPOINT-SCHEDULE",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL" if official else "SYNTHETIC_OPEN_PROXY",
+        open_timestamp=1000.0,
+        close_timestamp=1900.0,
+        seconds_remaining=remaining,
+        checkpoint_seconds_remaining=remaining % 180.0,
+        is_official_kalshi=official,
+    )
+
+
+def _radar(reversal=False, side=Signal.DOWN):
+    return SimpleNamespace(
+        effective_control=side,
+        reversal_confirmed=reversal,
+        model_dump=lambda: {"reversal_confirmed": reversal, "effective_control": side.value},
+    )
+
+
+def _evidence():
+    return SimpleNamespace(live_price=90010.0, model_dump=lambda: {"live_price": 90010.0})
+
+
+def test_checkpoint_lifecycle_records_10m_7m_and_conditional_5m_once():
+    orchestrator = _orchestrator()
+    contract = _contract(600.0)
+
+    orchestrator._update_checkpoint_lifecycle(contract, FakeFinal(Signal.UP), _radar(), _evidence(), 1000.0, True)
+    orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 420.0}), FakeFinal(Signal.UP), _radar(), _evidence(), 1180.0, True)
+    orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 300.0}), FakeFinal(Signal.DOWN), _radar(), _evidence(), 1300.0, True)
+
+    rows = {kind: row for (_ticker, kind), row in orchestrator.ledger.rows.items()}
+    assert set(rows) == {"PRIMARY_10M", "CONFIRM_7M"}
+    assert rows["PRIMARY_10M"]["signal"] == "UP"
+    assert rows["CONFIRM_7M"]["status"] == "REVERSED"
+
+
+def test_checkpoint_5m_backup_is_recorded_when_primary_was_pass():
+    orchestrator = _orchestrator()
+    contract = _contract(600.0)
+    orchestrator._update_checkpoint_lifecycle(contract, FakeFinal(Signal.WAIT), _radar(), _evidence(), 1000.0, True)
+    orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 420.0}), FakeFinal(Signal.DOWN), _radar(), _evidence(), 1180.0, True)
+    orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 300.0}), FakeFinal(Signal.DOWN), _radar(), _evidence(), 1300.0, True)
+
+    rows = {kind: row for (_ticker, kind), row in orchestrator.ledger.rows.items()}
+    assert rows["PRIMARY_10M"]["signal"] == "WAIT"
+    assert rows["BACKUP_5M"]["signal"] == "DOWN"
+    assert rows["BACKUP_5M"]["status"] == "BACKUP_AFTER_PRIMARY_PASS_LOCKED"
+
+
+def test_checkpoint_reversal_warning_is_separate_and_recorded_once():
+    orchestrator = _orchestrator()
+    contract = _contract(500.0)
+    orchestrator._update_checkpoint_lifecycle(contract, FakeFinal(Signal.UP), _radar(), _evidence(), 1100.0, True)
+    radar = _radar(reversal=True, side=Signal.DOWN)
+    orchestrator._update_checkpoint_lifecycle(contract, FakeFinal(Signal.UP), radar, _evidence(), 1101.0, True)
+    orchestrator._update_checkpoint_lifecycle(contract, FakeFinal(Signal.UP), radar, _evidence(), 1102.0, True)
+
+    warnings = [row for (_ticker, kind), row in orchestrator.ledger.rows.items() if kind == "REVERSAL_WARNING"]
+    assert len(warnings) == 1
+    assert warnings[0]["signal"] == "DOWN"
+    assert warnings[0]["reference_signal"] == "UP"
+
+
+def test_checkpoint_lifecycle_never_records_proxy_lockout_or_nonpersistent_cycles():
+    orchestrator = _orchestrator()
+    final, radar, evidence = FakeFinal(Signal.UP), _radar(), _evidence()
+    orchestrator._update_checkpoint_lifecycle(_contract(600.0, official=False), final, radar, evidence, 1000.0, True)
+    orchestrator._update_checkpoint_lifecycle(_contract(600.0), final, radar, evidence, 1000.0, False)
+    orchestrator._update_checkpoint_lifecycle(_contract(60.0), final, radar, evidence, 1000.0, True)
+    assert orchestrator.ledger.rows == {}
