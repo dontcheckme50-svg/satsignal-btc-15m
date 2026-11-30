@@ -9,7 +9,7 @@ from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, Evidenc
 from app.win_radar import SettlementWinRadarEngine
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, SettlementWinRadarReport, Signal
+from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -908,7 +908,23 @@ class PredictorOrchestrator:
                 "locked_at_iso": stored_forecast_lock["timestamp_iso"],
                 "lock_ticker": stored_forecast_lock["contract_ticker"],
             })
-        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, radar_leadership=radar_leadership, settlement_win_radar=settlement_win_radar, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, checkpoint_predictions=[CheckpointPrediction(**row) for row in self.ledger.get_checkpoint_predictions(contract_ticker=new_contract.ticker, limit=10)], checkpoint_scoreboard=[CheckpointScoreboard(**row) for row in self.ledger.get_checkpoint_scoreboard()], scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
+        # Dashboard history is hydrated after the decision cycle in run(). Reuse the
+        # last published history for this same contract so PostgreSQL history reads
+        # cannot delay the live evidence/radar/checkpoint/lock decision path.
+        prior = self.latest_snapshot
+        same_contract = prior is not None and prior.contract.ticker == new_contract.ticker
+        self.latest_snapshot = DashboardSnapshot(
+            server_time_iso=iso_now(ts), contract=new_contract,
+            feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness,
+            absorption_reversal=absorption_reversal, radar_leadership=radar_leadership,
+            settlement_win_radar=settlement_win_radar, regime=regime, early=early,
+            final=final, engines=engines_summary, forecast=forecast,
+            checkpoint_predictions=prior.checkpoint_predictions if same_contract else [],
+            checkpoint_scoreboard=prior.checkpoint_scoreboard if same_contract else [],
+            scoreboard=prior.scoreboard if same_contract else Scoreboard(),
+            recent_predictions=prior.recent_predictions if same_contract else [],
+            recent_trades=prior.recent_trades if same_contract else [],
+        )
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:
@@ -1122,9 +1138,10 @@ class PredictorOrchestrator:
 
     def _publish_scoreboard_snapshot(
         self, evaluated_snapshot: DashboardSnapshot, scoreboard,
-        recent_predictions, recent_trades,
+        recent_predictions, recent_trades, checkpoint_predictions=None,
+        checkpoint_scoreboard=None,
     ) -> DashboardSnapshot:
-        """Refresh dashboard history without overwriting a concurrent lock publication."""
+        """Refresh all dashboard history without overwriting a newer market snapshot."""
         with self._state_lock:
             current = self.latest_snapshot
             if current is not None and current.contract.ticker != evaluated_snapshot.contract.ticker:
@@ -1132,11 +1149,16 @@ class PredictorOrchestrator:
                 # dashboard backward to the older cycle's snapshot.
                 return current
             base = current if current is not None else evaluated_snapshot
-            published = base.model_copy(update={
+            history_update = {
                 "scoreboard": scoreboard,
                 "recent_predictions": recent_predictions,
                 "recent_trades": recent_trades,
-            })
+            }
+            if checkpoint_predictions is not None:
+                history_update["checkpoint_predictions"] = checkpoint_predictions
+            if checkpoint_scoreboard is not None:
+                history_update["checkpoint_scoreboard"] = checkpoint_scoreboard
+            published = base.model_copy(update=history_update)
             self.latest_snapshot = published
             return published
 
@@ -1180,15 +1202,30 @@ class PredictorOrchestrator:
                 try:
                     # These ledger reads can block on PostgreSQL too; do not run them
                     # on the event loop after the evaluation has completed.
-                    scoreboard, recent_predictions, recent_trades = await asyncio.gather(
+                    (
+                        scoreboard, recent_predictions, recent_trades,
+                        checkpoint_rows, checkpoint_scoreboard_rows,
+                    ) = await asyncio.gather(
                         asyncio.to_thread(self.ledger.get_scoreboard),
                         asyncio.to_thread(self.ledger.get_recent_predictions, limit=20),
                         asyncio.to_thread(self.ledger.get_recent_trades, limit=15),
+                        asyncio.to_thread(
+                            self.ledger.get_checkpoint_predictions,
+                            contract_ticker=snap.contract.ticker, limit=10,
+                        ),
+                        asyncio.to_thread(self.ledger.get_checkpoint_scoreboard),
                     )
+                    checkpoint_predictions = [
+                        CheckpointPrediction(**row) for row in checkpoint_rows
+                    ]
+                    checkpoint_scoreboard = [
+                        CheckpointScoreboard(**row) for row in checkpoint_scoreboard_rows
+                    ]
                     # Publish a replacement object; API readers may be
                     # serializing the previous snapshot concurrently.
                     snap = self._publish_scoreboard_snapshot(
-                        snap, scoreboard, recent_predictions, recent_trades
+                        snap, scoreboard, recent_predictions, recent_trades,
+                        checkpoint_predictions, checkpoint_scoreboard,
                     )
                 except Exception:
                     logger.exception("Could not refresh scoreboard/history for snapshot")
