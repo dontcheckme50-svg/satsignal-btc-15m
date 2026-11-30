@@ -101,7 +101,6 @@ def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vo
         official_brti_age_sec=None,
         cvd_history_complete=False,
         trade_flow_history_complete=True,
-        spot_age_sec=0.1,
         book_age_sec=0.1,
         book_source_matches=True,
     )
