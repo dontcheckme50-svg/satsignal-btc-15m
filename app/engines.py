@@ -154,39 +154,62 @@ class EvidenceEngine:
             and abs(dist / contract.strike_price * 10000.0) >= 0.5
             and abs(float(brti_distance) / contract.strike_price * 10000.0) >= 0.5
         )
-        # Evidence raw_score is deliberately tape/microstructure-only.
-        # Strike distance (including official BRTI) is supplied separately to
-        # FinalDecisionEngine; mixing it here would count location twice.
-        raw_score = float(np.clip(
-            ((buy_pct - 50.0) / 50.0) * 30.0 * flow_sample_quality
-            + (0.65 * obi + 0.35 * large_bias) * 25.0
-            + (mom_score / 100.0) * 25.0
-            + cvd_bias_score * 10.0,
-            -80.0, 80.0,
-        ))
-        sig = direction_from_score(raw_score, 18.0)
-        # Publish a common, normalized evidence-family contract for later
-        # arbitration/backtesting. Correlated measurements are grouped rather
-        # than exposed as independent engine votes. These diagnostics do not
-        # change the current Evidence score or any actionability threshold.
+        # Build the normalized family observations first. Engine A's composite
+        # score is derived from these same family values that Engine D consumes;
+        # correlated tape, liquidity, and price-response measurements therefore
+        # cannot acquire different weights in the two engines.
         structure_component = (
             1.0 if structure == "BULLISH_HH_HL"
             else -1.0 if structure == "BEARISH_LH_LL" else 0.0
         )
         flow_pressure = (buy_pct - sell_pct) / 100.0
-        flow_score = 0.80 * flow_pressure + 0.20 * cvd_bias_score
+        flow_cvd_component = cvd_bias_score if cvd_history_complete else 0.0
+        flow_score = 0.75 * flow_pressure + 0.25 * flow_cvd_component
         liquidity_score = 0.65 * obi + 0.35 * large_bias
         price_response_score = (
             0.80 * float(np.clip(mom_score / 100.0, -1.0, 1.0))
             + 0.20 * structure_component
         )
+        flow_age_seconds = (
+            now - max(t[0] for t in recent_trades) if recent_trades else None
+        )
+        flow_family_quality = (
+            flow_sample_quality * max(0.0, 1.0 - flow_age_seconds / 60.0)
+            if flow_age_seconds is not None else 0.0
+        )
+        liquidity_family_quality = float(
+            (bid_depth + ask_depth) > 0
+            and book_source_matches
+            and book_age_sec is not None
+            and math.isfinite(float(book_age_sec))
+            and 0.0 <= float(book_age_sec) <= settings.stale_feed_threshold_sec
+        )
+        price_response_quality = (
+            1.0 if momentum_30s_available else (
+                0.5 if (
+                    structure_history_sufficient
+                    and latest_observation_age is not None
+                    and 0.0 <= latest_observation_age <= settings.stale_feed_threshold_sec
+                ) else 0.0
+            )
+        )
+        # Keep the legacy 18-point Evidence threshold while deriving the score
+        # from one contribution per family. Dividing this composite by 50 gives
+        # Engine D's matching family logit before its absorption/weakness checks.
+        raw_score = float(np.clip(
+            40.0 * flow_score * flow_family_quality
+            + 31.25 * price_response_score * price_response_quality
+            + 25.0 * liquidity_score * liquidity_family_quality,
+            -80.0, 80.0,
+        ))
+        sig = direction_from_score(raw_score, 18.0)
         settlement_score = math.tanh(float(strike_z)) if strike_z is not None else 0.0
         evidence_families = {
             "aggressive_flow": build_evidence_family(
                 contract_ticker=contract.ticker, evaluated_at=now,
-                age_seconds=(now - max(t[0] for t in recent_trades)) if recent_trades else None,
+                age_seconds=flow_age_seconds,
                 horizon_seconds=60.0, score=flow_score,
-                quality=flow_sample_quality * max(0.0, 1.0 - ((now - max(t[0] for t in recent_trades)) / 60.0)) if recent_trades else 0.0,
+                quality=flow_family_quality,
                 source="spot_trade_tape",
                 independence_group="AGGRESSOR_FLOW",
                 components=["buy_sell_pressure_60s", "trade_delta_60s"]
@@ -196,7 +219,7 @@ class EvidenceEngine:
                 contract_ticker=contract.ticker, evaluated_at=now,
                 age_seconds=book_age_sec,
                 horizon_seconds=0.0, score=liquidity_score,
-                quality=1.0 if ((bid_depth + ask_depth) > 0 and book_source_matches and book_age_sec is not None and 0.0 <= book_age_sec <= settings.stale_feed_threshold_sec) else 0.0,
+                quality=liquidity_family_quality,
                 source="spot_order_book",
                 independence_group="RESTING_LIQUIDITY",
                 components=["orderbook_imbalance", "large_order_bias"],
@@ -205,13 +228,7 @@ class EvidenceEngine:
                 contract_ticker=contract.ticker, evaluated_at=now,
                 age_seconds=latest_observation_age,
                 horizon_seconds=120.0, score=price_response_score,
-                quality=1.0 if momentum_30s_available else (
-                    0.5 if (
-                        structure_history_sufficient
-                        and latest_observation_age is not None
-                        and 0.0 <= latest_observation_age <= settings.stale_feed_threshold_sec
-                    ) else 0.0
-                ),
+                quality=price_response_quality,
                 source="active_contract_trade_bars",
                 independence_group="PRICE_RESPONSE",
                 components=["momentum_30s", "momentum_120s", "price_structure"],
@@ -1055,11 +1072,12 @@ class EarlyPredictionEngine:
             price_response_component = family_scores["price_response"] * family_qualities["price_response"]
             liquidity_component = family_scores["passive_liquidity"] * family_qualities["passive_liquidity"]
             early_logit = (
-                0.90 * flow_component
-                + 0.60 * price_response_component
-                + 0.20 * liquidity_component
+                0.80 * flow_component
+                + 0.625 * price_response_component
+                + 0.50 * liquidity_component
                 + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
+            early_direction_threshold = 0.36
         else:
             # Compatibility path for historical/unit-test inputs created
             # before family snapshots existed. Correlated measurements are
@@ -1082,6 +1100,7 @@ class EarlyPredictionEngine:
                 flow_component + price_response_component + liquidity_component
                 + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
+            early_direction_threshold = 1e-9
         # Signed absorption bias is already included above; the weakness score
         # below reduces confidence without erasing the directional response.
         if weakness.momentum_fading:
@@ -1095,7 +1114,7 @@ class EarlyPredictionEngine:
         if weakness.feed_degraded or not ev.momentum_30s_available or flow_quality < 0.5 or confidence < 55.0:
             sig, rationale = Signal.WAIT, "Early flow sample or 30-second momentum history is insufficient, or market feeds are degraded."
         else:
-            early_signal = direction_from_score(early_logit, 1e-9)
+            early_signal = direction_from_score(early_logit, early_direction_threshold)
             if early_signal == Signal.UP:
                 sig, rationale = Signal.UP, (
                     f"Early evidence-family balance favors upside "
