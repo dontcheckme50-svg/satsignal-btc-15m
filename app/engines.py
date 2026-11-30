@@ -10,7 +10,7 @@ from app.intelligence import (
 from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
 class EvidenceEngine:
-    def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None) -> EvidenceMetrics:
+    def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None, spot_age_sec: Optional[float] = None, book_age_sec: Optional[float] = None, book_source_matches: bool = True) -> EvidenceMetrics:
         dist = live_price - contract.strike_price
         dist_pct = (dist / contract.strike_price * 100.0) if contract.strike_price > 0 else 0.0
         recent_trades = [t for t in trades if contract.open_timestamp <= t[0] and now - 60.0 <= t[0] <= now]
@@ -182,23 +182,27 @@ class EvidenceEngine:
         settlement_score = math.tanh(float(strike_z)) if strike_z is not None else 0.0
         evidence_families = {
             "aggressive_flow": build_evidence_family(
-                contract_ticker=contract.ticker, observed_at=now,
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=(now - max(t[0] for t in recent_trades)) if recent_trades else None,
                 horizon_seconds=60.0, score=flow_score,
-                quality=flow_sample_quality, source="spot_trade_tape",
+                quality=flow_sample_quality * max(0.0, 1.0 - ((now - max(t[0] for t in recent_trades)) / 60.0)) if recent_trades else 0.0,
+                source="spot_trade_tape",
                 independence_group="AGGRESSOR_FLOW",
                 components=["buy_sell_pressure_60s", "trade_delta_60s"]
                 + (["contract_cvd"] if cvd_history_complete else []),
             ),
             "passive_liquidity": build_evidence_family(
-                contract_ticker=contract.ticker, observed_at=now,
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=book_age_sec,
                 horizon_seconds=0.0, score=liquidity_score,
-                quality=1.0 if (bid_depth + ask_depth) > 0 else 0.0,
+                quality=1.0 if ((bid_depth + ask_depth) > 0 and book_source_matches and book_age_sec is not None and 0.0 <= book_age_sec <= settings.stale_feed_threshold_sec) else 0.0,
                 source="spot_order_book",
                 independence_group="RESTING_LIQUIDITY",
                 components=["orderbook_imbalance", "large_order_bias"],
             ),
             "price_response": build_evidence_family(
-                contract_ticker=contract.ticker, observed_at=now,
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=latest_observation_age,
                 horizon_seconds=120.0, score=price_response_score,
                 quality=1.0 if momentum_30s_available else (
                     0.5 if structure_history_sufficient else 0.0
@@ -208,7 +212,8 @@ class EvidenceEngine:
                 components=["momentum_30s", "momentum_120s", "price_structure"],
             ),
             "official_settlement_location": build_evidence_family(
-                contract_ticker=contract.ticker, observed_at=now,
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=brti_age if brti_valid else None,
                 horizon_seconds=max(0.0, contract.seconds_remaining),
                 score=settlement_score,
                 quality=1.0 if (brti_valid and volatility_history_sufficient) else (
