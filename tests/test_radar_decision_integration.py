@@ -94,7 +94,9 @@ def test_radar_cannot_create_direction_when_core_engines_wait():
     evidence = evidence.model_copy(update={"signal": Signal.WAIT})
     forecast = forecast.model_copy(update={"signal": Signal.WAIT})
     radar = RadarLeadershipReport(
-        status="READY", effective_control=Signal.UP, absorption_state="NONE", evidence_quality=0.90,
+        status="READY", effective_control=Signal.UP,
+        absorption_state="BULLISH_REVERSAL_CONFIRMED",
+        reversal_confirmed=True, evidence_quality=0.90,
     )
 
     final = FinalDecisionEngine().decide(
