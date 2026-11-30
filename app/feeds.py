@@ -1095,7 +1095,7 @@ class MarketDataHub:
                                     or current.close_timestamp <= time.time()
                                 ):
                                     break
-                                timeout = 5.0 if not acknowledged else 20.0
+                                timeout = 5.0 if not acknowledged else 6.0
                                 stage = "ticker subscription acknowledgement" if not acknowledged else "ticker update"
                                 frame = await ws.receive(timeout=timeout)
                                 if frame.type == aiohttp.WSMsgType.PING:
@@ -1452,7 +1452,7 @@ class MarketDataHub:
                                         timeout = 6.0 if channel == "cfbenchmarks_value" else 4.0
                                         stage = "first BRTI source tick"
                                     else:
-                                        timeout = 15.0
+                                        timeout = 6.0
                                         stage = "next BRTI source tick"
                                     frame = await ws.receive(timeout=timeout)
                                     if frame.type == aiohttp.WSMsgType.TEXT:
