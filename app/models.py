@@ -151,6 +151,14 @@ class RadarLeadershipReport(BaseModel):
     kalshi_market_signal: Signal = Signal.WAIT
     kalshi_yes_probability: Optional[float] = None
     kalshi_quote_spread: Optional[float] = None
+    # Cross-venue pressure is a one-vote-per-venue median consensus, never a
+    # sum of raw venue volumes.
+    cross_venue_status: str = "UNAVAILABLE"
+    cross_venue_signal: Signal = Signal.WAIT
+    cross_venue_venue_count: int = 0
+    cross_venue_agreement_ratio: float = 0.0
+    cross_venue_median_delta_ratio: Optional[float] = None
+    cross_venue_sources: List[str] = Field(default_factory=list)
     rationale: str = "Waiting for sufficient flow and price-response evidence."
 
 class RegimeReport(BaseModel):
