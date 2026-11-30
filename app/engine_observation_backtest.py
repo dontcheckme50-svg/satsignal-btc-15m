@@ -249,10 +249,14 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
     )
     if len(contract_order) >= 2:
         holdout_count = max(1, math.ceil(len(contract_order) * float(holdout_fraction)))
-        holdout_contracts = set(contract_order[-holdout_count:])
-        train_contracts = set(contract_order[:-holdout_count])
+        holdout_contract_order = contract_order[-holdout_count:]
+        train_contract_order = contract_order[:-holdout_count]
+        holdout_contracts = set(holdout_contract_order)
+        train_contracts = set(train_contract_order)
         split_status = "CHRONOLOGICAL_CONTRACT_HOLDOUT"
     else:
+        holdout_contract_order = []
+        train_contract_order = list(contract_order)
         holdout_contracts, train_contracts = set(), set(contract_order)
         split_status = "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT"
 
@@ -269,8 +273,9 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
         "rejected_observations": rejected,
         "independent_contracts": len(contract_order),
         "split_status": split_status,
-        "holdout_contracts": sorted(holdout_contracts),
-        "train_contracts": sorted(train_contracts),
+        "holdout_contracts": holdout_contract_order,
+        "train_contracts": train_contract_order,
+        "chronological_contract_order": contract_order,
         "models": {
             partition: {
                 model: _score_model(partition_rows, model)
