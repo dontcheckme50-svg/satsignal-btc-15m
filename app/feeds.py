@@ -1159,6 +1159,8 @@ class MarketDataHub:
         )
         async with aiohttp.ClientSession() as session:
             while self._running:
+                market_response_ok = False
+                active_contract_found = False
                 try:
                     bases = self._kalshi_rest_base_urls(settings.kalshi_public_base_url)
                     attempt_details = []
@@ -1173,6 +1175,7 @@ class MarketDataHub:
                             ) as resp:
                                 elapsed = asyncio.get_running_loop().time() - started
                                 if resp.status == 200:
+                                    market_response_ok = True
                                     markets = (await resp.json()).get("markets", [])
                                     now = time.time()
                                     candidates = []
@@ -1194,6 +1197,7 @@ class MarketDataHub:
                                             continue
                                         candidates.append((close_ts, open_ts, strike, market))
 
+                                    active_contract_found = bool(candidates)
                                     with self._history_lock:
                                         self.last_kalshi_contract_ts = now
                                         self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
@@ -1272,7 +1276,14 @@ class MarketDataHub:
                     raise
                 except Exception as exc:
                     self.kalshi_status_detail = self._kalshi_request_exception_detail(exc, 'Kalshi market')
-                await asyncio.sleep(3.0)
+                # During a 15-minute boundary Kalshi can briefly return an
+                # empty active-market list before publishing the next contract.
+                # Retry successful empty responses promptly so the orchestrator
+                # spends less time on its non-actionable synthetic placeholder.
+                # Keep the normal cadence (and error backoff) when a contract is
+                # present or the request itself failed.
+                poll_delay = 1.0 if market_response_ok and not active_contract_found else 3.0
+                await asyncio.sleep(poll_delay)
     @classmethod
     def _parse_kalshi_ticker_message(cls, event, expected_ticker: str, now: Optional[float] = None):
         """Parse a fresh ticker-channel update for the exact active official market."""
