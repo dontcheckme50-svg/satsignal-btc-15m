@@ -21,6 +21,35 @@ def _parse_market_regime(raw):
                 f"Unknown MarketRegime value: {raw!r}"
             ) from None
 
+
+def _validate_prediction_timestamp_pair(timestamp_iso: str, epoch_ts: float) -> None:
+    """Reject prediction timestamps that do not describe the same UTC second.
+
+    timestamp_iso is intentionally rendered to whole seconds. epoch_ts retains
+    sub-second precision, so a valid pair differs by less than one second.
+    """
+    try:
+        parsed = datetime.strptime(
+            str(timestamp_iso), "%Y-%m-%d %H:%M:%S UTC"
+        ).replace(tzinfo=timezone.utc)
+        epoch_value = float(epoch_ts)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            "Prediction timestamp integrity failure: invalid UTC timestamp pair"
+        ) from exc
+
+    if not math.isfinite(epoch_value):
+        raise ValueError(
+            "Prediction timestamp integrity failure: epoch_ts must be finite"
+        )
+
+    difference = abs(epoch_value - parsed.timestamp())
+    if difference >= 1.0:
+        raise ValueError(
+            "Prediction timestamp integrity failure: timestamp_iso and "
+            f"epoch_ts differ by {difference:.3f} seconds; refusing to persist"
+        )
+
 class PredictionLedger:
     """Prediction and trade ledger backed exclusively by Supabase PostgreSQL."""
 
@@ -403,7 +432,8 @@ class PredictionLedger:
         return dict(row) if row else None
 
     def record_prediction(self, rec: PredictionRecord) -> int:
-        """Persist the one official scored prediction for a contract, idempotently."""
+        """Persist one official prediction only when both timestamps agree."""
+        _validate_prediction_timestamp_pair(rec.timestamp_iso, rec.epoch_ts)
         with self._connection() as conn:
             cur = conn.execute(
                 """INSERT INTO predictions (
@@ -419,7 +449,27 @@ class PredictionLedger:
                  rec.brti_side_at_lock, rec.spot_side_at_lock),
             )
             if cur.rowcount:
-                return int(cur.lastrowid)
+                prediction_id = int(cur.lastrowid)
+                stored = conn.execute(
+                    "SELECT timestamp_iso, epoch_ts FROM predictions WHERE id = ?",
+                    (prediction_id,),
+                ).fetchone()
+                if stored is None:
+                    raise RuntimeError(
+                        "Prediction timestamp integrity failure: inserted row could not be read back"
+                    )
+                _validate_prediction_timestamp_pair(
+                    stored["timestamp_iso"], stored["epoch_ts"]
+                )
+                if (
+                    stored["timestamp_iso"] != rec.timestamp_iso
+                    or abs(float(stored["epoch_ts"]) - float(rec.epoch_ts)) > 1e-6
+                ):
+                    raise RuntimeError(
+                        "Prediction timestamp integrity failure: database changed "
+                        "timestamp values during insert; transaction rolled back"
+                    )
+                return prediction_id
             existing = conn.execute(
                 "SELECT id FROM predictions WHERE contract_ticker = ? AND is_official_lock = 1",
                 (rec.contract_ticker,),
