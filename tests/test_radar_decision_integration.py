@@ -1,0 +1,106 @@
+from app.engines import FinalDecisionEngine
+from app.models import (
+    ContractInfo, EarlyPredictionReport, EvidenceMetrics, ForecastReport,
+    MarketRegime, RadarLeadershipReport, RegimeReport, Signal, WeaknessReport,
+)
+
+
+def _inputs():
+    now = 1_800_000_000.0
+    contract = ContractInfo(
+        ticker="KXBTC15M-RADAR-ARBITRATION",
+        strike_price=100000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 100.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+        checkpoint_seconds_remaining=80.0,
+        is_official_kalshi=True,
+    )
+    evidence = EvidenceMetrics(
+        live_price=100020.0, distance_from_strike=20.0, distance_pct=0.02,
+        buying_pressure_pct=75.0, selling_pressure_pct=25.0,
+        trade_delta_60s=0.8, cvd_contract=1.0, volume_ratio=1.5,
+        momentum_score=65.0, volatility_annualized=0.5,
+        orderbook_imbalance=0.5, large_order_bias=0.3,
+        structure_bias="BULLISH_HH_HL", raw_score=65.0, signal=Signal.UP,
+        flow_sample_quality=0.9, official_brti_price=100020.0,
+        official_brti_age_seconds=0.5, strike_z_score=2.0,
+        volatility_history_sufficient=True,
+    )
+    weakness = WeaknessReport(weakness_score=0.0)
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=0.0,
+        chop_index=0.0, min_confidence_required=50.0, explanation="test",
+    )
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="inactive",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, model_signal=Signal.UP, confidence=80.0,
+        up_probability=0.8, down_probability=0.2,
+    )
+    return evidence, weakness, regime, early, contract, forecast
+
+
+def _decide(radar=None):
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    return FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast, inputs_fresh=True, radar_leadership=radar,
+    )
+
+
+def test_confirmed_radar_control_opposing_consensus_withholds_direction():
+    baseline = _decide()
+    opposing = _decide(RadarLeadershipReport(
+        status="READY", effective_control=Signal.DOWN,
+        evidence_quality=0.90, reversal_confirmed=True,
+        rationale="confirmed bearish control",
+    ))
+
+    assert baseline.signal == Signal.UP
+    assert opposing.signal == Signal.WAIT
+    assert opposing.agreement_status == "CONFLICTED"
+    assert "Confirmed Radar Control is DOWN" in opposing.rationale
+
+
+def test_confirmed_radar_control_agreeing_consensus_is_reported():
+    aligned = _decide(RadarLeadershipReport(
+        status="READY", effective_control=Signal.UP, evidence_quality=0.90,
+    ))
+
+    assert aligned.signal == Signal.UP
+    assert "Radar Control=UP" in aligned.agreement_details[0]
+
+
+def test_provisional_or_low_quality_radar_cannot_veto_or_create_direction():
+    provisional = _decide(RadarLeadershipReport(
+        status="EARLY_READ", provisional_leader=Signal.DOWN,
+        effective_control=Signal.WAIT, evidence_quality=0.10,
+        provisional_quality=0.80,
+    ))
+    low_quality = _decide(RadarLeadershipReport(
+        status="READY", effective_control=Signal.DOWN, evidence_quality=0.20,
+    ))
+
+    assert provisional.signal == Signal.UP
+    assert low_quality.signal == Signal.UP
+
+
+def test_radar_cannot_create_direction_when_core_engines_wait():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={"signal": Signal.WAIT})
+    forecast = forecast.model_copy(update={"signal": Signal.WAIT})
+    radar = RadarLeadershipReport(
+        status="READY", effective_control=Signal.UP, evidence_quality=0.90,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast, inputs_fresh=True, radar_leadership=radar,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
