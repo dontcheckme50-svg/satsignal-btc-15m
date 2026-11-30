@@ -520,3 +520,89 @@ def test_kalshi_websocket_heartbeat_does_not_mask_stale_quote_age(monkeypatch):
     assert statuses["Kalshi KXBTC15M"].age_seconds == pytest.approx(30.0, abs=0.1)
     assert "WebSocket heartbeat" in statuses["Kalshi KXBTC15M"].detail
     assert statuses["Kalshi Ticker WebSocket Worker"].status == "RUNNING"
+
+
+def test_brti_latest_values_rest_parser_accepts_fresh_official_brtI_payload():
+    now = 1_800_000_000.25
+    payload = {
+        "serverTime": "2027-01-15T08:00:00Z",
+        "error": None,
+        "payload": {
+            "latest_values": {
+                "BRTI": {
+                    "time": 1_800_000_000_000,
+                    "value": "90123.45",
+                }
+            }
+        },
+    }
+
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        payload, now=now
+    ) == (90123.45, 1_800_000_000.0)
+
+
+@pytest.mark.parametrize("item", [
+    {"time": 1_800_000_000_000, "value": "90123.45", "repeatOfPreviousValue": True},
+    {"time": 1_799_999_980_000, "value": "90123.45"},
+    {"time": 1_800_000_000_000, "value": "not-a-price"},
+])
+def test_brti_latest_values_rest_parser_rejects_repeated_stale_or_invalid_values(item):
+    payload = {"payload": {"latest_values": {"BRTI": item}}}
+
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        payload, now=1_800_000_000.25
+    ) is None
+
+
+def test_brti_latest_values_rest_parser_rejects_non_official_or_unexpected_shapes():
+    now = 1_800_000_000.25
+    wrong_index = {
+        "payload": {"latest_values": {"ETHUSD_RTI": {
+            "time": 1_800_000_000_000, "value": "3000"
+        }}}
+    }
+    wrong_shape = {
+        "payload": [{"time": 1_800_000_000_000, "value": "90123.45"}]
+    }
+
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        wrong_index, now=now
+    ) is None
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        wrong_shape, now=now
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_brti_rest_fallback_applies_only_new_official_source_tick(monkeypatch):
+    import app.feeds as feeds
+
+    hub = MarketDataHub()
+    hub._running = True
+    source_ts = time.time() - 0.5
+    calls = []
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    async def poll(_session):
+        calls.append(True)
+        hub._running = False
+        return 90123.45, source_ts, "external-api.kalshi.com", []
+
+    monkeypatch.setattr(feeds.aiohttp, "ClientSession", FakeSession)
+    monkeypatch.setattr(hub, "_poll_official_brti_rest", poll)
+
+    await hub._brti_rest_fallback_loop()
+
+    assert calls == [True]
+    assert hub.brti_status == "LIVE"
+    assert hub.official_brti_price == 90123.45
+    assert hub.last_brti_ts == source_ts
+    assert hub.brti_history[-1] == (source_ts, 90123.45)
+    assert "LIVE via external-api.kalshi.com" in hub.brti_rest_detail
