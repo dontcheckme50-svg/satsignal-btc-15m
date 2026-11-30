@@ -705,6 +705,7 @@ class PredictorOrchestrator:
             forecast=forecast_model,
             inputs_fresh=engine_inputs_fresh,
             radar_leadership=radar_leadership,
+            settlement_win_radar=settlement_win_radar,
         )
 
         # Last-resort actionability interlock: even if a downstream engine
@@ -716,8 +717,6 @@ class PredictorOrchestrator:
             interlock_reason = "official Kalshi contract/strike is unavailable"
         elif not engine_inputs_fresh:
             interlock_reason = "live inputs are stale or degraded"
-        elif ev.brti_conflict:
-            interlock_reason = "spot and official BRTI disagree across the strike"
         elif new_contract.seconds_remaining <= settings.final_lockout_seconds:
             interlock_reason = "final settlement averaging window is active"
         if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
