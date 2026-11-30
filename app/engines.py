@@ -1358,7 +1358,7 @@ class FinalDecisionEngine:
         if benchmark_confirmed:
             components.append(("Official BRTI Settlement Radar", benchmark_signal))
         if early.active_window:
-            components.append(("Early", early.signal))
+            components.append(("Early family check", early.signal))
         components.append(("Forecast", forecast_signal))
         if radar_confirmed:
             components.append(("Radar Control", radar_signal))
@@ -1383,7 +1383,6 @@ class FinalDecisionEngine:
             signal for signal in (
                 ev.signal,
                 forecast_signal,
-                early.signal if early.active_window else Signal.WAIT,
                 radar_signal if radar_confirmed else Signal.WAIT,
                 kalshi_market_signal if kalshi_market_confirmed else Signal.WAIT,
                 cross_venue_signal if cross_venue_confirmed else Signal.WAIT,
@@ -1391,6 +1390,9 @@ class FinalDecisionEngine:
             if signal in (Signal.UP, Signal.DOWN)
         ]
         has_opposing_votes = has_opposing_directional_votes(directional_votes)
+        # Engine D and Engine A consume the same normalized evidence families.
+        # D is therefore a consistency check on the family interpretation, not
+        # an independent directional vote to count a second time.
         early_agrees = (
             not early.active_window or early.signal == Signal.WAIT
             or ev.signal == Signal.WAIT or early.signal == ev.signal
@@ -1443,6 +1445,13 @@ class FinalDecisionEngine:
             radar_conflict = radar_confirmed and opposes(radar_signal, benchmark_signal)
             kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, benchmark_signal)
             cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, benchmark_signal)
+        selected_direction = benchmark_signal if benchmark_override else ev.signal
+        early_family_mismatch = bool(
+            early.active_window
+            and early.signal in (Signal.UP, Signal.DOWN)
+            and selected_direction in (Signal.UP, Signal.DOWN)
+            and early.signal != selected_direction
+        )
         actionable_consensus = (
             (core_agrees or benchmark_override)
             and not early_required_but_neutral
@@ -1452,8 +1461,6 @@ class FinalDecisionEngine:
 
         if actionable_consensus:
             supporting = ["Evidence", "Forecast"]
-            if early.active_window:
-                supporting.insert(1, "Early")
             if radar_confirmed:
                 supporting.append("confirmed Radar Control")
             if kalshi_market_confirmed:
@@ -1473,13 +1480,20 @@ class FinalDecisionEngine:
                 else:
                     phrase = ", ".join(supporting[:-1]) + ", and " + supporting[-1]
                 details = [phrase + " agree: " + ev.signal.value + "."]
+            if early.active_window:
+                details.append("Early family check aligns: " + early.signal.value + ".")
             agreement = "STRONG_CONSENSUS"
         elif has_opposing_votes:
             agreement = "CONFLICTED"
             details = ["Opposing directional engine votes; arbiter withheld a directional verdict."]
         elif early_required_but_neutral:
             agreement = "INSUFFICIENT_EARLY_EVIDENCE"
-            details = ["Engine D is active but has no directional vote; all active engines must agree."]
+            details = ["Engine D is active but has no directional family reading; the early consistency check is not satisfied."]
+        elif early_family_mismatch:
+            agreement = "EARLY_FAMILY_MISMATCH"
+            details = [
+                "Engine D's family-weighted reading differs from Engine A's combined evidence direction; this is a consistency mismatch, not an independent opposing vote."
+            ]
         else:
             agreement = "INSUFFICIENT_EVIDENCE"
             details = ["Evidence or Forecast lacks a directional vote; arbiter withheld a verdict."]
@@ -1540,6 +1554,12 @@ class FinalDecisionEngine:
                 rationale = (
                     f"WAIT: Confirmed Radar Control is {radar_signal.value}, opposing "
                     f"the Evidence/Forecast direction {ev.signal.value}; control conflict must clear."
+                )
+            elif early_family_mismatch:
+                rationale = (
+                    f"WAIT: Early family check is {early.signal.value} while Engine A's "
+                    f"combined evidence is {selected_direction.value}; require the two "
+                    "interpretations to converge before a directional verdict."
                 )
             else:
                 rationale = (
