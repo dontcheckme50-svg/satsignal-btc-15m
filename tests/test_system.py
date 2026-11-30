@@ -155,6 +155,12 @@ def test_http_dashboard_and_health_endpoints():
     assert 'id="system-health"' in dashboard
     assert 'id="market-health"' in dashboard
     assert 'fetchOrchestratorHealth' in dashboard
+    assert 'STATE_POLL_INTERVAL_MS = 3000' in dashboard
+    assert 'scheduleStatePoll(0)' in dashboard
+    assert 'POLLING FALLBACK' in dashboard
+    assert 'socket.onclose' in dashboard
+    assert 'socket.onopen' in dashboard
+    assert 'dashboardSocket.readyState !== WebSocket.OPEN' in dashboard
     assert client.get("/docs").status_code == 200
     health = client.get("/api/health")
     assert health.status_code == 200
