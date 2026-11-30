@@ -18,6 +18,7 @@ def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP
                 "ticker": ticker,
                 "is_official_kalshi": True,
                 "strike_source": "KALSHI_OFFICIAL",
+                "strike_price": 100000.0,
                 "open_timestamp": float(close) - 900.0,
                 "close_timestamp": float(close),
             },
