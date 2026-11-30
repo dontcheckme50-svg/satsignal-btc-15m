@@ -752,9 +752,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     crossEl.className = crossSignal === "UP" || crossSignal === "DOWN"
       ? "badge sig-" + crossSignal : "badge sig-WAIT";
     const crossMedian = leadership.cross_venue_median_delta_ratio;
+    const crossSources = Array.isArray(leadership.cross_venue_sources)
+      ? leadership.cross_venue_sources.join("/")
+      : "";
     document.getElementById("radar-cross-venue-quality").textContent =
       crossCount + " / " + (crossAgreement * 100).toFixed(1) + "%"
-      + (crossMedian == null ? "" : " · median " + (Number(crossMedian) * 100).toFixed(1) + "%");
+      + (crossMedian == null ? "" : " · median " + (Number(crossMedian) * 100).toFixed(1) + "%")
+      + (crossSources ? " · " + crossSources : "");
     document.getElementById("radar-control-rationale").textContent =
       leadership.rationale || "Waiting for early trade/price evidence; confirmed control remains separate.";
     const winRadar = d.settlement_win_radar || {};
