@@ -981,35 +981,36 @@ class MarketDataHub:
                                             continue
                                         candidates.append((close_ts, open_ts, strike, market))
 
-                                    self.last_kalshi_contract_ts = now
-                                    self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
-                                    if candidates:
-                                        close_ts, open_ts, strike, market = min(
-                                            candidates, key=lambda item: item[0]
-                                        )
-                                        rem = close_ts - now
-                                        self.kalshi_contract = ContractInfo(
-                                            ticker=market["ticker"],
-                                            strike_price=strike,
-                                            strike_source="KALSHI_OFFICIAL",
-                                            open_timestamp=open_ts,
-                                            close_timestamp=close_ts,
-                                            seconds_remaining=rem,
-                                            checkpoint_seconds_remaining=rem % settings.checkpoint_interval_sec,
-                                            is_official_kalshi=True,
-                                            yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
-                                            yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
-                                            no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
-                                            no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
-                                        )
-                                        self.kalshi_status_detail = (
-                                            f"Active official contract: {market['ticker']} via {host}"
-                                        )
-                                    else:
-                                        self.kalshi_contract = None
-                                        self.kalshi_status_detail = (
-                                            "No currently active KXBTC15M contract with an official strike"
-                                        )
+                                    with self._history_lock:
+                                        self.last_kalshi_contract_ts = now
+                                        self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
+                                        if candidates:
+                                            close_ts, open_ts, strike, market = min(
+                                                candidates, key=lambda item: item[0]
+                                            )
+                                            rem = close_ts - now
+                                            self.kalshi_contract = ContractInfo(
+                                                ticker=market["ticker"],
+                                                strike_price=strike,
+                                                strike_source="KALSHI_OFFICIAL",
+                                                open_timestamp=open_ts,
+                                                close_timestamp=close_ts,
+                                                seconds_remaining=rem,
+                                                checkpoint_seconds_remaining=rem % settings.checkpoint_interval_sec,
+                                                is_official_kalshi=True,
+                                                yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
+                                                yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
+                                                no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
+                                                no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
+                                            )
+                                            self.kalshi_status_detail = (
+                                                f"Active official contract: {market['ticker']} via {host}"
+                                            )
+                                        else:
+                                            self.kalshi_contract = None
+                                            self.kalshi_status_detail = (
+                                                "No currently active KXBTC15M contract with an official strike"
+                                            )
                                     response_received = True
                                     break
 
@@ -1179,11 +1180,16 @@ class MarketDataHub:
                                         break
                                     updates = latest.model_dump()
                                     updates.update(quotes)
-                                    self.kalshi_contract = ContractInfo(**updates)
-                                    self.last_kalshi_ts = source_ts
-                                    self.kalshi_status_detail = (
-                                        f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
-                                    )
+                                    updated_contract = ContractInfo(**updates)
+                                    with self._history_lock:
+                                        current = self.kalshi_contract
+                                        if current is None or current.ticker != contract.ticker:
+                                            break
+                                        self.kalshi_contract = updated_contract
+                                        self.last_kalshi_ts = source_ts
+                                        self.kalshi_status_detail = (
+                                            f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
+                                        )
                                     last_tick_mono = asyncio.get_running_loop().time()
                                     backoff_seconds = 1.0
                                 elif frame.type == aiohttp.WSMsgType.ERROR:
