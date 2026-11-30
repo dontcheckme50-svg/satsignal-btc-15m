@@ -304,11 +304,12 @@ class PredictorOrchestrator:
         return absorption, leadership
 
     def _fresh_kalshi_yes_probability(
-        self, contract: ContractInfo, now: float
+        self, contract: ContractInfo, now: float, market_state: Optional[dict] = None
     ) -> Optional[float]:
         """Return a two-sided, fresh Kalshi YES midpoint for benchmark scoring only."""
-        age = safe_age_seconds(self.hub.last_kalshi_ts, now)
-        active_market = self.hub.kalshi_contract
+        state = market_state if market_state is not None else self.hub.snapshot_market_state()
+        age = safe_age_seconds(state["last_kalshi_ts"], now)
+        active_market = state["kalshi_contract"]
         if (
             age is None or age > 12.0
             or active_market is None
@@ -339,6 +340,7 @@ class PredictorOrchestrator:
         research_inputs_fresh: bool,
         now: float,
         record_to_db: bool,
+        market_state: Optional[dict] = None,
     ) -> Optional[dict]:
         """Persist F's first stable research direction; this is not a trade lock."""
         if not record_to_db:
@@ -382,7 +384,7 @@ class PredictorOrchestrator:
             "epoch_ts": now,
             "signal": raw_model_signal.value,
             "forecast_mode": forecast.research_mode,
-            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(contract, now),
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(contract, now, market_state),
             "confidence": forecast.confidence,
             "up_prob": forecast.up_probability,
             "down_prob": forecast.down_probability,
@@ -738,7 +740,8 @@ class PredictorOrchestrator:
             "signal": final.signal if final.signal in (Signal.UP, Signal.DOWN) else Signal.WAIT,
         })
         self._maybe_auto_lock_engine_f(
-            new_contract, forecast, ev, weakness, research_inputs_fresh, ts, record_to_db
+            new_contract, forecast, ev, weakness, research_inputs_fresh, ts, record_to_db,
+            market_state=market_state,
         )
         self.latest_baseline_z_prob = (
             float(norm.cdf(EvidenceEngine._strike_z_score(
@@ -908,7 +911,8 @@ class PredictorOrchestrator:
             raise ValueError("A manual forecast lock requires an official Kalshi contract")
         if snap.contract.seconds_remaining <= settings.final_lockout_seconds:
             raise ValueError("Forecast lock is disabled during the final settlement window")
-        active_market = self.hub.kalshi_contract
+        market_state = self.hub.snapshot_market_state()
+        active_market = market_state["kalshi_contract"]
         if (
             active_market is None
             or active_market.ticker != snap.contract.ticker
@@ -928,7 +932,7 @@ class PredictorOrchestrator:
             "epoch_ts": time.time(),
             "signal": snap.forecast.model_signal.value,
             "forecast_mode": snap.forecast.research_mode,
-            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(snap.contract, time.time()),
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(snap.contract, time.time(), market_state),
             "confidence": snap.forecast.confidence,
             "up_prob": snap.forecast.up_probability,
             "down_prob": snap.forecast.down_probability,
