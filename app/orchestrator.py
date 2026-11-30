@@ -708,17 +708,14 @@ class PredictorOrchestrator:
             settlement_win_radar=settlement_win_radar,
         )
 
-        # Last-resort actionability interlock: even if a downstream engine
-        # raises a directional signal incorrectly, degraded inputs, BRTI/spot
-        # conflict, a proxy contract, or the settlement lockout cannot appear
-        # as an actionable dashboard verdict.
+        # Last-resort data-integrity interlock. Prediction continues through
+        # contract close; ExecutionManager separately enforces the final-entry
+        # lockout so a late research signal cannot become a late paper entry.
         interlock_reason = None
         if not new_contract.is_official_kalshi or new_contract.strike_source != "KALSHI_OFFICIAL":
             interlock_reason = "official Kalshi contract/strike is unavailable"
         elif not engine_inputs_fresh:
             interlock_reason = "live inputs are stale or degraded"
-        elif new_contract.seconds_remaining <= settings.final_lockout_seconds:
-            interlock_reason = "final settlement averaging window is active"
         if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
             final = final.model_copy(update={
                 "signal": Signal.WAIT,
