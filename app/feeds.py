@@ -1582,6 +1582,18 @@ class MarketDataHub:
             else:
                 brti_detail += "; no prior official BRTI tick cached"
 
+        kalshi_ws_runtime = self._feed_runtime.get("Kalshi Ticker WebSocket Worker", {})
+        kalshi_diagnostics = {
+            "active_contract_ticker": self.kalshi_contract.ticker if self.kalshi_contract else None,
+            "contract_refresh_age_seconds": round(now - self.last_kalshi_contract_ts, 2) if self.last_kalshi_contract_ts > 0 else None,
+            "quote_snapshot_age_seconds": round(kalshi_age, 2) if kalshi_age is not None else None,
+            "quote_snapshot_fresh": kalshi_status == "LIVE",
+            "ticker_websocket_worker_state": kalshi_ws_runtime.get("state", "STOPPED"),
+            "ticker_websocket_restart_count": int(kalshi_ws_runtime.get("restart_count", 0)),
+            "ticker_websocket_last_error": kalshi_ws_runtime.get("last_error"),
+            "websocket_heartbeat_age_seconds": round(ws_heartbeat_age, 2) if ws_heartbeat_age is not None else None,
+            "auth_configured": bool(settings.kalshi_key_id and self._private_key is not None),
+        }
         brti_ws_runtime = self._feed_runtime.get("BRTI Feed Worker", {})
         brti_rest_runtime = self._feed_runtime.get("BRTI REST Fallback Worker", {})
         brti_diagnostic_text = f"{brti_detail}; {self.brti_rest_detail}".lower()
@@ -1626,7 +1638,7 @@ class MarketDataHub:
         statuses = [
             FeedStatus(name="Primary Spot Feed", status=spot_status, last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None, age_seconds=round(spot_age, 2) if spot_age is not None else None, detail=self.active_spot_source),
             FeedStatus(name="Order Book Depth", status=book_status, last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None, age_seconds=round(book_age, 2) if book_age is not None else None, detail=f"{len(self.bids)} bid / {len(self.asks)} ask levels; source={self.last_book_source}"),
-            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else ""))),
+            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else "")), diagnostics=kalshi_diagnostics),
             FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail, diagnostics=brti_diagnostics),
         ]
         for name, runtime in self._feed_runtime.items():
