@@ -389,9 +389,10 @@ class PredictorOrchestrator:
     def register_listener(self, cb: Callable[[DashboardSnapshot], None]) -> None:
         self._listeners.append(cb)
 
-    def _resolve_active_contract(self, now: float, live_price: float) -> ContractInfo:
-        kc = self.hub.kalshi_contract
-        contract_refresh_ts = getattr(self.hub, "last_kalshi_contract_ts", 0.0) or self.hub.last_kalshi_ts
+    def _resolve_active_contract(self, now: float, live_price: float, market_state: Optional[dict] = None) -> ContractInfo:
+        state = market_state if market_state is not None else self.hub.snapshot_market_state()
+        kc = state["kalshi_contract"]
+        contract_refresh_ts = state["last_kalshi_contract_ts"] or state["last_kalshi_ts"]
         kalshi_age = safe_age_seconds(contract_refresh_ts, now)
         # Keep a previously verified official contract identity/strike available
         # for research while its refresh is old, but never accept a future-dated
@@ -462,9 +463,10 @@ class PredictorOrchestrator:
 
     def evaluate_once(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
         ts = now if now is not None else time.time()
-        live_price = self.hub.live_price
+        market_state = self.hub.snapshot_market_state()
+        live_price = market_state["live_price"]
         if live_price is None or live_price <= 0: return None
-        new_contract = self._resolve_active_contract(ts, live_price)
+        new_contract = self._resolve_active_contract(ts, live_price, market_state)
         if self.active_contract is not None and new_contract.ticker != self.active_contract.ticker:
             # Do not settle a synthetic contract using a price from the next
             # contract window. Synthetic contracts lack an official outcome.
@@ -476,34 +478,34 @@ class PredictorOrchestrator:
             self._reset_directional_lock_candidate()
             self._reset_engine_f_lock_candidate()
         self.active_contract = new_contract
-        spot_age = safe_age_seconds(self.hub.last_spot_ts, ts)
-        book_age = safe_age_seconds(self.hub.last_book_ts, ts)
+        spot_age = safe_age_seconds(market_state["last_spot_ts"], ts)
+        book_age = safe_age_seconds(market_state["last_book_ts"], ts)
         book_source_matches = bool(
-            self.hub.active_spot_source
-            and self.hub.last_book_source == self.hub.active_spot_source
+            market_state["active_spot_source"]
+            and market_state["last_book_source"] == market_state["active_spot_source"]
         )
         book_fresh = (
             book_age is not None
             and 0.0 <= book_age <= settings.stale_feed_threshold_sec
             and book_source_matches
         )
-        contract_refresh_ts = getattr(self.hub, "last_kalshi_contract_ts", 0.0) or self.hub.last_kalshi_ts
+        contract_refresh_ts = market_state["last_kalshi_contract_ts"] or market_state["last_kalshi_ts"]
         kalshi_age = safe_age_seconds(contract_refresh_ts, ts)
         official_contract_fresh = bool(
             new_contract.is_official_kalshi
             and kalshi_age is not None
             and 0.0 <= kalshi_age <= 12.0
         )
-        brti_age = safe_age_seconds(self.hub.last_brti_ts, ts)
+        brti_age = safe_age_seconds(market_state["last_brti_ts"], ts)
         brti_is_fresh = (
-            self.hub.brti_status == "LIVE"
-            and self.hub.official_brti_price is not None
-            and math.isfinite(float(self.hub.official_brti_price))
-            and float(self.hub.official_brti_price) > 0
+            market_state["brti_status"] == "LIVE"
+            and market_state["official_brti_price"] is not None
+            and math.isfinite(float(market_state["official_brti_price"]))
+            and float(market_state["official_brti_price"]) > 0
             and brti_age is not None
             and 0.0 <= brti_age <= settings.stale_feed_threshold_sec
         )
-        official_brti_price = self.hub.official_brti_price if brti_is_fresh else None
+        official_brti_price = market_state["official_brti_price"] if brti_is_fresh else None
 
         # A directional verdict requires the complete evidence contract:
         # fresh spot, matching live book, fresh official Kalshi market, and
@@ -523,8 +525,8 @@ class PredictorOrchestrator:
         engine_inputs_fresh = bool(
             research_inputs_fresh and book_fresh and official_contract_fresh and brti_is_fresh
         )
-        evidence_bids = list(self.hub.bids) if book_fresh else []
-        evidence_asks = list(self.hub.asks) if book_fresh else []
+        evidence_bids = list(market_state["bids"]) if book_fresh else []
+        evidence_asks = list(market_state["asks"]) if book_fresh else []
         multi_reference = self.hub.get_multi_exchange_snapshot(now=ts)
         multi_reference["strike_price"] = new_contract.strike_price
         reference_price = multi_reference.get("reference_price")
@@ -547,9 +549,9 @@ class PredictorOrchestrator:
                 logger.exception("Failed to persist multi-exchange shadow observation")
         # Bound bar history by age as well as timestamp; old candles must not
         # leak into momentum, volatility, or regime calculations after feed gaps.
-        bar_history = self.hub.snapshot_bar_history()
-        trade_history = self.hub.snapshot_trade_history()
-        brti_history = self.hub.snapshot_brti_history()
+        bar_history = list(market_state["bars_1s"])
+        trade_history = list(market_state["trades"])
+        brti_history = list(market_state["brti_history"])
         observed_bars = [bar for bar in bar_history if new_contract.open_timestamp <= bar[0] and ts - 300.0 <= bar[0] <= ts]
         synthetic_quality = multi_reference.get("quality") or {}
         synthetic_age = multi_reference.get("reference_age_seconds")
