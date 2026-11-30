@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import List, Optional
+from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
 
 class Signal(str, Enum):
@@ -33,6 +33,19 @@ class ContractInfo(BaseModel):
     yes_ask_dollars: Optional[float] = None
     no_bid_dollars: Optional[float] = None
     no_ask_dollars: Optional[float] = None
+
+class EvidenceFamilySnapshot(BaseModel):
+    """One normalized evidence family; correlated inputs share one family vote."""
+    contract_ticker: str
+    observed_at: float
+    horizon_seconds: float
+    score: float
+    signal: Signal
+    quality: float
+    source: str
+    independence_group: str
+    components: List[str] = Field(default_factory=list)
+
 
 class EvidenceMetrics(BaseModel):
     live_price: float
@@ -77,6 +90,8 @@ class EvidenceMetrics(BaseModel):
     synthetic_benchmark_price: Optional[float] = None
     synthetic_benchmark_age_seconds: Optional[float] = None
     synthetic_benchmark_used: bool = False
+    # Diagnostic family-level view; not yet an additional decision vote.
+    evidence_families: Dict[str, EvidenceFamilySnapshot] = Field(default_factory=dict)
 
 class WeaknessReport(BaseModel):
     weakness_score: float
