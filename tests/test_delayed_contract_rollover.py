@@ -101,6 +101,7 @@ def test_delayed_kalshi_refresh_uses_non_actionable_proxy_then_adopts_new_offici
     hub.last_spot_ts = official_ts
     hub.last_book_ts = official_ts
     hub.last_brti_ts = official_ts
+    hub.official_brti_price = 90260.0
     hub.live_price = 90260.0
     adopted = orchestrator.evaluate_once(now=official_ts)
 
