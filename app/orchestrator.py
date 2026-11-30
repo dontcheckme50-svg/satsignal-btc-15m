@@ -785,6 +785,9 @@ class PredictorOrchestrator:
                 "radar_leadership": radar_leadership.model_dump(),
                 "regime": regime.model_dump(),
                 "early": early.model_dump(),
+                # Store Engine F's raw research vote separately from the
+                # arbiter-overwritten display signal for leakage-safe scoring.
+                "forecast": forecast.model_dump(),
                 "final": final.model_dump(),
                 "feeds": [feed.model_dump() for feed in self.hub.get_feed_statuses()],
             }
