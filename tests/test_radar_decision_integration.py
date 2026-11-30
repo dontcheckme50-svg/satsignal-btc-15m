@@ -211,7 +211,7 @@ def test_wide_or_missing_kalshi_quotes_are_not_used_as_market_direction():
     absorption = AbsorptionReversalReport(status="INSUFFICIENT_HISTORY")
     wide = RadarLeadershipEngine().analyze(
         evidence, absorption, contract.model_copy(update={
-            "yes_bid_dollars": 0.20, "yes_ask_dollars": 0.70,
+            "yes_bid_dollars": 0.20, "yes_ask_dollars": 0.29,
         }),
     )
     missing = RadarLeadershipEngine().analyze(evidence, absorption, contract)
