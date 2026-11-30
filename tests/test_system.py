@@ -2930,3 +2930,21 @@ def test_settlement_win_radar_stats_aggregate_by_source_contract_and_checkpoint(
     assert empty["observations_total"] == 0
     assert empty["official_verified"]["settled_observations"] == 0
     assert empty["price_proxy_separate"]["settled_observations"] == 0
+
+
+def test_paper_execution_still_refuses_entries_inside_final_lockout(tmp_path):
+    ledger = PredictionLedger()
+    now = time.time()
+    late_contract = _contract(
+        open_timestamp=now - 870.0,
+        close_timestamp=now + 30.0,
+        seconds_remaining=30.0,
+    )
+    manager = ExecutionManager(_fresh_execution_hub(late_contract), ledger)
+
+    result = asyncio.run(
+        manager.evaluate_and_execute(now, late_contract, _decision())
+    )
+
+    assert result is None
+    assert ledger.get_recent_trades() == []
