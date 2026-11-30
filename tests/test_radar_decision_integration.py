@@ -113,3 +113,60 @@ def test_unconfirmed_absorption_cannot_become_a_radar_veto():
     )
 
     assert _decide(report).signal == Signal.UP
+
+
+
+def test_orchestrator_supplies_live_radar_report_to_final_engine(monkeypatch):
+    from app.database import PredictionLedger
+    from app.feeds import MarketDataHub
+    from app.models import AbsorptionReversalReport, FinalDecisionReport
+    from app.orchestrator import PredictorOrchestrator
+
+    now = 1_800_000_000.0
+    contract = ContractInfo(
+        ticker="KXBTC15M-RADAR-WIRING",
+        strike_price=100000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 100.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+        checkpoint_seconds_remaining=80.0,
+        is_official_kalshi=True,
+    )
+    hub = MarketDataHub()
+    hub.live_price = 100020.0
+    hub.last_spot_ts = now
+    hub.active_spot_source = "TEST_LIVE"
+    hub.bids, hub.asks = [(100019.0, 2.0)], [(100021.0, 2.0)]
+    hub.last_book_ts = now
+    hub.last_book_source = "TEST_LIVE"
+    hub.kalshi_contract = contract
+    hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 100020.0
+    hub.last_brti_ts = now
+
+    orchestrator = PredictorOrchestrator(hub, PredictionLedger())
+    leadership = RadarLeadershipReport(
+        status="READY", effective_control=Signal.UP,
+        absorption_state="NONE", evidence_quality=0.90,
+    )
+    monkeypatch.setattr(
+        orchestrator, "_analyze_radar_diagnostics",
+        lambda *_args: (AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"), leadership),
+    )
+    captured = {}
+
+    def capture_decision(*_args, **kwargs):
+        captured.update(kwargs)
+        return FinalDecisionReport(
+            signal=Signal.WAIT, confidence=50.0,
+            up_probability=0.5, down_probability=0.5,
+            agreement_status="TEST", rationale="test",
+        )
+
+    monkeypatch.setattr(orchestrator.final_engine, "decide", capture_decision)
+    snapshot = orchestrator.evaluate_once(now=now, record_to_db=False)
+
+    assert snapshot is not None
+    assert captured["radar_leadership"] is leadership
