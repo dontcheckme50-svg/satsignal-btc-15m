@@ -24,15 +24,40 @@ def build_evidence_family(
     """Build a bounded, timestamped family observation without creating a new vote."""
     from app.models import EvidenceFamilySnapshot
 
-    safe_score = float(score) if math.isfinite(float(score)) else 0.0
+    try:
+        safe_score = float(score)
+    except (TypeError, ValueError, OverflowError):
+        safe_score = 0.0
+    if not math.isfinite(safe_score):
+        safe_score = 0.0
     safe_score = max(-1.0, min(1.0, safe_score))
-    safe_time = float(evaluated_at) if math.isfinite(float(evaluated_at)) else 0.0
+    try:
+        safe_time = float(evaluated_at)
+    except (TypeError, ValueError, OverflowError):
+        safe_time = 0.0
+    if not math.isfinite(safe_time):
+        safe_time = 0.0
+    try:
+        candidate_age = float(age_seconds) if age_seconds is not None else None
+    except (TypeError, ValueError, OverflowError):
+        candidate_age = None
     safe_age = (
-        float(age_seconds)
-        if age_seconds is not None and math.isfinite(float(age_seconds)) and float(age_seconds) >= 0.0 else None
+        candidate_age
+        if candidate_age is not None and math.isfinite(candidate_age) and candidate_age >= 0.0
+        else None
     )
-    safe_horizon = max(0.0, float(horizon_seconds)) if math.isfinite(float(horizon_seconds)) else 0.0
+    try:
+        safe_horizon = float(horizon_seconds)
+    except (TypeError, ValueError, OverflowError):
+        safe_horizon = 0.0
+    if not math.isfinite(safe_horizon):
+        safe_horizon = 0.0
+    safe_horizon = max(0.0, safe_horizon)
     safe_quality = clamp_quality(quality)
+    try:
+        safe_components = list(components)
+    except TypeError:
+        safe_components = []
     return EvidenceFamilySnapshot(
         contract_ticker=str(contract_ticker),
         evaluated_at=safe_time,
@@ -43,7 +68,7 @@ def build_evidence_family(
         quality=safe_quality,
         source=str(source),
         independence_group=str(independence_group),
-        components=list(components),
+        components=safe_components,
     )
 
 
