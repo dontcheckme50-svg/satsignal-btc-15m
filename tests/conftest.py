@@ -8,11 +8,21 @@ PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+# Load .env before capturing DATABASE_URL. The production/app target must be
+# remembered before tests replace DATABASE_URL with the disposable test target.
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+from app.database_safety import ensure_test_database_isolated
+
+APPLICATION_DATABASE_URL = os.getenv("DATABASE_URL")
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
-if not TEST_DATABASE_URL:
-    raise RuntimeError(
-        "TEST_DATABASE_URL is required for tests. Use a dedicated disposable PostgreSQL/Supabase test database."
-    )
+ensure_test_database_isolated(TEST_DATABASE_URL, APPLICATION_DATABASE_URL)
+
+# All test modules import the application only after this replacement.
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 
