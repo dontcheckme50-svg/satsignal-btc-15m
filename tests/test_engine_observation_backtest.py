@@ -219,3 +219,36 @@ def test_radar_and_absorption_diagnostics_are_scored_separately_from_engine_vote
     assert radar["official_brti_settlement_radar"]["brier_score"] == 0.24
     assert radar["cross_venue_flow"]["is_independent_vote"] is False
     assert radar["confirmed_control"]["diagnostic_only"] is True
+
+
+def test_backtest_stratifies_final_performance_by_regime_and_weakness_context():
+    rows = [
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0, outcome="UP", final_signal="UP"),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0, outcome="DOWN", final_signal="UP"),
+        _observation("KXBTC15M-C", 2400.0, 3000.0, 600.0, outcome="DOWN", final_signal="DOWN"),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0, outcome="DOWN", final_signal="WAIT"),
+    ]
+    for row, regime, weakness_score in zip(
+        rows,
+        ("STABLE MARKET", "STABLE MARKET", "SHAKY MARKET", "HIGH-RISK REVERSAL"),
+        (10.0, 15.0, 35.0, 70.0),
+    ):
+        row["payload"]["regime"] = {"regime": regime}
+        row["payload"]["weakness"] = {"weakness_score": weakness_score}
+
+    report = evaluate_engine_observations(rows, holdout_fraction=0.25)
+    context = report["context_diagnostics"]["train"]
+
+    stable = context["by_regime"]["STABLE MARKET"]
+    shaky = context["by_regime"]["SHAKY MARKET"]
+    low_weakness = context["by_weakness_score"]["0-19"]
+    medium_weakness = context["by_weakness_score"]["20-39"]
+
+    assert stable["observations"] == 2
+    assert stable["directional_accuracy_pct"] == 50.0
+    assert shaky["directional_accuracy_pct"] == 100.0
+    assert low_weakness["directional_calls"] == 2
+    assert low_weakness["directional_accuracy_pct"] == 50.0
+    assert medium_weakness["directional_accuracy_pct"] == 100.0
+    assert context["diagnostic_only"] is True
+    assert stable["is_directional_vote"] is False
