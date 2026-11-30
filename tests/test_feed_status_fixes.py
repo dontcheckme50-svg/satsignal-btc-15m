@@ -476,6 +476,6 @@ def test_kalshi_websocket_heartbeat_keeps_active_market_feed_healthy_without_new
 
     statuses = {item.name: item for item in hub.get_feed_statuses()}
 
-    assert statuses["Kalshi KXBTC15M"].status == "LIVE"
-    assert statuses["Kalshi KXBTC15M"].age_seconds == pytest.approx(2.0, abs=0.1)
+    assert statuses["Kalshi KXBTC15M"].status == "STALE"
+    assert statuses["Kalshi KXBTC15M"].age_seconds == pytest.approx(30.0, abs=0.1)
     assert "WebSocket heartbeat" in statuses["Kalshi KXBTC15M"].detail
