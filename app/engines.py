@@ -1158,6 +1158,14 @@ class FinalDecisionEngine:
             and settlement_win_radar.status == "READY"
             and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
             and settlement_win_radar.evidence_quality >= 0.60
+            and settlement_win_radar.brti_price is not None
+            and settlement_win_radar.strike_price is not None
+            and math.isclose(
+                float(settlement_win_radar.strike_price),
+                float(contract.strike_price),
+                rel_tol=0.0,
+                abs_tol=0.01,
+            )
         )
         if benchmark_confirmed:
             benchmark_signal = settlement_win_radar.signal
@@ -1261,6 +1269,8 @@ class FinalDecisionEngine:
             benchmark_confirmed
             and forecast is not None
             and forecast.research_mode == "OFFICIAL_BRTI"
+            and forecast.research_eligible
+            and forecast.confidence >= 60.0
             and forecast_signal == benchmark_signal
         )
         benchmark_direction_probability = (
