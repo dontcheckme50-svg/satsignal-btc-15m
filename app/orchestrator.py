@@ -303,11 +303,21 @@ class PredictorOrchestrator:
         )
         return absorption, leadership
 
+    def _snapshot_market_state(self) -> dict:
+        snapshot = getattr(self.hub, "snapshot_market_state", None)
+        if callable(snapshot):
+            return snapshot()
+        # Lightweight compatibility for isolated unit-test hubs.
+        return {
+            "last_kalshi_ts": getattr(self.hub, "last_kalshi_ts", None),
+            "kalshi_contract": getattr(self.hub, "kalshi_contract", None),
+        }
+
     def _fresh_kalshi_yes_probability(
         self, contract: ContractInfo, now: float, market_state: Optional[dict] = None
     ) -> Optional[float]:
         """Return a two-sided, fresh Kalshi YES midpoint for benchmark scoring only."""
-        state = market_state if market_state is not None else self.hub.snapshot_market_state()
+        state = market_state if market_state is not None else self._snapshot_market_state()
         age = safe_age_seconds(state["last_kalshi_ts"], now)
         active_market = state["kalshi_contract"]
         if (
@@ -911,7 +921,7 @@ class PredictorOrchestrator:
             raise ValueError("A manual forecast lock requires an official Kalshi contract")
         if snap.contract.seconds_remaining <= settings.final_lockout_seconds:
             raise ValueError("Forecast lock is disabled during the final settlement window")
-        market_state = self.hub.snapshot_market_state()
+        market_state = self._snapshot_market_state()
         active_market = market_state["kalshi_contract"]
         if (
             active_market is None
