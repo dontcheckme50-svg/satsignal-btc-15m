@@ -6,7 +6,7 @@ They intentionally do not assign predictive weights or create a seventh vote.
 import math
 from typing import Iterable, Optional
 
-from app.models import Signal
+from app.models import EvidenceFamilySnapshot, Signal
 
 
 def build_evidence_family(
@@ -45,6 +45,40 @@ def build_evidence_family(
         independence_group=str(independence_group),
         components=list(components),
     )
+
+
+
+
+def is_usable_evidence_family(
+    family: EvidenceFamilySnapshot,
+    *,
+    contract_ticker: str,
+    now: float,
+    max_snapshot_age_seconds: float,
+    max_source_age_seconds: float,
+    min_quality: float = 0.0,
+) -> bool:
+    """Reject cross-contract, stale, future-dated, or low-quality observations."""
+    try:
+        evaluated_at = float(family.evaluated_at)
+        source_age = float(family.age_seconds)
+        current_time = float(now)
+        snapshot_limit = float(max_snapshot_age_seconds)
+        source_limit = float(max_source_age_seconds)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not all(math.isfinite(x) for x in (evaluated_at, source_age, current_time, snapshot_limit, source_limit)):
+        return False
+    if family.contract_ticker != str(contract_ticker):
+        return False
+    if snapshot_limit < 0.0 or source_limit < 0.0:
+        return False
+    snapshot_age = current_time - evaluated_at
+    if snapshot_age < 0.0 or snapshot_age > snapshot_limit:
+        return False
+    if source_age < 0.0 or source_age > source_limit:
+        return False
+    return clamp_quality(family.quality) >= clamp_quality(min_quality)
 
 
 
