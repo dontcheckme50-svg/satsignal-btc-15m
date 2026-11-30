@@ -1016,3 +1016,18 @@ def test_scoreboard_refresh_does_not_restore_an_older_contract_snapshot():
 
     assert published is newer
     assert orchestrator.latest_snapshot is newer
+
+
+def test_engine_f_keeps_research_forecast_active_inside_final_entry_lockout():
+    late_contract = contract().model_copy(update={"seconds_remaining": 30.0})
+    report = ForecastEngine().forecast(
+        evidence(strike_z_score=1.8, raw_score=35.0),
+        weakness(),
+        late_contract,
+        inputs_fresh=True,
+        research_inputs_fresh=True,
+    )
+
+    assert report.model_signal == Signal.UP
+    assert report.research_mode == "OFFICIAL_BRTI"
+    assert report.research_eligible is True
