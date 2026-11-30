@@ -674,7 +674,7 @@ def test_early_window_neutral_vote_blocks_actionable_direction():
     assert final.agreement_status == "INSUFFICIENT_EARLY_EVIDENCE"
 
 
-def test_early_window_opposing_direction_vetoes_core_consensus():
+def test_early_family_mismatch_vetoes_consensus_without_counting_as_independent_vote():
     from app.engines import FinalDecisionEngine
     from app.models import MarketRegime, RegimeReport
 
@@ -698,7 +698,8 @@ def test_early_window_opposing_direction_vetoes_core_consensus():
     )
 
     assert final.signal == Signal.WAIT
-    assert final.agreement_status == "CONFLICTED"
+    assert final.agreement_status == "EARLY_FAMILY_MISMATCH"
+    assert "not an independent opposing vote" in final.agreement_details[0]
 
 
 def test_arbiter_releases_one_direction_only_when_all_active_engines_align():
