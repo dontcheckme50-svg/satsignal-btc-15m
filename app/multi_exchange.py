@@ -71,6 +71,12 @@ class VenueBook:
             if error is not None:
                 self.last_error = error
 
+    def record_failure(self, error: str) -> None:
+        with self._state_lock:
+            self.connected = False
+            self.last_error = str(error)
+            self.reconnects += 1
+
     def copy_book(self):
         with self._state_lock:
             return dict(self.bids), dict(self.asks), self.book_snapshot_ready
@@ -291,13 +297,11 @@ class MultiExchangeReference:
 
     def ingest_binance(self, price: Optional[float], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], ts: float):
         if price and price > 0:
-            self.binance.last_trade_price = float(price)
-            self.binance.last_trade_ts = ts
+            self.binance.update_state(last_trade_price=float(price), last_trade_ts=ts)
         if bids and asks:
-            self.binance.bids = {float(p): float(q) for p, q in bids if float(q) > 0}
-            self.binance.asks = {float(p): float(q) for p, q in asks if float(q) > 0}
-            self.binance.last_book_ts = ts
-            self.binance.connected = True
+            next_bids = {float(p): float(q) for p, q in bids if float(q) > 0}
+            next_asks = {float(p): float(q) for p, q in asks if float(q) > 0}
+            self.binance.update_book(next_bids, next_asks, ts)
 
     @staticmethod
     def _binance_aggressor_side(buyer_is_maker) -> str:
@@ -313,8 +317,7 @@ class MultiExchangeReference:
         while self._running:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
-                    self.binance.connected = True
-                    self.binance.last_error = None
+                    self.binance.update_state(connected=True, last_error=None)
                     async for raw in ws:
                         if not self._running:
                             break
@@ -326,9 +329,7 @@ class MultiExchangeReference:
                             bids = [(float(p), float(q)) for p, q in msg.get("bids", []) if float(p) > 0 and float(q) > 0]
                             asks = [(float(p), float(q)) for p, q in msg.get("asks", []) if float(p) > 0 and float(q) > 0]
                             if bids and asks and max(p for p, _ in bids) < min(p for p, _ in asks):
-                                self.binance.bids = dict(bids)
-                                self.binance.asks = dict(asks)
-                                self.binance.last_book_ts = now
+                                self.binance.update_book(dict(bids), dict(asks), now)
                         elif "aggTrade" in stream or msg.get("e") == "aggTrade":
                             price, qty = float(msg["p"]), float(msg["q"])
                             if price > 0 and qty > 0:
@@ -337,15 +338,11 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.binance.connected = False
-                self.binance.last_error = f"{type(exc).__name__}: {exc}"
-                self.binance.reconnects += 1
+                self.binance.record_failure(f"{type(exc).__name__}: {exc}")
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
-                    self.binance.connected = False
-                    self.binance.last_error = "WebSocket closed cleanly; reconnecting"
-                    self.binance.reconnects += 1
+                    self.binance.record_failure("WebSocket closed cleanly; reconnecting")
                     await asyncio.sleep(1.5)
 
     async def _coinbase_loop(self):
@@ -355,12 +352,10 @@ class MultiExchangeReference:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
                     await ws.send(json.dumps(subscribe))
-                    self.coinbase.connected = False
-                    self.coinbase.book_snapshot_ready = False
-                    self.coinbase.last_book_health_ts = 0.0
-                    self.coinbase.bids.clear()
-                    self.coinbase.asks.clear()
-                    self.coinbase.last_error = "Awaiting Coinbase level2/matches/heartbeat subscription confirmation"
+                    self.coinbase.clear_book(
+                        error="Awaiting Coinbase level2/matches/heartbeat subscription confirmation",
+                        connected=False,
+                    )
                     subscription_confirmed_at = None
                     loop = asyncio.get_running_loop()
                     while self._running:
@@ -369,19 +364,18 @@ class MultiExchangeReference:
                             raise RuntimeError("WebSocket closed cleanly; reconnecting")
                         msg = json.loads(raw)
                         now = time.time()
-                        self.coinbase.last_message_ts = now
+                        self.coinbase.update_state(last_message_ts=now)
                         typ = msg.get("type")
                         if typ == "subscriptions":
                             if not self._coinbase_subscription_confirmed(msg):
                                 raise RuntimeError("Coinbase subscription confirmation missing BTC-USD level2/matches")
-                            self.coinbase.connected = True
-                            self.coinbase.last_error = None
+                            self.coinbase.update_state(connected=True, last_error=None)
                             subscription_confirmed_at = loop.time()
                         elif typ == "error":
                             raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
                         elif typ == "heartbeat" and msg.get("product_id") == "BTC-USD":
                             if self.coinbase.connected and self.coinbase.book_snapshot_ready:
-                                self.coinbase.last_book_health_ts = now
+                                self.coinbase.update_state(last_book_health_ts=now)
                         elif typ == "snapshot" and msg.get("product_id") == "BTC-USD":
                             bids, asks = {}, {}
                             for price, qty in msg.get("bids", []):
@@ -399,20 +393,18 @@ class MultiExchangeReference:
                                 if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0:
                                     asks[p] = q
                             if bids and asks and max(bids) < min(asks):
-                                self.coinbase.bids = bids
-                                self.coinbase.asks = asks
-                                self.coinbase.book_snapshot_ready = True
-                                self.coinbase.last_book_ts = now
-                                self.coinbase.last_book_health_ts = now
+                                self.coinbase.update_book(bids, asks, now, health_ts=now)
                             else:
-                                self.coinbase.last_error = "Coinbase returned a missing/malformed/crossed BTC-USD snapshot"
+                                self.coinbase.update_state(last_error="Coinbase returned a missing/malformed/crossed BTC-USD snapshot")
                                 raise RuntimeError(self.coinbase.last_error)
                         elif typ == "l2update" and msg.get("product_id") == "BTC-USD":
-                            if not self.coinbase.book_snapshot_ready:
-                                self.coinbase.last_error = "Received Coinbase l2update before BTC-USD level2 snapshot"
-                                raise RuntimeError(self.coinbase.last_error)
-                            next_bids = self.coinbase.bids.copy()
-                            next_asks = self.coinbase.asks.copy()
+                            current_bids, current_asks, snapshot_ready = self.coinbase.copy_book()
+                            if not snapshot_ready:
+                                detail = "Received Coinbase l2update before BTC-USD level2 snapshot"
+                                self.coinbase.update_state(last_error=detail)
+                                raise RuntimeError(detail)
+                            next_bids = current_bids
+                            next_asks = current_asks
                             valid_changes = 0
                             for change in msg.get("changes", []):
                                 if not isinstance(change, (list, tuple)) or len(change) != 3:
@@ -433,13 +425,11 @@ class MultiExchangeReference:
                                 valid_changes += 1
                             if valid_changes:
                                 if next_bids and next_asks and max(next_bids) < min(next_asks):
-                                    self.coinbase.bids = next_bids
-                                    self.coinbase.asks = next_asks
-                                    self.coinbase.last_book_ts = now
-                                    self.coinbase.last_book_health_ts = now
+                                    self.coinbase.update_book(next_bids, next_asks, now, health_ts=now)
                                 else:
-                                    self.coinbase.last_error = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
-                                    raise RuntimeError(self.coinbase.last_error)
+                                    detail = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
+                                    self.coinbase.update_state(last_error=detail)
+                                    raise RuntimeError(detail)
                         elif typ == "match" and msg.get("product_id") == "BTC-USD":
                             try:
                                 p, q = float(msg["price"]), float(msg["size"])
@@ -457,19 +447,13 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.coinbase.connected = False
-                self.coinbase.book_snapshot_ready = False
-                self.coinbase.last_book_health_ts = 0.0
-                self.coinbase.last_error = f"{type(exc).__name__}: {exc}"
-                self.coinbase.reconnects += 1
+                self.coinbase.clear_book(error=f"{type(exc).__name__}: {exc}", connected=False)
+                self.coinbase.update_state(reconnects=self.coinbase.reconnects + 1)
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
-                    self.coinbase.connected = False
-                    self.coinbase.book_snapshot_ready = False
-                    self.coinbase.last_book_health_ts = 0.0
-                    self.coinbase.last_error = "WebSocket closed cleanly; reconnecting"
-                    self.coinbase.reconnects += 1
+                    self.coinbase.clear_book(error="WebSocket closed cleanly; reconnecting", connected=False)
+                    self.coinbase.update_state(reconnects=self.coinbase.reconnects + 1)
                     await asyncio.sleep(1.5)
 
     async def _kraken_loop(self):
