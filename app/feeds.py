@@ -1,5 +1,6 @@
 import asyncio, base64, json, math, re, time, random
 from collections import deque
+from threading import RLock
 from datetime import datetime, timezone
 from typing import Deque, List, Optional, Tuple
 import aiohttp, websockets
@@ -120,6 +121,9 @@ class MarketDataHub:
         self.live_price: Optional[float] = None
         self.active_spot_source: str = "NONE"
         self.last_spot_ts: float = 0.0
+        # The orchestrator evaluates in a worker thread while async feed tasks mutate these buffers.
+        # Guard every mutation and snapshot so deque iteration cannot race with append/clear.
+        self._history_lock = RLock()
         self.trades: Deque[Tuple[float, float, float, bool]] = deque(maxlen=50000)
         # CVD is complete only when one uninterrupted trade stream has been
         # connected since before the active contract opened. A process restart
@@ -163,13 +167,54 @@ class MarketDataHub:
         self._last_brti_value = None
         self._last_brti_source_ts = None
 
+    def snapshot_trade_history(self):
+        with self._history_lock:
+            return list(self.trades)
+
+    def snapshot_bar_history(self):
+        with self._history_lock:
+            return list(self.bars_1s)
+
+    def snapshot_brti_history(self):
+        with self._history_lock:
+            return list(self.brti_history)
+
+    def snapshot_market_state(self) -> dict:
+        """Capture one internally consistent view of mutable market inputs."""
+        with self._history_lock:
+            return {
+                "live_price": self.live_price,
+                "active_spot_source": self.active_spot_source,
+                "last_spot_ts": self.last_spot_ts,
+                "trades": list(self.trades),
+                "bars_1s": list(self.bars_1s),
+                "brti_history": list(self.brti_history),
+                "bids": list(self.bids),
+                "asks": list(self.asks),
+                "last_book_ts": self.last_book_ts,
+                "last_book_source": self.last_book_source,
+                "kalshi_contract": self.kalshi_contract,
+                "last_kalshi_ts": self.last_kalshi_ts,
+                "last_kalshi_contract_ts": self.last_kalshi_contract_ts,
+                "official_brti_price": self.official_brti_price,
+                "last_brti_ts": self.last_brti_ts,
+                "brti_status": self.brti_status,
+                "trade_stream_source": self.trade_stream_source,
+                "trade_stream_connected_since_ts": self.trade_stream_connected_since_ts,
+                "trade_stream_integrity_ok": self.trade_stream_integrity_ok,
+                "last_binance_aggregate_trade_id": self._last_binance_aggregate_trade_id,
+                "active_spot_source_since_ts": self.active_spot_source_since_ts,
+                "first_binance_aggregate_trade_ts": self._first_binance_aggregate_trade_ts,
+            }
+
     def _record_official_brti_tick(self, value: float, source_ts: float) -> None:
         value, source_ts = float(value), float(source_ts)
         if not math.isfinite(value) or value <= 0 or not math.isfinite(source_ts) or source_ts <= 0:
             return
-        if self.brti_history and source_ts <= self.brti_history[-1][0]:
-            return
-        self.brti_history.append((source_ts, value))
+        with self._history_lock:
+            if self.brti_history and source_ts <= self.brti_history[-1][0]:
+                return
+            self.brti_history.append((source_ts, value))
 
     def _load_kalshi_key(self):
         """Load a Kalshi RSA or Ed25519 key from either supported secret source.
@@ -251,45 +296,52 @@ class MarketDataHub:
         return base64.b64encode(sig).decode("utf-8")
 
     def mark_trade_stream_connected(self, source: str, now: Optional[float] = None) -> None:
-        self.trade_stream_source = str(source or "NONE")
-        self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
-        # Only Binance aggregate-trade IDs are used as a strict sequence
-        # integrity check. Coinbase fallback remains usable market data,
-        # but is not labelled as fully verified contract CVD history.
-        self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
-        self._last_binance_aggregate_trade_id = None
-        self._first_binance_aggregate_trade_ts = None
-
-    def mark_trade_stream_incomplete(self, source: str) -> None:
-        if self.trade_stream_source == source:
-            self.trade_stream_integrity_ok = False
-
-    def observe_binance_aggregate_trade_id(self, trade_id, trade_ts: Optional[float] = None) -> bool:
-        if isinstance(trade_id, bool) or not isinstance(trade_id, int) or trade_id < 0:
-            self.mark_trade_stream_incomplete("BINANCE_SPOT")
-            return False
-        previous = self._last_binance_aggregate_trade_id
-        if previous is not None and trade_id != previous + 1:
-            self.mark_trade_stream_incomplete("BINANCE_SPOT")
-        self._last_binance_aggregate_trade_id = trade_id
-        if self._first_binance_aggregate_trade_ts is None and trade_ts is not None:
-            try:
-                candidate = float(trade_ts)
-            except (TypeError, ValueError, OverflowError):
-                candidate = None
-            if candidate is not None and math.isfinite(candidate) and candidate > 0:
-                self._first_binance_aggregate_trade_ts = candidate
-        return self.trade_stream_integrity_ok
-
-    def mark_trade_stream_disconnected(self, source: str) -> None:
-        if self.trade_stream_source == source:
-            self.trade_stream_source = "NONE"
-            self.trade_stream_connected_since_ts = None
-            self.trade_stream_integrity_ok = False
+        with self._history_lock:
+            self.trade_stream_source = str(source or "NONE")
+            self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
+            # Only Binance aggregate-trade IDs are used as a strict sequence
+            # integrity check. Coinbase fallback remains usable market data,
+            # but is not labelled as fully verified contract CVD history.
+            self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
             self._last_binance_aggregate_trade_id = None
             self._first_binance_aggregate_trade_ts = None
 
-    def is_trade_flow_window_complete(self, window_seconds: float = 60.0, now: Optional[float] = None) -> bool:
+    def mark_trade_stream_incomplete(self, source: str) -> None:
+        with self._history_lock:
+            if self.trade_stream_source == source:
+                self.trade_stream_integrity_ok = False
+
+    def observe_binance_aggregate_trade_id(self, trade_id, trade_ts: Optional[float] = None) -> bool:
+        with self._history_lock:
+            if isinstance(trade_id, bool) or not isinstance(trade_id, int) or trade_id < 0:
+                self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                return False
+            previous = self._last_binance_aggregate_trade_id
+            if previous is not None and trade_id != previous + 1:
+                self.mark_trade_stream_incomplete("BINANCE_SPOT")
+            self._last_binance_aggregate_trade_id = trade_id
+            if self._first_binance_aggregate_trade_ts is None and trade_ts is not None:
+                try:
+                    candidate = float(trade_ts)
+                except (TypeError, ValueError, OverflowError):
+                    candidate = None
+                if candidate is not None and math.isfinite(candidate) and candidate > 0:
+                    self._first_binance_aggregate_trade_ts = candidate
+            return self.trade_stream_integrity_ok
+
+    def mark_trade_stream_disconnected(self, source: str) -> None:
+        with self._history_lock:
+            if self.trade_stream_source == source:
+                self.trade_stream_source = "NONE"
+                self.trade_stream_connected_since_ts = None
+                self.trade_stream_integrity_ok = False
+                self._last_binance_aggregate_trade_id = None
+                self._first_binance_aggregate_trade_ts = None
+
+    def is_trade_flow_window_complete(
+        self, window_seconds: float = 60.0, now: Optional[float] = None,
+        market_state: Optional[dict] = None,
+    ) -> bool:
         """Whether aggressor-flow samples cover an uninterrupted, fresh Binance window."""
         try:
             current = time.time() if now is None else float(now)
@@ -299,16 +351,19 @@ class MarketDataHub:
         if not math.isfinite(current) or not math.isfinite(duration) or duration <= 0:
             return False
         window_start = current - duration
-        connected_since = self.trade_stream_connected_since_ts
-        source_since = self.active_spot_source_since_ts
+        state = market_state if market_state is not None else self.snapshot_market_state()
+        trades = state["trades"]
+        connected_since = state["trade_stream_connected_since_ts"]
+        source_since = state["active_spot_source_since_ts"]
+        first_trade_ts = state["first_binance_aggregate_trade_ts"]
         if (
-            self.trade_stream_source != "BINANCE_SPOT"
-            or self.active_spot_source != "BINANCE_SPOT"
-            or not self.trade_stream_integrity_ok
-            or self._last_binance_aggregate_trade_id is None
-            or self._first_binance_aggregate_trade_ts is None
-            or not math.isfinite(float(self._first_binance_aggregate_trade_ts))
-            or float(self._first_binance_aggregate_trade_ts) > window_start
+            state["trade_stream_source"] != "BINANCE_SPOT"
+            or state["active_spot_source"] != "BINANCE_SPOT"
+            or not state["trade_stream_integrity_ok"]
+            or state["last_binance_aggregate_trade_id"] is None
+            or first_trade_ts is None
+            or not math.isfinite(float(first_trade_ts))
+            or float(first_trade_ts) > window_start
             or connected_since is None
             or not math.isfinite(float(connected_since))
             or float(connected_since) > window_start
@@ -317,19 +372,22 @@ class MarketDataHub:
             or float(source_since) > window_start
         ):
             return False
-        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        spot_age = safe_age_seconds(state["last_spot_ts"], current)
         if spot_age is None or not 0.0 <= spot_age <= settings.stale_feed_threshold_sec:
             return False
         if (
             self.trades.maxlen is not None
-            and len(self.trades) >= self.trades.maxlen
-            and self.trades
-            and self.trades[0][0] > window_start
+            and len(trades) >= self.trades.maxlen
+            and trades
+            and trades[0][0] > window_start
         ):
             return False
         return True
 
-    def is_contract_cvd_history_complete(self, contract_open_ts: float, now: Optional[float] = None) -> bool:
+    def is_contract_cvd_history_complete(
+        self, contract_open_ts: float, now: Optional[float] = None,
+        market_state: Optional[dict] = None,
+    ) -> bool:
         """Whether the in-memory trade tape can represent the full active-contract CVD."""
         try:
             opened = float(contract_open_ts)
@@ -338,35 +396,39 @@ class MarketDataHub:
             return False
         if not math.isfinite(opened) or opened <= 0 or not math.isfinite(current):
             return False
-        connected_since = self.trade_stream_connected_since_ts
+        state = market_state if market_state is not None else self.snapshot_market_state()
+        trades = state["trades"]
+        connected_since = state["trade_stream_connected_since_ts"]
+        source_since = state["active_spot_source_since_ts"]
+        first_trade_ts = state["first_binance_aggregate_trade_ts"]
         if (
             connected_since is None
             or not math.isfinite(float(connected_since))
             or float(connected_since) > opened
-            or not self.trade_stream_integrity_ok
-            or self.trade_stream_source != self.active_spot_source
-            or self.active_spot_source_since_ts is None
-            or not math.isfinite(float(self.active_spot_source_since_ts))
-            or float(self.active_spot_source_since_ts) > opened
-            or self._first_binance_aggregate_trade_ts is None
-            or not math.isfinite(float(self._first_binance_aggregate_trade_ts))
-            or float(self._first_binance_aggregate_trade_ts) > opened
+            or not state["trade_stream_integrity_ok"]
+            or state["trade_stream_source"] != state["active_spot_source"]
+            or source_since is None
+            or not math.isfinite(float(source_since))
+            or float(source_since) > opened
+            or first_trade_ts is None
+            or not math.isfinite(float(first_trade_ts))
+            or float(first_trade_ts) > opened
         ):
             return False
-        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        spot_age = safe_age_seconds(state["last_spot_ts"], current)
         if spot_age is None or spot_age > settings.stale_feed_threshold_sec:
             return False
         if (
             self.trades.maxlen is not None
-            and len(self.trades) >= self.trades.maxlen
-            and self.trades
-            and self.trades[0][0] > opened
+            and len(trades) >= self.trades.maxlen
+            and trades
+            and trades[0][0] > opened
         ):
             return False
         return True
 
     def ingest_trade(self, ts: float, price: float, qty: float, is_buyer_maker: bool, source: str) -> bool:
-        """Accept only finite, positive, non-future, non-regressing market trades."""
+        """Accept and publish a trade atomically with its source and candle state."""
         try:
             ts, price, qty = float(ts), float(price), float(qty)
         except (TypeError, ValueError, OverflowError):
@@ -376,44 +438,38 @@ class MarketDataHub:
                 or ts > now + 0.5 or not isinstance(is_buyer_maker, bool)):
             return False
         source = str(source or "UNKNOWN")
-        # Reject out-of-order packets from the same venue. When the active
-        # venue changes, never mix its trades/bars with the prior venue's tape.
-        if source == self.active_spot_source and self.last_spot_ts and ts < self.last_spot_ts:
-            return False
-        source_changed = source != self.active_spot_source
-        if source_changed:
-            self.trades.clear()
-            self.bars_1s.clear()
-            self._current_sec = 0
-            self._current_sec_vol = 0.0
-            self._current_sec_last_price = None
-            self.active_spot_source_since_ts = ts
         sec = int(ts)
-        if sec < self._current_sec and not source_changed:
-            return False
-        self.live_price = price
-        self.last_spot_ts = ts
-        self.active_spot_source = source
-        self.trades.append((ts, price, qty, is_buyer_maker))
-        if self._current_sec == 0:
-            self._current_sec = sec
-            self._current_sec_last_price = price
-            self._current_sec_vol = qty
-        elif sec > self._current_sec:
-            # Close the prior second with its own final trade, not the first
-            # trade from the new second.
-            self.bars_1s.append((self._current_sec, self._current_sec_last_price, self._current_sec_vol))
-            self._current_sec = sec
-            self._current_sec_last_price = price
-            self._current_sec_vol = qty
-        elif sec == self._current_sec:
-            self._current_sec_last_price = price
-            self._current_sec_vol += qty
-        else:
-            # A newly selected fallback can have a slightly behind exchange
-            # clock. Keep the valid trade/live source, but don't rewrite a bar
-            # already closed by the prior source.
-            return True
+        with self._history_lock:
+            source_changed = source != self.active_spot_source
+            if source == self.active_spot_source and self.last_spot_ts and ts < self.last_spot_ts:
+                return False
+            if source_changed:
+                self.trades.clear()
+                self.bars_1s.clear()
+                self._current_sec = 0
+                self._current_sec_vol = 0.0
+                self._current_sec_last_price = None
+                self.active_spot_source_since_ts = ts
+            if sec < self._current_sec and not source_changed:
+                return False
+            self.live_price = price
+            self.last_spot_ts = ts
+            self.active_spot_source = source
+            self.trades.append((ts, price, qty, is_buyer_maker))
+            if self._current_sec == 0:
+                self._current_sec = sec
+                self._current_sec_last_price = price
+                self._current_sec_vol = qty
+            elif sec > self._current_sec:
+                self.bars_1s.append((self._current_sec, self._current_sec_last_price, self._current_sec_vol))
+                self._current_sec = sec
+                self._current_sec_last_price = price
+                self._current_sec_vol = qty
+            elif sec == self._current_sec:
+                self._current_sec_last_price = price
+                self._current_sec_vol += qty
+            else:
+                return True
         return True
 
     def ingest_book(
@@ -438,15 +494,14 @@ class MarketDataHub:
         asks_sorted = sorted(parsed_asks, key=lambda x: x[0])[:20]
         if bids_sorted[0][0] >= asks_sorted[0][0]:
             return False
-        # Preserve the older caller contract: when a book source is omitted,
-        # associate it with the currently active spot venue.
-        source = str(source or self.active_spot_source or "UNKNOWN")
-        if source == self.last_book_source and self.last_book_ts and ts < self.last_book_ts:
-            return False
-        self.bids = bids_sorted
-        self.asks = asks_sorted
-        self.last_book_ts = ts
-        self.last_book_source = source
+        with self._history_lock:
+            resolved_source = str(source or self.active_spot_source or "UNKNOWN")
+            if resolved_source == self.last_book_source and self.last_book_ts and ts < self.last_book_ts:
+                return False
+            self.bids = bids_sorted
+            self.asks = asks_sorted
+            self.last_book_ts = ts
+            self.last_book_source = resolved_source
         return True
 
     async def start(self) -> None:
@@ -704,21 +759,24 @@ class MarketDataHub:
             return None
         return value, source_ts
 
-    def get_multi_exchange_snapshot(self, now: Optional[float] = None) -> dict:
+    def get_multi_exchange_snapshot(
+        self, now: Optional[float] = None, market_state: Optional[dict] = None
+    ) -> dict:
         now = time.time() if now is None else float(now)
+        state = market_state if market_state is not None else self.snapshot_market_state()
         snapshot = self.multi_exchange.get_snapshot(now)
-        spot_age = safe_age_seconds(self.last_spot_ts, now)
-        brti_age = safe_age_seconds(self.last_brti_ts, now)
+        spot_age = safe_age_seconds(state["last_spot_ts"], now)
+        brti_age = safe_age_seconds(state["last_brti_ts"], now)
         spot_fresh = spot_age is not None and spot_age <= settings.stale_feed_threshold_sec
         brti_fresh = (
-            self.brti_status == "LIVE"
+            state["brti_status"] == "LIVE"
             and brti_age is not None
             and brti_age <= settings.stale_feed_threshold_sec
         )
-        snapshot["primary_spot_price"] = self.live_price if spot_fresh else None
-        snapshot["primary_spot_source"] = self.active_spot_source
+        snapshot["primary_spot_price"] = state["live_price"] if spot_fresh else None
+        snapshot["primary_spot_source"] = state["active_spot_source"]
         snapshot["primary_spot_age_seconds"] = round(spot_age, 3) if spot_age is not None else None
-        snapshot["official_brti_price"] = self.official_brti_price if brti_fresh else None
+        snapshot["official_brti_price"] = state["official_brti_price"] if brti_fresh else None
         snapshot["official_brti_age_seconds"] = round(brti_age, 3) if brti_age is not None else None
         reference_price = snapshot.get("reference_price")
         primary_price = snapshot["primary_spot_price"]
@@ -942,35 +1000,36 @@ class MarketDataHub:
                                             continue
                                         candidates.append((close_ts, open_ts, strike, market))
 
-                                    self.last_kalshi_contract_ts = now
-                                    self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
-                                    if candidates:
-                                        close_ts, open_ts, strike, market = min(
-                                            candidates, key=lambda item: item[0]
-                                        )
-                                        rem = close_ts - now
-                                        self.kalshi_contract = ContractInfo(
-                                            ticker=market["ticker"],
-                                            strike_price=strike,
-                                            strike_source="KALSHI_OFFICIAL",
-                                            open_timestamp=open_ts,
-                                            close_timestamp=close_ts,
-                                            seconds_remaining=rem,
-                                            checkpoint_seconds_remaining=rem % settings.checkpoint_interval_sec,
-                                            is_official_kalshi=True,
-                                            yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
-                                            yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
-                                            no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
-                                            no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
-                                        )
-                                        self.kalshi_status_detail = (
-                                            f"Active official contract: {market['ticker']} via {host}"
-                                        )
-                                    else:
-                                        self.kalshi_contract = None
-                                        self.kalshi_status_detail = (
-                                            "No currently active KXBTC15M contract with an official strike"
-                                        )
+                                    with self._history_lock:
+                                        self.last_kalshi_contract_ts = now
+                                        self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
+                                        if candidates:
+                                            close_ts, open_ts, strike, market = min(
+                                                candidates, key=lambda item: item[0]
+                                            )
+                                            rem = close_ts - now
+                                            self.kalshi_contract = ContractInfo(
+                                                ticker=market["ticker"],
+                                                strike_price=strike,
+                                                strike_source="KALSHI_OFFICIAL",
+                                                open_timestamp=open_ts,
+                                                close_timestamp=close_ts,
+                                                seconds_remaining=rem,
+                                                checkpoint_seconds_remaining=rem % settings.checkpoint_interval_sec,
+                                                is_official_kalshi=True,
+                                                yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
+                                                yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
+                                                no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
+                                                no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
+                                            )
+                                            self.kalshi_status_detail = (
+                                                f"Active official contract: {market['ticker']} via {host}"
+                                            )
+                                        else:
+                                            self.kalshi_contract = None
+                                            self.kalshi_status_detail = (
+                                                "No currently active KXBTC15M contract with an official strike"
+                                            )
                                     response_received = True
                                     break
 
@@ -1135,16 +1194,17 @@ class MarketDataHub:
                                     if parsed is None:
                                         continue
                                     _, source_ts, quotes = parsed
-                                    latest = self.kalshi_contract
-                                    if latest is None or latest.ticker != contract.ticker:
-                                        break
-                                    updates = latest.model_dump()
-                                    updates.update(quotes)
-                                    self.kalshi_contract = ContractInfo(**updates)
-                                    self.last_kalshi_ts = source_ts
-                                    self.kalshi_status_detail = (
-                                        f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
-                                    )
+                                    with self._history_lock:
+                                        current = self.kalshi_contract
+                                        if current is None or current.ticker != contract.ticker:
+                                            break
+                                        updates = current.model_dump()
+                                        updates.update(quotes)
+                                        self.kalshi_contract = ContractInfo(**updates)
+                                        self.last_kalshi_ts = source_ts
+                                        self.kalshi_status_detail = (
+                                            f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
+                                        )
                                     last_tick_mono = asyncio.get_running_loop().time()
                                     backoff_seconds = 1.0
                                 elif frame.type == aiohttp.WSMsgType.ERROR:
@@ -1374,12 +1434,15 @@ class MarketDataHub:
                         self._last_brti_source_ts is None
                         or source_ts > self._last_brti_source_ts
                     ):
-                        self.official_brti_price = value
-                        self.last_brti_ts = source_ts
-                        self._record_official_brti_tick(value, source_ts)
-                        self.brti_status = "LIVE"
-                        self._last_brti_source_ts = source_ts
-                        self._last_brti_value = value
+                        with self._history_lock:
+                            if self._last_brti_source_ts is not None and source_ts <= self._last_brti_source_ts:
+                                continue
+                            self.official_brti_price = value
+                            self.last_brti_ts = source_ts
+                            self._record_official_brti_tick(value, source_ts)
+                            self.brti_status = "LIVE"
+                            self._last_brti_source_ts = source_ts
+                            self._last_brti_value = value
                         self.brti_rest_detail = (
                             f"LIVE via {host}; latest official source tick "
                             f"{source_age:.2f}s old"
@@ -1498,14 +1561,17 @@ class MarketDataHub:
                                         value, source_ts = parsed
                                         if self._last_brti_source_ts is not None and source_ts <= self._last_brti_source_ts:
                                             continue
-                                        self.official_brti_price = value
-                                        self.last_brti_ts = source_ts
-                                        self._record_official_brti_tick(value, source_ts)
-                                        self.brti_status = "LIVE"
-                                        label = "5Hz" if channel == "cfbenchmarks_value_5hz" else "1Hz fallback"
-                                        self.brti_detail = f"Official CF Benchmarks BRTI {label} via {host}"
-                                        self._last_brti_source_ts = source_ts
-                                        self._last_brti_value = value
+                                        with self._history_lock:
+                                            if self._last_brti_source_ts is not None and source_ts <= self._last_brti_source_ts:
+                                                continue
+                                            self.official_brti_price = value
+                                            self.last_brti_ts = source_ts
+                                            self._record_official_brti_tick(value, source_ts)
+                                            self.brti_status = "LIVE"
+                                            label = "5Hz" if channel == "cfbenchmarks_value_5hz" else "1Hz fallback"
+                                            self.brti_detail = f"Official CF Benchmarks BRTI {label} via {host}"
+                                            self._last_brti_source_ts = source_ts
+                                            self._last_brti_value = value
                                         last_tick_mono = asyncio.get_running_loop().time()
                                         backoff_seconds = 1.0
                                     elif frame.type == aiohttp.WSMsgType.ERROR:
@@ -1524,7 +1590,8 @@ class MarketDataHub:
                             attempt_details.append(f"{host}: {detail}")
                             self.brti_detail = "BRTI stream reconnecting: " + " | ".join(attempt_details)
                             if self.official_brti_price is None:
-                                self.brti_status = "UNAVAILABLE"
+                                with self._history_lock:
+                                    self.brti_status = "UNAVAILABLE"
                             # Do not mark a connected-but-unsubscribed socket LIVE.
                             # A prior official tick is downgraded by source-age checks.
                 if self._running:

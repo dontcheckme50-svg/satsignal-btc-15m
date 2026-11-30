@@ -1,6 +1,7 @@
 from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine
 from app.orchestrator import PredictorOrchestrator
 import uuid
+from threading import RLock
 from types import SimpleNamespace
 
 import pytest
@@ -533,9 +534,10 @@ def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus()
     c = contract()
     ledger = ManualLockLedger()
     orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator._state_lock = RLock()
     orchestrator.ledger = ledger
     orchestrator.hub = SimpleNamespace(kalshi_contract=c, last_kalshi_ts=None)
-    orchestrator.latest_snapshot = SimpleNamespace(
+    snapshot = SimpleNamespace(
         contract=c,
         engines=SimpleNamespace(engine_f_forecast={"input_health": {"research_fresh": True}}),
         forecast=ForecastReport(
@@ -549,6 +551,8 @@ def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus()
         ),
         evidence=SimpleNamespace(live_price=89990.0),
     )
+    snapshot.model_copy = lambda update: SimpleNamespace(**{**snapshot.__dict__, **update})
+    orchestrator.latest_snapshot = snapshot
 
     row = orchestrator.lock_forecast()
 
@@ -947,3 +951,68 @@ def test_final_decision_blocks_fresh_brti_without_measured_volatility_history():
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "BLOCKED_VOLATILITY_HISTORY"
     assert "volatility history is insufficient" in final.rationale.lower()
+
+
+def test_scoreboard_refresh_preserves_concurrent_manual_forecast_lock():
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator._state_lock = RLock()
+    contract = SimpleNamespace(ticker="KXBTC15M-TEST")
+
+    def make_snapshot(**values):
+        values.setdefault("contract", contract)
+        snapshot = SimpleNamespace(**values)
+        def model_copy(update):
+            copied = dict(snapshot.__dict__)
+            copied.update(update)
+            return make_snapshot(**copied)
+        snapshot.model_copy = model_copy
+        return snapshot
+
+    evaluated_snapshot = make_snapshot(
+        forecast=SimpleNamespace(locked=False),
+        scoreboard="old",
+        recent_predictions=[],
+        recent_trades=[],
+    )
+    # Simulate a manual lock publishing after evaluation but before the
+    # asynchronous scoreboard queries finish.
+    locked_snapshot = make_snapshot(
+        forecast=SimpleNamespace(locked=True),
+        scoreboard="old",
+        recent_predictions=[],
+        recent_trades=[],
+    )
+    orchestrator.latest_snapshot = locked_snapshot
+
+    published = orchestrator._publish_scoreboard_snapshot(
+        evaluated_snapshot, "fresh-scoreboard", ["prediction"], ["trade"]
+    )
+
+    assert published.forecast.locked is True
+    assert published.scoreboard == "fresh-scoreboard"
+    assert published.recent_predictions == ["prediction"]
+    assert published.recent_trades == ["trade"]
+    assert orchestrator.latest_snapshot is published
+
+
+def test_scoreboard_refresh_does_not_restore_an_older_contract_snapshot():
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator._state_lock = RLock()
+
+    def make_snapshot(ticker):
+        snapshot = SimpleNamespace(contract=SimpleNamespace(ticker=ticker))
+        snapshot.model_copy = lambda update: SimpleNamespace(
+            contract=snapshot.contract, **update
+        )
+        return snapshot
+
+    older = make_snapshot("KXBTC15M-OLD")
+    newer = make_snapshot("KXBTC15M-NEW")
+    orchestrator.latest_snapshot = newer
+
+    published = orchestrator._publish_scoreboard_snapshot(
+        older, "scoreboard", [], []
+    )
+
+    assert published is newer
+    assert orchestrator.latest_snapshot is newer

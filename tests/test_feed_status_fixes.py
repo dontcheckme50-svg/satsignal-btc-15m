@@ -1,5 +1,6 @@
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -679,3 +680,92 @@ def test_brti_feed_status_exposes_separate_websocket_rest_and_source_freshness_d
     assert diagnostics["official_tick_fresh"] is False
     assert diagnostics["last_official_tick_age_seconds"] == pytest.approx(30.0, abs=0.2)
     assert "HTTP 403" in diagnostics["rest_detail"]
+
+
+def test_market_history_snapshots_are_safe_during_concurrent_feed_updates():
+    hub = MarketDataHub()
+    # Spread trades across multiple seconds so this test exercises bar appends,
+    # not only the trade deque. Keep timestamps safely behind wall-clock time.
+    start = time.time() - 20.0
+
+    def write_market_history():
+        for index in range(1000):
+            timestamp = start + (index * 0.01)
+            assert hub.ingest_trade(
+                timestamp, 60000.0 + index, 0.001, bool(index % 2), "TEST_SPOT"
+            )
+            hub._record_official_brti_tick(90000.0 + index, timestamp)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(write_market_history)
+        while not writer.done():
+            # Each returned list must remain a stable copy while the writer
+            # continues appending to the underlying bounded deques.
+            snapshots = (
+                hub.snapshot_trade_history(),
+                hub.snapshot_bar_history(),
+                hub.snapshot_brti_history(),
+            )
+            assert all(isinstance(snapshot, list) for snapshot in snapshots)
+            for snapshot in snapshots:
+                captured_length = len(snapshot)
+                time.sleep(0)
+                assert len(snapshot) == captured_length
+        writer.result()
+
+    assert len(hub.snapshot_trade_history()) == 1000
+    assert len(hub.snapshot_bar_history()) > 0
+    assert len(hub.snapshot_brti_history()) == 1000
+
+def test_atomic_market_snapshot_keeps_order_book_fields_from_one_update():
+    hub = MarketDataHub()
+    start = time.time() - 5.0
+
+    def write_books():
+        for index in range(500):
+            timestamp = start + index * 0.001
+            bid = 1000.0 + index
+            assert hub.ingest_book(
+                timestamp,
+                [(bid, 2.0)],
+                [(bid + 2.0, 3.0)],
+                source=f"BOOK_{index}",
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(write_books)
+        while not writer.done():
+            state = hub.snapshot_market_state()
+            assert isinstance(state["bids"], list)
+            assert isinstance(state["asks"], list)
+            if state["bids"] and state["asks"]:
+                bid = state["bids"][0][0]
+                ask = state["asks"][0][0]
+                # Every published book uses a two-point spread. A mixed
+                # bid/ask generation would violate this invariant.
+                assert ask - bid == pytest.approx(2.0)
+                assert state["last_book_source"].startswith("BOOK_")
+        writer.result()
+
+    final_state = hub.snapshot_market_state()
+    assert final_state["last_book_ts"] > 0
+    assert final_state["asks"][0][0] - final_state["bids"][0][0] == pytest.approx(2.0)
+
+
+def test_atomic_market_snapshot_returns_independent_history_copies():
+    hub = MarketDataHub()
+    now = time.time() - 1.0
+    assert hub.ingest_trade(now, 60000.0, 0.01, False, "TEST_SPOT")
+    hub._record_official_brti_tick(90000.0, now)
+
+    state = hub.snapshot_market_state()
+    state["trades"].clear()
+    state["bars_1s"].clear()
+    state["brti_history"].clear()
+    state["bids"].append((1.0, 1.0))
+    state["asks"].append((2.0, 1.0))
+
+    assert len(hub.snapshot_trade_history()) == 1
+    assert len(hub.snapshot_brti_history()) == 1
+    assert not hub.bids
+    assert not hub.asks

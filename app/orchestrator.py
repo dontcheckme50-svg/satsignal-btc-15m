@@ -1,4 +1,5 @@
 import asyncio, math, time, logging
+from threading import RLock
 from typing import Callable, List, Optional
 from scipy.stats import norm
 from app.config import settings
@@ -15,6 +16,9 @@ class PredictorOrchestrator:
     def __init__(self, hub: MarketDataHub, ledger: PredictionLedger):
         self.hub = hub
         self.ledger = ledger
+        # Evaluation runs in a worker thread while API requests can lock forecasts.
+        # Serialize mutations of checkpoint candidates and the published snapshot.
+        self._state_lock = RLock()
         self.executor = ExecutionManager(hub, ledger)
         self.evidence_engine = EvidenceEngine()
         self.weakness_engine = WeaknessEngine()
@@ -240,13 +244,15 @@ class PredictorOrchestrator:
         evidence,
         multi_exchange_snapshot: Optional[dict] = None,
         kalshi_quote_age_sec: Optional[float] = None,
+        trade_history: Optional[List[tuple]] = None,
     ):
         """Run bounded, fail-open radar diagnostics without risking core signals."""
         # The detector needs two adjacent 15-second windows only. Avoid copying
         # and rescanning the entire 50,000-trade feed buffer on every cycle.
         cutoff = now - (2.0 * self.absorption_reversal_engine.WINDOW_SECONDS)
         recent_trades = []
-        for trade in reversed(self.hub.trades):
+        trade_history = trade_history if trade_history is not None else self.hub.snapshot_trade_history()
+        for trade in reversed(trade_history):
             try:
                 trade_ts = float(trade[0])
             except (TypeError, ValueError, IndexError, OverflowError):
@@ -298,12 +304,23 @@ class PredictorOrchestrator:
         )
         return absorption, leadership
 
+    def _snapshot_market_state(self) -> dict:
+        snapshot = getattr(self.hub, "snapshot_market_state", None)
+        if callable(snapshot):
+            return snapshot()
+        # Lightweight compatibility for isolated unit-test hubs.
+        return {
+            "last_kalshi_ts": getattr(self.hub, "last_kalshi_ts", None),
+            "kalshi_contract": getattr(self.hub, "kalshi_contract", None),
+        }
+
     def _fresh_kalshi_yes_probability(
-        self, contract: ContractInfo, now: float
+        self, contract: ContractInfo, now: float, market_state: Optional[dict] = None
     ) -> Optional[float]:
         """Return a two-sided, fresh Kalshi YES midpoint for benchmark scoring only."""
-        age = safe_age_seconds(self.hub.last_kalshi_ts, now)
-        active_market = self.hub.kalshi_contract
+        state = market_state if market_state is not None else self._snapshot_market_state()
+        age = safe_age_seconds(state["last_kalshi_ts"], now)
+        active_market = state["kalshi_contract"]
         if (
             age is None or age > 12.0
             or active_market is None
@@ -334,6 +351,7 @@ class PredictorOrchestrator:
         research_inputs_fresh: bool,
         now: float,
         record_to_db: bool,
+        market_state: Optional[dict] = None,
     ) -> Optional[dict]:
         """Persist F's first stable research direction; this is not a trade lock."""
         if not record_to_db:
@@ -377,7 +395,7 @@ class PredictorOrchestrator:
             "epoch_ts": now,
             "signal": raw_model_signal.value,
             "forecast_mode": forecast.research_mode,
-            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(contract, now),
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(contract, now, market_state),
             "confidence": forecast.confidence,
             "up_prob": forecast.up_probability,
             "down_prob": forecast.down_probability,
@@ -388,9 +406,10 @@ class PredictorOrchestrator:
     def register_listener(self, cb: Callable[[DashboardSnapshot], None]) -> None:
         self._listeners.append(cb)
 
-    def _resolve_active_contract(self, now: float, live_price: float) -> ContractInfo:
-        kc = self.hub.kalshi_contract
-        contract_refresh_ts = getattr(self.hub, "last_kalshi_contract_ts", 0.0) or self.hub.last_kalshi_ts
+    def _resolve_active_contract(self, now: float, live_price: float, market_state: Optional[dict] = None) -> ContractInfo:
+        state = market_state if market_state is not None else self.hub.snapshot_market_state()
+        kc = state["kalshi_contract"]
+        contract_refresh_ts = state["last_kalshi_contract_ts"] or state["last_kalshi_ts"]
         kalshi_age = safe_age_seconds(contract_refresh_ts, now)
         # Keep a previously verified official contract identity/strike available
         # for research while its refresh is old, but never accept a future-dated
@@ -460,10 +479,15 @@ class PredictorOrchestrator:
                 )
 
     def evaluate_once(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
+        with self._state_lock:
+            return self._evaluate_once_unlocked(now=now, record_to_db=record_to_db)
+
+    def _evaluate_once_unlocked(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
         ts = now if now is not None else time.time()
-        live_price = self.hub.live_price
+        market_state = self.hub.snapshot_market_state()
+        live_price = market_state["live_price"]
         if live_price is None or live_price <= 0: return None
-        new_contract = self._resolve_active_contract(ts, live_price)
+        new_contract = self._resolve_active_contract(ts, live_price, market_state)
         if self.active_contract is not None and new_contract.ticker != self.active_contract.ticker:
             # Do not settle a synthetic contract using a price from the next
             # contract window. Synthetic contracts lack an official outcome.
@@ -475,34 +499,34 @@ class PredictorOrchestrator:
             self._reset_directional_lock_candidate()
             self._reset_engine_f_lock_candidate()
         self.active_contract = new_contract
-        spot_age = safe_age_seconds(self.hub.last_spot_ts, ts)
-        book_age = safe_age_seconds(self.hub.last_book_ts, ts)
+        spot_age = safe_age_seconds(market_state["last_spot_ts"], ts)
+        book_age = safe_age_seconds(market_state["last_book_ts"], ts)
         book_source_matches = bool(
-            self.hub.active_spot_source
-            and self.hub.last_book_source == self.hub.active_spot_source
+            market_state["active_spot_source"]
+            and market_state["last_book_source"] == market_state["active_spot_source"]
         )
         book_fresh = (
             book_age is not None
             and 0.0 <= book_age <= settings.stale_feed_threshold_sec
             and book_source_matches
         )
-        contract_refresh_ts = getattr(self.hub, "last_kalshi_contract_ts", 0.0) or self.hub.last_kalshi_ts
+        contract_refresh_ts = market_state["last_kalshi_contract_ts"] or market_state["last_kalshi_ts"]
         kalshi_age = safe_age_seconds(contract_refresh_ts, ts)
         official_contract_fresh = bool(
             new_contract.is_official_kalshi
             and kalshi_age is not None
             and 0.0 <= kalshi_age <= 12.0
         )
-        brti_age = safe_age_seconds(self.hub.last_brti_ts, ts)
+        brti_age = safe_age_seconds(market_state["last_brti_ts"], ts)
         brti_is_fresh = (
-            self.hub.brti_status == "LIVE"
-            and self.hub.official_brti_price is not None
-            and math.isfinite(float(self.hub.official_brti_price))
-            and float(self.hub.official_brti_price) > 0
+            market_state["brti_status"] == "LIVE"
+            and market_state["official_brti_price"] is not None
+            and math.isfinite(float(market_state["official_brti_price"]))
+            and float(market_state["official_brti_price"]) > 0
             and brti_age is not None
             and 0.0 <= brti_age <= settings.stale_feed_threshold_sec
         )
-        official_brti_price = self.hub.official_brti_price if brti_is_fresh else None
+        official_brti_price = market_state["official_brti_price"] if brti_is_fresh else None
 
         # A directional verdict requires the complete evidence contract:
         # fresh spot, matching live book, fresh official Kalshi market, and
@@ -522,9 +546,9 @@ class PredictorOrchestrator:
         engine_inputs_fresh = bool(
             research_inputs_fresh and book_fresh and official_contract_fresh and brti_is_fresh
         )
-        evidence_bids = list(self.hub.bids) if book_fresh else []
-        evidence_asks = list(self.hub.asks) if book_fresh else []
-        multi_reference = self.hub.get_multi_exchange_snapshot(now=ts)
+        evidence_bids = list(market_state["bids"]) if book_fresh else []
+        evidence_asks = list(market_state["asks"]) if book_fresh else []
+        multi_reference = self.hub.get_multi_exchange_snapshot(now=ts, market_state=market_state)
         multi_reference["strike_price"] = new_contract.strike_price
         reference_price = multi_reference.get("reference_price")
         multi_reference["reference_vs_strike_bps"] = (
@@ -546,7 +570,10 @@ class PredictorOrchestrator:
                 logger.exception("Failed to persist multi-exchange shadow observation")
         # Bound bar history by age as well as timestamp; old candles must not
         # leak into momentum, volatility, or regime calculations after feed gaps.
-        observed_bars = [bar for bar in self.hub.bars_1s if new_contract.open_timestamp <= bar[0] and ts - 300.0 <= bar[0] <= ts]
+        bar_history = list(market_state["bars_1s"])
+        trade_history = list(market_state["trades"])
+        brti_history = list(market_state["brti_history"])
+        observed_bars = [bar for bar in bar_history if new_contract.open_timestamp <= bar[0] and ts - 300.0 <= bar[0] <= ts]
         synthetic_quality = multi_reference.get("quality") or {}
         synthetic_age = multi_reference.get("reference_age_seconds")
         synthetic_eligible = bool(
@@ -557,7 +584,7 @@ class PredictorOrchestrator:
             and 0.0 <= float(synthetic_age) <= 5.0
         )
         ev = self.evidence_engine.analyze(
-            ts, live_price, new_contract, list(self.hub.trades),
+            ts, live_price, new_contract, trade_history,
             observed_bars, evidence_bids, evidence_asks,
             official_brti_price=official_brti_price,
             official_brti_age_sec=brti_age if brti_is_fresh else None,
@@ -565,10 +592,10 @@ class PredictorOrchestrator:
             synthetic_benchmark_age_sec=float(synthetic_age) if synthetic_eligible else None,
             synthetic_benchmark_eligible=synthetic_eligible,
             cvd_history_complete=self.hub.is_contract_cvd_history_complete(
-                new_contract.open_timestamp, now=ts
+                new_contract.open_timestamp, now=ts, market_state=market_state
             ),
             trade_flow_history_complete=self.hub.is_trade_flow_window_complete(
-                window_seconds=60.0, now=ts
+                window_seconds=60.0, now=ts, market_state=market_state
             ),
         )
         weakness = self.weakness_engine.analyze(
@@ -585,6 +612,7 @@ class PredictorOrchestrator:
             ts, new_contract, spot_age, observed_bars, ev,
             multi_exchange_snapshot=multi_reference,
             kalshi_quote_age_sec=kalshi_age,
+            trade_history=trade_history,
         )
         # Independent settlement-outcome radar: official BRTI path + strike +
         # remaining time only. It is intentionally not passed to Engine E/F.
@@ -592,7 +620,7 @@ class PredictorOrchestrator:
             settlement_win_radar = self.settlement_win_radar_engine.analyze(
                 now=ts,
                 contract=new_contract,
-                brti_observations=list(self.hub.brti_history),
+                brti_observations=brti_history,
                 official_brti_price=official_brti_price,
                 official_brti_age_sec=brti_age if brti_is_fresh else None,
                 volatility_annualized=(
@@ -724,7 +752,8 @@ class PredictorOrchestrator:
             "signal": final.signal if final.signal in (Signal.UP, Signal.DOWN) else Signal.WAIT,
         })
         self._maybe_auto_lock_engine_f(
-            new_contract, forecast, ev, weakness, research_inputs_fresh, ts, record_to_db
+            new_contract, forecast, ev, weakness, research_inputs_fresh, ts, record_to_db,
+            market_state=market_state,
         )
         self.latest_baseline_z_prob = (
             float(norm.cdf(EvidenceEngine._strike_z_score(
@@ -882,6 +911,10 @@ class PredictorOrchestrator:
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:
+        with self._state_lock:
+            return self._lock_forecast_unlocked()
+
+    def _lock_forecast_unlocked(self) -> dict:
         """Manually freeze Engine F's current directional forecast for this contract."""
         snap = self.latest_snapshot
         if snap is None:
@@ -890,7 +923,8 @@ class PredictorOrchestrator:
             raise ValueError("A manual forecast lock requires an official Kalshi contract")
         if snap.contract.seconds_remaining <= settings.final_lockout_seconds:
             raise ValueError("Forecast lock is disabled during the final settlement window")
-        active_market = self.hub.kalshi_contract
+        market_state = self._snapshot_market_state()
+        active_market = market_state["kalshi_contract"]
         if (
             active_market is None
             or active_market.ticker != snap.contract.ticker
@@ -910,7 +944,7 @@ class PredictorOrchestrator:
             "epoch_ts": time.time(),
             "signal": snap.forecast.model_signal.value,
             "forecast_mode": snap.forecast.research_mode,
-            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(snap.contract, time.time()),
+            "kalshi_yes_probability": self._fresh_kalshi_yes_probability(snap.contract, time.time(), market_state),
             "confidence": snap.forecast.confidence,
             "up_prob": snap.forecast.up_probability,
             "down_prob": snap.forecast.down_probability,
@@ -919,15 +953,22 @@ class PredictorOrchestrator:
         })
         # Use the row returned from PostgreSQL, so repeated requests display the
         # original immutable per-contract lock rather than a newer forecast.
-        snap.forecast = snap.forecast.model_copy(update={
+        updated_forecast = snap.forecast.model_copy(update={
             "locked": True,
             "locked_signal": Signal(row["signal"]),
             "locked_at_iso": row["timestamp_iso"],
             "lock_ticker": row["contract_ticker"],
         })
+        # Publish a replacement snapshot atomically; readers never observe
+        # a partially mutated DashboardSnapshot.
+        self.latest_snapshot = snap.model_copy(update={"forecast": updated_forecast})
         return row
 
-    def _schedule_settlement_reconciliation(self, current_ticker: str) -> None:
+    def _schedule_settlement_reconciliation(
+        self, current_ticker: str, fallback_price: Optional[float] = None
+    ) -> None:
+        if fallback_price is None:
+            fallback_price = getattr(self.hub, "live_price", None) or 0.0
         # Settlement is independent of spot-feed health. Count every worker
         # loop, including loops that cannot produce a prediction snapshot.
         self._reconcile_cycle_counter += 1
@@ -936,7 +977,7 @@ class PredictorOrchestrator:
         self._reconcile_cycle_counter = 0
         if self._settlement_task is None or self._settlement_task.done():
             self._settlement_task = asyncio.create_task(
-                self._settlement_worker(current_ticker, self.hub.live_price or 0.0),
+                self._settlement_worker(current_ticker, fallback_price),
                 name="settlement-reconciliation",
             )
 
@@ -1043,6 +1084,26 @@ class PredictorOrchestrator:
             "health": health,
         }
 
+    def _publish_scoreboard_snapshot(
+        self, evaluated_snapshot: DashboardSnapshot, scoreboard,
+        recent_predictions, recent_trades,
+    ) -> DashboardSnapshot:
+        """Refresh dashboard history without overwriting a concurrent lock publication."""
+        with self._state_lock:
+            current = self.latest_snapshot
+            if current is not None and current.contract.ticker != evaluated_snapshot.contract.ticker:
+                # A newer contract has already been published. Never roll the
+                # dashboard backward to the older cycle's snapshot.
+                return current
+            base = current if current is not None else evaluated_snapshot
+            published = base.model_copy(update={
+                "scoreboard": scoreboard,
+                "recent_predictions": recent_predictions,
+                "recent_trades": recent_trades,
+            })
+            self.latest_snapshot = published
+            return published
+
     async def run(self) -> None:
         self._running = True
         while self._running:
@@ -1088,9 +1149,11 @@ class PredictorOrchestrator:
                         asyncio.to_thread(self.ledger.get_recent_predictions, limit=20),
                         asyncio.to_thread(self.ledger.get_recent_trades, limit=15),
                     )
-                    snap.scoreboard = scoreboard
-                    snap.recent_predictions = recent_predictions
-                    snap.recent_trades = recent_trades
+                    # Publish a replacement object; API readers may be
+                    # serializing the previous snapshot concurrently.
+                    snap = self._publish_scoreboard_snapshot(
+                        snap, scoreboard, recent_predictions, recent_trades
+                    )
                 except Exception:
                     logger.exception("Could not refresh scoreboard/history for snapshot")
                 for cb in list(self._listeners):
@@ -1098,7 +1161,8 @@ class PredictorOrchestrator:
                         cb(snap)
                     except Exception:
                         logger.exception("Snapshot listener failed; other listeners will still be notified")
-            market = self.hub.kalshi_contract
+            market_state = self.hub.snapshot_market_state()
+            market = market_state["kalshi_contract"]
             now = time.time()
             current_ticker = (
                 market.ticker
@@ -1107,7 +1171,7 @@ class PredictorOrchestrator:
                 and market.open_timestamp <= now < market.close_timestamp
                 else ""
             )
-            self._schedule_settlement_reconciliation(current_ticker)
+            self._schedule_settlement_reconciliation(current_ticker, market_state["live_price"] or 0.0)
             await asyncio.sleep(1.0)
 
     def stop(self) -> None:
