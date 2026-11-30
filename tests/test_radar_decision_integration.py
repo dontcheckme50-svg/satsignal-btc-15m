@@ -267,3 +267,23 @@ def test_invalid_kalshi_quote_is_rejected():
 
     assert report.kalshi_market_status == "INVALID_QUOTES"
     assert report.kalshi_market_signal == Signal.WAIT
+
+
+
+def test_kalshi_market_quote_is_ignored_when_live_inputs_are_stale():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    market_opposes = RadarLeadershipReport(
+        kalshi_market_status="READY",
+        kalshi_market_signal=Signal.DOWN,
+        kalshi_yes_probability=0.30,
+        kalshi_quote_spread=0.04,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast, inputs_fresh=False, radar_leadership=market_opposes,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "BLOCKED_INPUTS"
+    assert not any("Kalshi Market" in item for item in final.agreement_details)
