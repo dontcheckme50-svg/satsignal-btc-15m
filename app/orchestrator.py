@@ -76,6 +76,7 @@ class PredictorOrchestrator:
         observed_bars: List[tuple],
         evidence,
         multi_exchange_snapshot: Optional[dict] = None,
+        kalshi_quote_age_sec: Optional[float] = None,
     ):
         """Run bounded, fail-open radar diagnostics without risking core signals."""
         # The detector needs two adjacent 15-second windows only. Avoid copying
@@ -120,6 +121,7 @@ class PredictorOrchestrator:
             leadership = self.radar_leadership_engine.analyze(
                 evidence, absorption, contract,
                 multi_exchange_snapshot=multi_exchange_snapshot,
+                kalshi_quote_age_sec=kalshi_quote_age_sec,
             )
         except Exception as exc:
             self.radar_leadership_errors = getattr(self, "radar_leadership_errors", 0) + 1
@@ -417,6 +419,7 @@ class PredictorOrchestrator:
         absorption_reversal, radar_leadership = self._analyze_radar_diagnostics(
             ts, new_contract, spot_age, observed_bars, ev,
             multi_exchange_snapshot=multi_reference,
+            kalshi_quote_age_sec=kalshi_age,
         )
         # Independent settlement-outcome radar: official BRTI path + strike +
         # remaining time only. It is intentionally not passed to Engine E/F.
