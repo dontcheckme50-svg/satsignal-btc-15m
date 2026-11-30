@@ -63,7 +63,7 @@ def test_confirmed_radar_control_opposing_consensus_withholds_direction():
 
     assert baseline.signal == Signal.UP
     assert opposing.signal == Signal.WAIT
-    assert opposing.agreement_status == "CONFLICTED"
+    assert opposing.agreement_status == "CONTROL_CONFLICT"
     assert "Confirmed Radar Control is DOWN" in opposing.rationale
 
 
@@ -241,7 +241,7 @@ def test_fresh_kalshi_market_conflict_withholds_otherwise_directional_verdict():
     final = _decide(market_opposes)
 
     assert final.signal == Signal.WAIT
-    assert final.agreement_status == "CONFLICTED"
+    assert final.agreement_status == "CONTROL_CONFLICT"
     assert "Fresh Kalshi YES quote implies DOWN" in final.rationale
 
 
