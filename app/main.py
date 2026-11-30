@@ -10,6 +10,7 @@ from app.feeds import MarketDataHub, iso_now
 from app.models import DashboardSnapshot
 from app.orchestrator import PredictorOrchestrator
 from app.win_radar_backtest import evaluate_settlement_win_radar
+from app.engine_observation_backtest import evaluate_engine_observations
 
 hub = MarketDataHub()
 ledger = PredictionLedger()
@@ -179,6 +180,13 @@ async def get_settlement_win_radar_stats():
 async def get_settlement_win_radar_backtest():
     rows = await asyncio.to_thread(ledger.get_settlement_win_radar_backtest_rows)
     return evaluate_settlement_win_radar(rows)
+
+
+@app.get("/api/engines/backtest")
+async def get_engine_observation_backtest():
+    """Read-only historical scoring of persisted engine observations."""
+    rows = await asyncio.to_thread(ledger.get_engine_observation_backtest_rows)
+    return evaluate_engine_observations(rows)
 
 
 @app.get("/api/radar/win-probability/history")
