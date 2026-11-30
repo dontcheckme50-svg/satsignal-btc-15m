@@ -55,7 +55,7 @@ def _decide(radar=None):
 def test_confirmed_radar_control_opposing_consensus_withholds_direction():
     baseline = _decide()
     opposing = _decide(RadarLeadershipReport(
-        status="READY", effective_control=Signal.DOWN,
+        status="READY", effective_control=Signal.DOWN, absorption_state="BEARISH_REVERSAL_CONFIRMED",
         evidence_quality=0.90, reversal_confirmed=True,
         rationale="confirmed bearish control",
     ))
@@ -68,7 +68,7 @@ def test_confirmed_radar_control_opposing_consensus_withholds_direction():
 
 def test_confirmed_radar_control_agreeing_consensus_is_reported():
     aligned = _decide(RadarLeadershipReport(
-        status="READY", effective_control=Signal.UP, evidence_quality=0.90,
+        status="READY", effective_control=Signal.UP, absorption_state="NONE", evidence_quality=0.90,
     ))
 
     assert aligned.signal == Signal.UP
@@ -82,7 +82,7 @@ def test_provisional_or_low_quality_radar_cannot_veto_or_create_direction():
         provisional_quality=0.80,
     ))
     low_quality = _decide(RadarLeadershipReport(
-        status="READY", effective_control=Signal.DOWN, evidence_quality=0.20,
+        status="READY", effective_control=Signal.DOWN, absorption_state="NONE", evidence_quality=0.20,
     ))
 
     assert provisional.signal == Signal.UP
@@ -94,7 +94,7 @@ def test_radar_cannot_create_direction_when_core_engines_wait():
     evidence = evidence.model_copy(update={"signal": Signal.WAIT})
     forecast = forecast.model_copy(update={"signal": Signal.WAIT})
     radar = RadarLeadershipReport(
-        status="READY", effective_control=Signal.UP, evidence_quality=0.90,
+        status="READY", effective_control=Signal.UP, absorption_state="NONE", evidence_quality=0.90,
     )
 
     final = FinalDecisionEngine().decide(
@@ -104,3 +104,12 @@ def test_radar_cannot_create_direction_when_core_engines_wait():
 
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+
+def test_unconfirmed_absorption_cannot_become_a_radar_veto():
+    report = RadarLeadershipReport(
+        status="READY", effective_control=Signal.DOWN,
+        absorption_state="BUYER_ABSORPTION", reversal_confirmed=False,
+        evidence_quality=0.90,
+    )
+
+    assert _decide(report).signal == Signal.UP
