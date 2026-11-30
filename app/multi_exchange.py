@@ -71,11 +71,16 @@ class VenueBook:
             if error is not None:
                 self.last_error = error
 
-    def record_failure(self, error: str) -> None:
+    def record_failure(self, error: str, *, clear_book: bool = False) -> None:
         with self._state_lock:
             self.connected = False
             self.last_error = str(error)
             self.reconnects += 1
+            if clear_book:
+                self.bids.clear()
+                self.asks.clear()
+                self.book_snapshot_ready = False
+                self.last_book_health_ts = 0.0
 
     def copy_book(self):
         with self._state_lock:
@@ -447,13 +452,11 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.coinbase.clear_book(error=f"{type(exc).__name__}: {exc}", connected=False)
-                self.coinbase.update_state(reconnects=self.coinbase.reconnects + 1)
+                self.coinbase.record_failure(f"{type(exc).__name__}: {exc}", clear_book=True)
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
-                    self.coinbase.clear_book(error="WebSocket closed cleanly; reconnecting", connected=False)
-                    self.coinbase.update_state(reconnects=self.coinbase.reconnects + 1)
+                    self.coinbase.record_failure("WebSocket closed cleanly; reconnecting", clear_book=True)
                     await asyncio.sleep(1.5)
 
     async def _kraken_loop(self):
@@ -471,12 +474,10 @@ class MultiExchangeReference:
         while self._running:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
-                    self.kraken.connected = False
-                    self.kraken.book_snapshot_ready = False
-                    self.kraken.last_book_health_ts = 0.0
-                    self.kraken.bids.clear()
-                    self.kraken.asks.clear()
-                    self.kraken.last_error = "Awaiting Kraken BTC/USD book subscription and snapshot"
+                    self.kraken.clear_book(
+                        error="Awaiting Kraken BTC/USD book subscription and snapshot",
+                        connected=False,
+                    )
                     await ws.send(json.dumps(subscribe_book))
                     await ws.send(json.dumps(subscribe_trades))
                     book_subscribed = False
@@ -488,7 +489,7 @@ class MultiExchangeReference:
                             raise RuntimeError("WebSocket closed cleanly; reconnecting")
                         msg = json.loads(raw)
                         now = time.time()
-                        self.kraken.last_message_ts = now
+                        self.kraken.update_state(last_message_ts=now)
                         if msg.get("method") == "subscribe":
                             result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
                             channel = result.get("channel")
@@ -496,19 +497,17 @@ class MultiExchangeReference:
                                 detail = f"Kraken {channel or 'subscription'} rejected: {msg.get('error') or 'unspecified subscription error'}"
                                 if msg.get("req_id") == 1001 or channel == "book":
                                     raise RuntimeError(detail)
-                                self.kraken.last_error = detail
+                                self.kraken.update_state(last_error=detail)
                                 continue
                             if msg.get("success") is True and channel == "book" and result.get("symbol") == "BTC/USD":
                                 book_subscribed = True
-                                self.kraken.connected = True
                                 book_subscription_confirmed_at = loop.time()
-                                if not self.kraken.last_error or self.kraken.last_error.startswith("Awaiting"):
-                                    self.kraken.last_error = None
+                                self.kraken.update_state(connected=True, last_error=None)
                             continue
                         channel = msg.get("channel")
                         if channel == "heartbeat":
                             if self.kraken.connected and self.kraken.book_snapshot_ready:
-                                self.kraken.last_book_health_ts = now
+                                self.kraken.update_state(last_book_health_ts=now)
                             continue
                         data_rows = msg.get("data", [])
                         if not isinstance(data_rows, list):
@@ -518,8 +517,9 @@ class MultiExchangeReference:
                                 if not isinstance(row, dict) or row.get("symbol") != "BTC/USD":
                                     continue
                                 is_snapshot = msg.get("type") == "snapshot"
-                                bids = {} if is_snapshot else self.kraken.bids.copy()
-                                asks = {} if is_snapshot else self.kraken.asks.copy()
+                                current_bids, current_asks, _snapshot_ready = self.kraken.copy_book()
+                                bids = {} if is_snapshot else current_bids
+                                asks = {} if is_snapshot else current_asks
                                 valid_updates = 0
                                 for side_key, target in (("bids", bids), ("asks", asks)):
                                     for level in row.get(side_key, []):
@@ -543,31 +543,20 @@ class MultiExchangeReference:
                                             valid_updates += 1
                                 if is_snapshot:
                                     if book_subscribed and bids and asks and max(bids) < min(asks):
-                                        self.kraken.bids = bids
-                                        self.kraken.asks = asks
-                                        self.kraken.book_snapshot_ready = True
-                                        self.kraken.last_book_ts = now
-                                        self.kraken.last_book_health_ts = now
+                                        self.kraken.update_book(bids, asks, now, health_ts=now)
                                     else:
-                                        self.kraken.last_error = "Kraken returned an invalid/crossed BTC/USD book snapshot"
-                                        self.kraken.book_snapshot_ready = False
-                                        self.kraken.connected = False
-                                        self.kraken.last_book_health_ts = 0.0
-                                        raise RuntimeError(self.kraken.last_error)
+                                        detail = "Kraken returned an invalid/crossed BTC/USD book snapshot"
+                                        self.kraken.clear_book(error=detail, connected=False)
+                                        raise RuntimeError(detail)
                                 elif valid_updates and self.kraken.book_snapshot_ready:
                                     current_bids = [p for p, q in bids.items() if q > 0]
                                     current_asks = [p for p, q in asks.items() if q > 0]
                                     if current_bids and current_asks and max(current_bids) < min(current_asks):
-                                        self.kraken.bids = bids
-                                        self.kraken.asks = asks
-                                        self.kraken.last_book_ts = now
-                                        self.kraken.last_book_health_ts = now
+                                        self.kraken.update_book(bids, asks, now, health_ts=now)
                                     else:
-                                        self.kraken.last_error = "Kraken book update produced an invalid/crossed book"
-                                        self.kraken.book_snapshot_ready = False
-                                        self.kraken.connected = False
-                                        self.kraken.last_book_health_ts = 0.0
-                                        raise RuntimeError(self.kraken.last_error)
+                                        detail = "Kraken book update produced an invalid/crossed book"
+                                        self.kraken.clear_book(error=detail, connected=False)
+                                        raise RuntimeError(detail)
                         elif channel == "trade":
                             for trade in data_rows:
                                 if not isinstance(trade, dict):
@@ -586,19 +575,11 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.kraken.connected = False
-                self.kraken.book_snapshot_ready = False
-                self.kraken.last_book_health_ts = 0.0
-                self.kraken.last_error = f"{type(exc).__name__}: {exc}"
-                self.kraken.reconnects += 1
+                self.kraken.record_failure(f"{type(exc).__name__}: {exc}", clear_book=True)
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
-                    self.kraken.connected = False
-                    self.kraken.book_snapshot_ready = False
-                    self.kraken.last_book_health_ts = 0.0
-                    self.kraken.last_error = "WebSocket closed cleanly; reconnecting"
-                    self.kraken.reconnects += 1
+                    self.kraken.record_failure("WebSocket closed cleanly; reconnecting", clear_book=True)
                     await asyncio.sleep(1.5)
     async def _bitstamp_poll_loop(self):
         while self._running:
