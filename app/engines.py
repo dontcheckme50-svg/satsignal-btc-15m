@@ -1430,6 +1430,10 @@ class FinalDecisionEngine:
             down_probability=down_prob,
             agreement_status=agreement,
             agreement_details=details,
-            benchmark_override=benchmark_override,
+            benchmark_override=bool(
+                benchmark_override
+                and final_sig == benchmark_signal
+                and agreement == "STRONG_CONSENSUS"
+            ),
             rationale=rationale,
         )
