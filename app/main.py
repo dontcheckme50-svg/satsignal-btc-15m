@@ -899,7 +899,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("feeds-list").innerHTML = feeds.map(f => {
       const d = f.diagnostics || {};
       const brtiLine = f.name === "CF Benchmarks BRTI"
-        ? `<div class="muted">WS ${d.websocket_worker_state || "UNKNOWN"} · subscription ${d.subscription_state || "UNKNOWN"} · entitlement ${d.entitlement_state || "UNKNOWN"} · REST ${d.rest_worker_state || "UNKNOWN"} · official tick ${d.last_official_tick_age_seconds == null ? "never" : Number(d.last_official_tick_age_seconds).toFixed(1)+"s"} old · WS restarts ${d.websocket_restart_count ?? 0} · REST restarts ${d.rest_restart_count ?? 0}</div>`
+        ? `<small class="muted">WS ${d.websocket_worker_state || "UNKNOWN"} · subscription ${d.subscription_state || "UNKNOWN"} · entitlement ${d.entitlement_state || "UNKNOWN"} · REST ${d.rest_worker_state || "UNKNOWN"} · official tick ${d.last_official_tick_age_seconds == null ? "never" : Number(d.last_official_tick_age_seconds).toFixed(1)+"s"} old · WS restarts ${d.websocket_restart_count ?? 0} · REST restarts ${d.rest_restart_count ?? 0}</small>`
         : "";
       return `<div class="kv"><span><i class="feed-dot st-${f.status}"></i>${f.name}</span><span>${f.status} ${f.age_seconds!=null?"("+Number(f.age_seconds).toFixed(1)+"s)":""} — ${f.detail}${brtiLine}</span></div>`;
     }).join("");
