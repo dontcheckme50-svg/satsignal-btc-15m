@@ -1641,7 +1641,7 @@ def test_wait_or_reversal_resets_directional_confirmation(monkeypatch, tmp_path,
 def test_brti_cohort_is_preserved_and_performance_uses_settled_directional_locks(tmp_path):
     ledger = PredictionLedger()
     base = dict(
-        timestamp_iso="2026-11-18 00:00:00 UTC",
+        timestamp_iso="2026-11-19 00:00:00 UTC",
         epoch_ts=1795046400.0,
         strike_price=90000.0,
         btc_price_at_pred=90010.0,
