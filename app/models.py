@@ -18,6 +18,7 @@ class FeedStatus(BaseModel):
     last_updated_iso: Optional[str] = None
     age_seconds: Optional[float] = None
     detail: str = ""
+    diagnostics: dict = Field(default_factory=dict)
 
 class ContractInfo(BaseModel):
     ticker: str
