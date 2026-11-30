@@ -456,17 +456,19 @@ class PredictionLedger:
         wins = int(row["wins"] or 0)
         baseline_accuracy = round(wins / settled * 100.0, 2) if settled else None
         with self._connection() as conn:
-            paired_rows = conn.execute(
-                """SELECT brti_side_at_lock, spot_side_at_lock, actual_outcome
+            paired = conn.execute(
+                """SELECT COUNT(*) AS paired_count,
+                          SUM(CASE WHEN brti_side_at_lock = actual_outcome THEN 1 ELSE 0 END) AS brti_hits,
+                          SUM(CASE WHEN spot_side_at_lock = actual_outcome THEN 1 ELSE 0 END) AS spot_hits
                    FROM predictions
                    WHERE is_official_lock = 1 AND settled = 1
                      AND actual_outcome IN ('UP', 'DOWN')
                      AND brti_side_at_lock IN ('UP', 'DOWN')
                      AND spot_side_at_lock IN ('UP', 'DOWN')"""
-            ).fetchall()
-        paired_count = len(paired_rows)
-        brti_hits = sum(r["brti_side_at_lock"] == r["actual_outcome"] for r in paired_rows)
-        spot_hits = sum(r["spot_side_at_lock"] == r["actual_outcome"] for r in paired_rows)
+            ).fetchone()
+        paired_count = int(paired["paired_count"] or 0)
+        brti_hits = int(paired["brti_hits"] or 0)
+        spot_hits = int(paired["spot_hits"] or 0)
         # Conservative reporting gate only: never changes forecasts or trading weights.
         min_descriptive_sample = 30
         paired_comparison = {
