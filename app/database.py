@@ -216,6 +216,13 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_absorption_unsettled ON absorption_reversal_observations(settled);
                 CREATE INDEX IF NOT EXISTS idx_win_radar_contract_epoch ON settlement_win_radar_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_win_radar_unsettled ON settlement_win_radar_observations(settled);
+                -- Cover the settled radar statistics scan and its contract/time ordering.
+                -- The partial predicate excludes pending rows; INCLUDE keeps the metric
+                -- columns available for PostgreSQL index-only scans when visibility permits.
+                CREATE INDEX IF NOT EXISTS idx_win_radar_settled_stats
+                ON settlement_win_radar_observations(settlement_source, contract_ticker, epoch_ts, seconds_remaining)
+                INCLUDE (signal, brier_score, direction_correct, actual_outcome)
+                WHERE settled = 1 AND actual_outcome IN ('UP','DOWN');
                 CREATE INDEX IF NOT EXISTS idx_trades_ticker ON trades(contract_ticker);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_epoch ON multi_exchange_reference(epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_contract ON multi_exchange_reference(contract_ticker);
