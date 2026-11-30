@@ -1119,9 +1119,9 @@ async def test_primary_spot_stream_clean_close_is_backed_off(monkeypatch):
 
 def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_ordered(tmp_path):
     ledger = PredictionLedger()
-    ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=1794873600.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=1794873700.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1794873500.0))
+    ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=0.5))
+    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=2.0))
+    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1.0))
 
     pending = ledger.get_unsettled_contract_tickers()
     assert pending[:2] == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
@@ -1165,7 +1165,7 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
     ledger = PredictionLedger()
     tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(7)]
     for i, ticker in enumerate(tickers):
-        ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
+        ledger.record_prediction(_prediction_record(ticker, ts=1.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1628,7 +1628,7 @@ def test_wait_or_reversal_resets_directional_confirmation(monkeypatch, tmp_path,
 def test_brti_cohort_is_preserved_and_performance_uses_settled_directional_locks(tmp_path):
     ledger = PredictionLedger()
     base = dict(
-        timestamp_iso="2026-11-18 00:00:00 UTC",
+        timestamp_iso="1970-01-01 00:00:01 UTC",
         epoch_ts=1795046400.0,
         strike_price=90000.0,
         btc_price_at_pred=90010.0,
