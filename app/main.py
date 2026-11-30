@@ -612,7 +612,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           return (labels[row.checkpoint_type] || row.checkpoint_type) + ": "
             + row.signal + " · " + row.status + " · " + ageText
             + (row.won === true ? " · WON" : row.won === false ? " · LOST" : row.settled ? " · PASS/UNGRADED" : " · PENDING");
-        }).join("\\n")
+        }).join("\n")
       : "No checkpoint recorded for this contract yet.";
   }
   function updateUI(d) {
