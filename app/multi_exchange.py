@@ -174,16 +174,16 @@ class VenueBook:
         # The orchestrator reads in a worker thread while websocket tasks write.
         with self._state_lock:
             raw_bids, raw_asks = dict(self.bids), dict(self.asks)
-            last_book_ts = last_book_ts
-            last_book_health_ts = last_book_health_ts
-            book_snapshot_ready = book_snapshot_ready
-            connected = connected
-            last_message_ts = last_message_ts
-            last_trade_price = last_trade_price
-            last_trade_ts = last_trade_ts
-            last_ticker_ts = last_ticker_ts
-            last_error = last_error
-            reconnects = reconnects
+            last_book_ts = self.last_book_ts
+            last_book_health_ts = self.last_book_health_ts
+            book_snapshot_ready = self.book_snapshot_ready
+            connected = self.connected
+            last_message_ts = self.last_message_ts
+            last_trade_price = self.last_trade_price
+            last_trade_ts = self.last_trade_ts
+            last_ticker_ts = self.last_ticker_ts
+            last_error = self.last_error
+            reconnects = self.reconnects
         bids = sorted(
             ((p, q) for p, q in raw_bids.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
             reverse=True,
