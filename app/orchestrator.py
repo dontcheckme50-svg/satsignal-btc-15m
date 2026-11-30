@@ -504,6 +504,7 @@ class PredictorOrchestrator:
             self.ledger.get_engine_weights(),
             forecast=forecast_model,
             inputs_fresh=engine_inputs_fresh,
+            radar_leadership=radar_leadership,
         )
 
         # Last-resort actionability interlock: even if a downstream engine
