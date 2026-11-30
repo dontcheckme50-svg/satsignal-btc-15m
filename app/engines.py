@@ -1006,10 +1006,12 @@ class ForecastEngine:
         )
         brti_probability_valid = brti_feed_valid and z is not None and ev.volatility_history_sufficient
         directional_research_allowed = False
+        # Prediction/research continues through the full active contract.
+        # The paper execution layer separately enforces the final-entry lockout.
         contract_valid = bool(
             contract.is_official_kalshi
             and contract.strike_source == "KALSHI_OFFICIAL"
-            and contract.seconds_remaining > settings.final_lockout_seconds
+            and contract.seconds_remaining > 0.0
         )
 
         # Keep Engine F's independent research calculation alive when the
@@ -1361,9 +1363,6 @@ class FinalDecisionEngine:
         elif not volatility_probability_ready:
             agreement = "BLOCKED_VOLATILITY_HISTORY"
             details = ["Official BRTI is fresh, but active-contract volatility history is insufficient for a directional probability."] + component_text
-        elif contract.seconds_remaining <= settings.final_lockout_seconds:
-            agreement = "BLOCKED_FINAL_WINDOW"
-            details = ["Directional decisions are disabled during the final settlement window."] + component_text
 
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
             rationale = "WAIT: Verified official Kalshi contract and strike unavailable."
@@ -1371,8 +1370,6 @@ class FinalDecisionEngine:
             rationale = "WAIT: Live inputs are stale or degraded (or missing); official BRTI cannot be substituted."
         elif not volatility_probability_ready:
             rationale = "WAIT: Official BRTI is available, but observed active-contract volatility history is insufficient."
-        elif contract.seconds_remaining <= settings.final_lockout_seconds:
-            rationale = "WAIT: Final settlement averaging window active; no late directional entry."
         elif not actionable_consensus:
             if cross_venue_conflict:
                 rationale = (
