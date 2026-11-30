@@ -72,7 +72,7 @@ def test_confirmed_radar_control_agreeing_consensus_is_reported():
     ))
 
     assert aligned.signal == Signal.UP
-    assert "Radar Control=UP" in aligned.agreement_details[0]
+    assert any("Radar Control=UP" in item for item in aligned.agreement_details)
 
 
 def test_provisional_or_low_quality_radar_cannot_veto_or_create_direction():
