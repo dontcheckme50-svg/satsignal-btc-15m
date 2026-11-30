@@ -360,7 +360,32 @@ class WeaknessEngine:
             flags.append("Insufficient observed active-contract history for volatility/strike-probability estimation")
         if 46.0 <= ev.buying_pressure_pct <= 54.0 and abs(ev.momentum_score) < 12.0:
             penalty += 15.0; flags.append("Balanced/indecisive order flow")
-        return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, absorption_bias_score=absorption_bias, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad)
+        # Preserve source-specific reliability separately from the aggregate
+        # weakness penalty. This is descriptive metadata for later arbitration,
+        # not an extra directional vote or a new veto.
+        family_quality = {
+            name: clamp_quality(snapshot.quality)
+            for name, snapshot in ev.evidence_families.items()
+        }
+        if "aggressive_flow" in family_quality:
+            family_quality["aggressive_flow"] = min(
+                family_quality["aggressive_flow"],
+                clamp_quality(ev.flow_sample_quality),
+            )
+        if "passive_liquidity" in family_quality and (
+            not book_source_matches
+            or book_age_sec is None
+            or not math.isfinite(float(book_age_sec))
+            or not 0.0 <= float(book_age_sec) <= settings.stale_feed_threshold_sec
+        ):
+            family_quality["passive_liquidity"] = 0.0
+        if "price_response" in family_quality and not (
+            ev.momentum_30s_available or ev.structure_history_sufficient
+        ):
+            family_quality["price_response"] = 0.0
+        if "official_settlement_location" in family_quality and not brti_valid:
+            family_quality["official_settlement_location"] = 0.0
+        return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, absorption_bias_score=absorption_bias, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad, family_quality=family_quality)
 
 
 class AbsorptionReversalEngine:
