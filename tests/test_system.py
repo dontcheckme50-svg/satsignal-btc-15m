@@ -95,7 +95,13 @@ def test_database_round_trip_and_scoreboard(tmp_path):
         regime=MarketRegime.STABLE,
     )
     ledger.record_prediction(rec)
+    saved = ledger.get_recent_predictions()[0]
     assert len(ledger.get_recent_predictions()) == 1
+    assert saved.timestamp_iso == rec.timestamp_iso
+    assert saved.epoch_ts == rec.epoch_ts
+    assert abs(saved.epoch_ts - datetime.strptime(
+        saved.timestamp_iso, "%Y-%m-%d %H:%M:%S UTC"
+    ).replace(tzinfo=timezone.utc).timestamp()) < 1.0
     assert ledger.get_scoreboard().waits_issued == 0
 
 
@@ -206,7 +212,7 @@ def test_trade_table_has_settlement_timestamp_column(tmp_path):
 def _prediction_record(ticker, final=Signal.UP, main=Signal.UP, early=Signal.DOWN, ts=1794873600.0):
     return PredictionRecord(
         contract_ticker=ticker,
-        timestamp_iso="2026-11-17 00:00:00 UTC",
+        timestamp_iso=datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         epoch_ts=ts,
         strike_price=90000.0,
         btc_price_at_pred=90010.0,
