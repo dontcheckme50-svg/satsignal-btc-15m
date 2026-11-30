@@ -980,13 +980,109 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       document.getElementById("storage-note").textContent = "Storage diagnostics could not be loaded. No storage settings were changed.";
     }
   }
-  async function fetchInitial() { try { const res = await fetch("/api/state"); if (res.ok) updateUI(await res.json()); } catch(e){} }
-  function connectWS() {
+  const STATE_POLL_INTERVAL_MS = 3000;
+  const STATE_FETCH_TIMEOUT_MS = 7000;
+  let dashboardSocket = null;
+  let wsReconnectTimer = null;
+  let statePollTimer = null;
+  let statePollInFlight = false;
+
+  function setStreamStatus(label, color) {
     const wsEl = document.getElementById("ws-status");
-    const ws = new WebSocket(`${location.protocol==="https:"?"wss:":"ws:"}//${location.host}/ws`);
-    ws.onopen = () => { wsEl.textContent = "LIVE STREAM"; wsEl.style.color = "var(--up)"; };
-    ws.onmessage = (e) => updateUI(JSON.parse(e.data));
-    ws.onclose = () => { wsEl.textContent = "RECONNECTING"; wsEl.style.color = "var(--wait)"; setTimeout(connectWS, 2000); };
+    if (!wsEl) return;
+    wsEl.textContent = label;
+    wsEl.style.color = color;
+  }
+
+  async function fetchStateSnapshot() {
+    if (statePollInFlight) return;
+    statePollInFlight = true;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), STATE_FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch("/api/state", {cache:"no-store", signal:controller.signal});
+      if (!res.ok) throw new Error(`State endpoint returned HTTP ${res.status}`);
+      const snapshot = await res.json();
+      if (snapshot && snapshot.status !== "warming_up") updateUI(snapshot);
+      if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN) {
+        setStreamStatus("POLLING FALLBACK", "var(--wait)");
+      }
+    } catch (error) {
+      if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN) {
+        setStreamStatus("API POLL FAILED", "var(--down)");
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      statePollInFlight = false;
+    }
+  }
+
+  function scheduleStatePoll(delayMs = STATE_POLL_INTERVAL_MS) {
+    if (statePollTimer !== null) clearTimeout(statePollTimer);
+    statePollTimer = setTimeout(async () => {
+      if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN) {
+        await fetchStateSnapshot();
+      }
+      scheduleStatePoll(STATE_POLL_INTERVAL_MS);
+    }, delayMs);
+  }
+
+  function connectWS() {
+    if (dashboardSocket && (
+      dashboardSocket.readyState === WebSocket.CONNECTING ||
+      dashboardSocket.readyState === WebSocket.OPEN
+    )) return;
+
+    setStreamStatus("CONNECTING", "var(--wait)");
+    let socket;
+    try {
+      socket = new WebSocket(`${location.protocol==="https:"?"wss:":"ws:"}//${location.host}/ws`);
+      dashboardSocket = socket;
+    } catch (error) {
+      dashboardSocket = null;
+      setStreamStatus("POLLING FALLBACK", "var(--wait)");
+      if (wsReconnectTimer === null) {
+        wsReconnectTimer = setTimeout(() => {
+          wsReconnectTimer = null;
+          connectWS();
+        }, 2000);
+      }
+      scheduleStatePoll(0);
+      return;
+    }
+
+    socket.onopen = () => {
+      if (dashboardSocket !== socket) return;
+      if (wsReconnectTimer !== null) {
+        clearTimeout(wsReconnectTimer);
+        wsReconnectTimer = null;
+      }
+      setStreamStatus("LIVE STREAM", "var(--up)");
+    };
+    socket.onmessage = (event) => {
+      if (dashboardSocket !== socket) return;
+      try {
+        updateUI(JSON.parse(event.data));
+        setStreamStatus("LIVE STREAM", "var(--up)");
+      } catch (error) {
+        setStreamStatus("STREAM DATA ERROR", "var(--down)");
+      }
+    };
+    socket.onerror = () => {
+      if (dashboardSocket === socket) socket.close();
+    };
+    socket.onclose = () => {
+      if (dashboardSocket !== socket) return;
+      dashboardSocket = null;
+      setStreamStatus("POLLING FALLBACK", "var(--wait)");
+      scheduleStatePoll(0);
+      if (wsReconnectTimer === null) {
+        wsReconnectTimer = setTimeout(() => {
+          wsReconnectTimer = null;
+          connectWS();
+        }, 2000);
+      }
+    };
   }
   function scheduleNoOverlap(fn, intervalMs) {
     let running = false;
@@ -998,8 +1094,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     run();
     setInterval(run, intervalMs);
   }
-  fetchInitial();
   connectWS();
+  scheduleStatePoll(0);
   syncServerClock();
   setInterval(syncServerClock, 15000);
   setInterval(tickTimers, 250);
