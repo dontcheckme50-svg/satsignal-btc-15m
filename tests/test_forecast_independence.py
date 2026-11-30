@@ -765,6 +765,64 @@ def test_engine_f_keeps_tape_only_research_vote_when_official_brti_is_missing():
     assert report.calibration_samples == 0
 
 
+def test_engine_f_tape_only_uses_each_validated_family_once():
+    from app.intelligence import build_evidence_family
+
+    c = contract()
+    evaluated_at = c.close_timestamp - c.seconds_remaining
+    families = {
+        "aggressive_flow": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=evaluated_at,
+            age_seconds=0.2, horizon_seconds=60.0, score=0.8,
+            quality=0.9, source="spot_trade_tape",
+            independence_group="AGGRESSOR_FLOW",
+            components=["buy_sell_pressure_60s", "trade_delta_60s"],
+        ),
+        "price_response": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=evaluated_at,
+            age_seconds=0.2, horizon_seconds=120.0, score=0.7,
+            quality=0.9, source="active_contract_trade_bars",
+            independence_group="PRICE_RESPONSE",
+            components=["momentum_30s", "price_structure"],
+        ),
+        "passive_liquidity": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=evaluated_at,
+            age_seconds=0.2, horizon_seconds=0.0, score=0.5,
+            quality=0.9, source="spot_order_book",
+            independence_group="RESTING_LIQUIDITY",
+            components=["orderbook_imbalance", "large_order_bias"],
+        ),
+    }
+    family_quality = {name: 0.9 for name in families}
+    common = dict(
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        volatility_history_sufficient=False,
+        evidence_families=families,
+    )
+    positive_raw = evidence(
+        **common, raw_score=80.0, momentum_score=90.0, trade_delta_60s=2.0
+    )
+    misleading_opposite_raw = evidence(
+        **common, raw_score=-80.0, momentum_score=-90.0, trade_delta_60s=-2.0
+    )
+    weak = weakness(family_quality=family_quality)
+
+    first = ForecastEngine().forecast(
+        positive_raw, weak, c, inputs_fresh=False, research_inputs_fresh=True
+    )
+    second = ForecastEngine().forecast(
+        misleading_opposite_raw, weak, c,
+        inputs_fresh=False, research_inputs_fresh=True,
+    )
+
+    assert first.research_mode == "TAPE_ONLY"
+    assert first.model_signal == Signal.UP
+    assert second.model_signal == Signal.UP
+    assert first.up_probability == pytest.approx(second.up_probability)
+
+
 def test_engine_f_does_not_create_research_vote_from_stale_market_inputs():
     ev = evidence(
         strike_z_score=None,
