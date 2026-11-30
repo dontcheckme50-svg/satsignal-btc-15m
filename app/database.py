@@ -978,38 +978,60 @@ class PredictionLedger:
         return result
 
     def get_absorption_reversal_stats(self) -> dict:
+        """Aggregate settled absorption outcomes in PostgreSQL without loading history."""
         with self._connection() as conn:
-            total_row = conn.execute(
-                "SELECT COUNT(*) AS count FROM absorption_reversal_observations"
+            row = conn.execute(
+                """SELECT
+                       COUNT(*) AS observations_total,
+                       COUNT(*) FILTER (
+                           WHERE settled = 1 AND direction_correct IS NOT NULL
+                             AND settlement_source = 'KALSHI_VERIFIED'
+                       ) AS directional_scored,
+                       COALESCE(SUM(direction_correct) FILTER (
+                           WHERE settled = 1 AND direction_correct IS NOT NULL
+                             AND settlement_source = 'KALSHI_VERIFIED'
+                       ), 0) AS directional_correct,
+                       COUNT(*) FILTER (
+                           WHERE settled = 1 AND direction_correct IS NOT NULL
+                             AND settlement_source = 'KALSHI_VERIFIED'
+                             AND reversal_confirmed = 1
+                       ) AS confirmed_reversals_scored,
+                       COALESCE(SUM(direction_correct) FILTER (
+                           WHERE settled = 1 AND direction_correct IS NOT NULL
+                             AND settlement_source = 'KALSHI_VERIFIED'
+                             AND reversal_confirmed = 1
+                       ), 0) AS confirmed_reversals_correct,
+                       COUNT(*) FILTER (
+                           WHERE settled = 1 AND direction_correct IS NOT NULL
+                             AND settlement_source <> 'KALSHI_VERIFIED'
+                       ) AS price_proxy_scored,
+                       COALESCE(SUM(direction_correct) FILTER (
+                           WHERE settled = 1 AND direction_correct IS NOT NULL
+                             AND settlement_source <> 'KALSHI_VERIFIED'
+                       ), 0) AS price_proxy_correct
+                   FROM absorption_reversal_observations"""
             ).fetchone()
-            rows = conn.execute(
-                """SELECT signal, reversal_confirmed, direction_correct, settlement_source
-                   FROM absorption_reversal_observations
-                   WHERE settled = 1 AND direction_correct IS NOT NULL"""
-            ).fetchall()
-        all_settled = list(rows)
-        # Official-accuracy figures use only verified Kalshi outcomes. Proxy
-        # grades are retained separately and never mixed into that cohort.
-        directional = [row for row in all_settled if row["settlement_source"] == "KALSHI_VERIFIED"]
-        proxy = [row for row in all_settled if row["settlement_source"] != "KALSHI_VERIFIED"]
-        confirmed = [row for row in directional if bool(row["reversal_confirmed"])]
-        correct = sum(int(row["direction_correct"]) for row in directional)
-        confirmed_correct = sum(int(row["direction_correct"]) for row in confirmed)
-        proxy_correct = sum(int(row["direction_correct"]) for row in proxy)
+
+        directional = int(row["directional_scored"] or 0)
+        correct = int(row["directional_correct"] or 0)
+        confirmed = int(row["confirmed_reversals_scored"] or 0)
+        confirmed_correct = int(row["confirmed_reversals_correct"] or 0)
+        proxy = int(row["price_proxy_scored"] or 0)
+        proxy_correct = int(row["price_proxy_correct"] or 0)
         return {
-            "observations_total": int(total_row["count"] or 0),
-            "directional_scored": len(directional),
+            "observations_total": int(row["observations_total"] or 0),
+            "directional_scored": directional,
             "directional_correct": correct,
-            "directional_incorrect": len(directional) - correct,
-            "directional_accuracy_pct": round(correct / len(directional) * 100.0, 2) if directional else None,
-            "confirmed_reversals_scored": len(confirmed),
+            "directional_incorrect": directional - correct,
+            "directional_accuracy_pct": round(correct / directional * 100.0, 2) if directional else None,
+            "confirmed_reversals_scored": confirmed,
             "confirmed_reversals_correct": confirmed_correct,
-            "confirmed_reversals_incorrect": len(confirmed) - confirmed_correct,
-            "confirmed_reversal_accuracy_pct": round(confirmed_correct / len(confirmed) * 100.0, 2) if confirmed else None,
-            "price_proxy_scored": len(proxy),
+            "confirmed_reversals_incorrect": confirmed - confirmed_correct,
+            "confirmed_reversal_accuracy_pct": round(confirmed_correct / confirmed * 100.0, 2) if confirmed else None,
+            "price_proxy_scored": proxy,
             "price_proxy_correct": proxy_correct,
-            "price_proxy_incorrect": len(proxy) - proxy_correct,
-            "price_proxy_accuracy_pct": round(proxy_correct / len(proxy) * 100.0, 2) if proxy else None,
+            "price_proxy_incorrect": proxy - proxy_correct,
+            "price_proxy_accuracy_pct": round(proxy_correct / proxy * 100.0, 2) if proxy else None,
         }
 
     def record_trade(self, tr: TradeRecord) -> int:
