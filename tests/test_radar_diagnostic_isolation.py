@@ -31,7 +31,7 @@ class _LeadershipEngine:
         self.error = error
         self.received_absorption = None
 
-    def analyze(self, evidence, absorption, contract):
+    def analyze(self, evidence, absorption, contract, **kwargs):
         self.received_absorption = absorption
         if self.error:
             raise self.error

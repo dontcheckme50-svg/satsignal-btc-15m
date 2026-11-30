@@ -79,10 +79,16 @@ class VenueBook:
             buy_volume = sum(qty for _, _, qty, side in recent if side == "buy")
             sell_volume = sum(qty for _, _, qty, side in recent if side == "sell")
             unknown_volume = sum(qty for _, _, qty, side in recent if side not in ("buy", "sell"))
+            buy_trade_count = sum(1 for _, _, _, side in recent if side == "buy")
+            sell_trade_count = sum(1 for _, _, _, side in recent if side == "sell")
+            classified_trade_count = buy_trade_count + sell_trade_count
             classified_volume = buy_volume + sell_volume
             delta = buy_volume - sell_volume
             result["windows"][str(window)] = {
                 "trade_count": len(recent),
+                "buy_trade_count": buy_trade_count,
+                "sell_trade_count": sell_trade_count,
+                "classified_trade_count": classified_trade_count,
                 "buy_volume_btc": round(buy_volume, 8),
                 "sell_volume_btc": round(sell_volume, 8),
                 "unknown_volume_btc": round(unknown_volume, 8),

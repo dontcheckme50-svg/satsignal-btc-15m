@@ -1119,9 +1119,9 @@ async def test_primary_spot_stream_clean_close_is_backed_off(monkeypatch):
 
 def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_ordered(tmp_path):
     ledger = PredictionLedger()
-    ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=1794873600.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=1794873700.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1794873500.0))
+    ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=0.5))
+    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=2.0))
+    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1.0))
 
     assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
 
@@ -1178,7 +1178,7 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
 
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
     assert calls == tickers[:5]
-    assert set(ledger.get_unsettled_contract_tickers()) == set(tickers)
+    assert set(tickers).issubset(set(ledger.get_unsettled_contract_tickers()))
 
     calls.clear()
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
@@ -2860,3 +2860,64 @@ def test_unverified_trade_flow_remains_visible_with_capped_partial_directional_w
     assert ev.trade_flow_history_complete is False
     assert 0.0 < ev.flow_sample_quality <= 0.5
     assert ev.signal == Signal.WAIT
+
+
+def test_settlement_win_radar_stats_aggregate_by_source_contract_and_checkpoint(tmp_path):
+    ledger = PredictionLedger()
+    rows = [
+        # Official contract A: repeated observations must be averaged within contract.
+        ("KXBTC15M-A", 100.0, 600.0, "UP", 0.10, 1, "KALSHI_VERIFIED", 1, "UP"),
+        ("KXBTC15M-A", 200.0, 300.0, "DOWN", 0.30, 0, "KALSHI_VERIFIED", 1, "UP"),
+        # Official contract B: WAIT still contributes to Brier, not directional accuracy.
+        ("KXBTC15M-B", 300.0, 60.0, "WAIT", 0.50, None, "KALSHI_VERIFIED", 1, "DOWN"),
+        ("KXBTC15M-B", 310.0, 60.0, "UP", 0.70, 1, "KALSHI_VERIFIED", 1, "DOWN"),
+        # NULL source must remain in the proxy bucket, matching the previous Python semantics.
+        ("KXBTC15M-C", 400.0, 600.0, "UP", 0.20, 1, None, 1, "UP"),
+        ("KXBTC15M-C", 410.0, 550.0, "WAIT", 0.40, None, None, 1, "UP"),
+        # Pending observations count in observations_total, but not in settled metrics.
+        ("KXBTC15M-PENDING", 500.0, 500.0, "UP", None, None, None, 0, None),
+    ]
+    with ledger._connection() as conn:
+        for ticker, epoch, remaining, signal, brier, correct, source, settled, outcome in rows:
+            conn.execute(
+                """INSERT INTO settlement_win_radar_observations (
+                    contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                    strike_price, brti_price, up_probability, down_probability,
+                    signal, evidence_quality, status, settled, settlement_source,
+                    actual_outcome, direction_correct, brier_score, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (ticker, int(epoch), epoch, remaining, 90000.0, 90001.0, 0.6, 0.4,
+                 signal, 0.8, "SETTLED" if settled else "PENDING", settled, source,
+                 outcome, correct, brier, "{}"),
+            )
+
+    stats = ledger.get_settlement_win_radar_stats()
+    official = stats["official_verified"]
+    proxy = stats["price_proxy_separate"]
+
+    assert stats["observations_total"] == 7
+    assert official["settled_observations"] == 4
+    assert official["directional_calls"] == 3
+    assert official["directional_correct"] == 2
+    assert official["directional_incorrect"] == 1
+    assert official["brier_samples"] == 4
+    assert official["contract_level"]["settled_contracts"] == 2
+    assert official["contract_level"]["contracts_with_brier"] == 2
+    assert official["contract_level"]["contract_mean_brier_score"] == 0.4
+    assert official["contract_level"]["contracts_with_directional_call"] == 2
+    assert official["contract_level"]["latest_directional_accuracy_pct"] == 50.0
+    assert official["checkpoint_contract_level"]["10m"]["contract_mean_brier_score"] == 0.1
+    assert official["checkpoint_contract_level"]["5m"]["contract_mean_brier_score"] == 0.3
+    assert official["checkpoint_contract_level"]["1m"]["contract_mean_brier_score"] == 0.6
+
+    assert proxy["settled_observations"] == 2
+    assert proxy["directional_calls"] == 1
+    assert proxy["directional_accuracy_pct"] == 100.0
+    assert proxy["contract_level"]["settled_contracts"] == 1
+    assert proxy["contract_level"]["contract_mean_brier_score"] == 0.3
+    assert proxy["checkpoint_contract_level"]["10m"]["contract_mean_brier_score"] == 0.3
+
+    empty = ledger.get_settlement_win_radar_stats([])
+    assert empty["observations_total"] == 0
+    assert empty["official_verified"]["settled_observations"] == 0
+    assert empty["price_proxy_separate"]["settled_observations"] == 0

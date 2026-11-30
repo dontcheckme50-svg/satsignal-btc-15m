@@ -13,6 +13,7 @@ def test_ledger_uses_supabase_postgres_without_local_database_path():
     expected_tables = {
         "predictions",
         "prediction_observations",
+        "checkpoint_predictions",
         "absorption_reversal_observations",
         "settlement_win_radar_observations",
         "forecast_locks",
@@ -27,3 +28,34 @@ def test_ledger_uses_supabase_postgres_without_local_database_path():
         isinstance(count, int) and count >= 0
         for count in health["record_counts"].values()
     )
+
+
+def test_checkpoint_ledger_is_immutable_and_settles_against_official_outcome():
+    from uuid import uuid4
+
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-CHECKPOINT-TEST-" + uuid4().hex[:12]
+    common = dict(
+        contract_ticker=ticker, checkpoint_type="PRIMARY_10M",
+        timestamp_iso="2026-11-30T00:00:00Z", epoch_ts=1795996800.0,
+        strike_price=90000.0, btc_price_at_pred=90010.0, seconds_remaining=600.0,
+        signal="UP", confidence=72.0, up_prob=0.72, down_prob=0.28,
+        status="LOCKED", rationale="initial immutable checkpoint",
+    )
+    first = ledger.record_checkpoint_prediction(**common)
+    second = ledger.record_checkpoint_prediction(**dict(common, signal="DOWN", confidence=99.0))
+    assert first["signal"] == "UP"
+    assert second["signal"] == "UP"
+    assert second["confidence"] == 72.0
+    assert len(ledger.get_checkpoint_predictions(contract_ticker=ticker)) == 1
+
+    ledger.record_checkpoint_prediction(**dict(common, checkpoint_type="BACKUP_5M", signal="WAIT", status="PASS"))
+    ledger.settle_contract(contract_ticker=ticker, settlement_price=None, official_result="UP", settlement_source="KALSHI_OFFICIAL_RESULT")
+    rows = {row["checkpoint_type"]: row for row in ledger.get_checkpoint_predictions(ticker)}
+    assert rows["PRIMARY_10M"]["settled"] is True
+    assert rows["PRIMARY_10M"]["actual_outcome"] == "UP"
+    assert rows["PRIMARY_10M"]["won"] is True
+    assert rows["PRIMARY_10M"]["settlement_source"] == "KALSHI_OFFICIAL_RESULT"
+    assert rows["BACKUP_5M"]["settled"] is True
+    assert rows["BACKUP_5M"]["actual_outcome"] == "UP"
+    assert rows["BACKUP_5M"]["won"] is None

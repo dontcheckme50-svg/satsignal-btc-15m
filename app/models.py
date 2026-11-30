@@ -18,6 +18,7 @@ class FeedStatus(BaseModel):
     last_updated_iso: Optional[str] = None
     age_seconds: Optional[float] = None
     detail: str = ""
+    diagnostics: dict = Field(default_factory=dict)
 
 class ContractInfo(BaseModel):
     ticker: str
@@ -144,6 +145,21 @@ class RadarLeadershipReport(BaseModel):
     absorption_state: str = "UNKNOWN"
     reversal_confirmed: bool = False
     evidence_quality: float = 0.0
+    # Kalshi YES is the market-implied UP probability for this BTC-above-strike contract.
+    # It is kept separate from trade-flow leadership and only gates a verdict
+    # when the quote is structurally valid and the complete input set is fresh.
+    kalshi_market_status: str = "UNAVAILABLE"
+    kalshi_market_signal: Signal = Signal.WAIT
+    kalshi_yes_probability: Optional[float] = None
+    kalshi_quote_spread: Optional[float] = None
+    # Cross-venue pressure is a one-vote-per-venue median consensus, never a
+    # sum of raw venue volumes.
+    cross_venue_status: str = "UNAVAILABLE"
+    cross_venue_signal: Signal = Signal.WAIT
+    cross_venue_venue_count: int = 0
+    cross_venue_agreement_ratio: float = 0.0
+    cross_venue_median_delta_ratio: Optional[float] = None
+    cross_venue_sources: List[str] = Field(default_factory=list)
     rationale: str = "Waiting for sufficient flow and price-response evidence."
 
 class RegimeReport(BaseModel):
@@ -281,6 +297,40 @@ class Scoreboard(BaseModel):
     total_trades: int = 0
     daily_loss_locked: bool = False
 
+class CheckpointPrediction(BaseModel):
+    id: int
+    contract_ticker: str
+    checkpoint_type: str
+    timestamp_iso: str
+    epoch_ts: float
+    strike_price: float
+    btc_price_at_pred: float
+    seconds_remaining: float
+    signal: Signal
+    confidence: float
+    up_prob: float
+    down_prob: float
+    status: str
+    reference_signal: Optional[Signal] = None
+    rationale: str = ""
+    settled: bool = False
+    settlement_source: Optional[str] = None
+    settlement_price: Optional[float] = None
+    actual_outcome: Optional[Signal] = None
+    won: Optional[bool] = None
+    payload: dict = Field(default_factory=dict)
+
+
+class CheckpointScoreboard(BaseModel):
+    checkpoint_type: str
+    total: int = 0
+    passes: int = 0
+    pending: int = 0
+    wins: int = 0
+    losses: int = 0
+    accuracy_pct: Optional[float] = None
+
+
 class DashboardSnapshot(BaseModel):
     server_time_iso: str
     contract: ContractInfo
@@ -295,6 +345,8 @@ class DashboardSnapshot(BaseModel):
     absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
     radar_leadership: RadarLeadershipReport = Field(default_factory=RadarLeadershipReport)
     settlement_win_radar: SettlementWinRadarReport = Field(default_factory=SettlementWinRadarReport)
+    checkpoint_predictions: List[CheckpointPrediction] = Field(default_factory=list)
+    checkpoint_scoreboard: List[CheckpointScoreboard] = Field(default_factory=list)
     scoreboard: Scoreboard
     recent_predictions: List[PredictionRecord]
     recent_trades: List[TradeRecord]

@@ -112,6 +112,10 @@ def safe_age_seconds(timestamp: Optional[float], now: Optional[float] = None) ->
     return max(0.0, current - ts)
 
 class MarketDataHub:
+    # Keep silent-stream recovery aligned with the five-second feed freshness gate.
+    KALSHI_TICKER_IDLE_TIMEOUT_SECONDS = 6.0
+    BRTI_TICK_IDLE_TIMEOUT_SECONDS = 6.0
+
     def __init__(self):
         self.live_price: Optional[float] = None
         self.active_spot_source: str = "NONE"
@@ -137,7 +141,8 @@ class MarketDataHub:
         # can reject book data that does not match the active spot feed.
         self.last_book_source: str = "NONE"
         self.kalshi_contract: Optional[ContractInfo] = None
-        self.last_kalshi_ts: float = 0.0
+        self.last_kalshi_ts: float = 0.0  # Latest quote snapshot/ticker source timestamp.
+        self.last_kalshi_contract_ts: float = 0.0  # Latest official market/strike refresh receipt time.
         self.last_kalshi_ws_heartbeat_ts: float = 0.0
         self.kalshi_status_detail: str = "Initializing..."
         self.official_brti_price: Optional[float] = None
@@ -937,7 +942,8 @@ class MarketDataHub:
                                             continue
                                         candidates.append((close_ts, open_ts, strike, market))
 
-                                    self.last_kalshi_ts = now
+                                    self.last_kalshi_contract_ts = now
+                                    self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
                                     if candidates:
                                         close_ts, open_ts, strike, market = min(
                                             candidates, key=lambda item: item[0]
@@ -1095,7 +1101,7 @@ class MarketDataHub:
                                     or current.close_timestamp <= time.time()
                                 ):
                                     break
-                                timeout = 5.0 if not acknowledged else 20.0
+                                timeout = 5.0 if not acknowledged else self.KALSHI_TICKER_IDLE_TIMEOUT_SECONDS
                                 stage = "ticker subscription acknowledgement" if not acknowledged else "ticker update"
                                 frame = await ws.receive(timeout=timeout)
                                 if frame.type == aiohttp.WSMsgType.PING:
@@ -1452,7 +1458,7 @@ class MarketDataHub:
                                         timeout = 6.0 if channel == "cfbenchmarks_value" else 4.0
                                         stage = "first BRTI source tick"
                                     else:
-                                        timeout = 15.0
+                                        timeout = self.BRTI_TICK_IDLE_TIMEOUT_SECONDS
                                         stage = "next BRTI source tick"
                                     frame = await ws.receive(timeout=timeout)
                                     if frame.type == aiohttp.WSMsgType.TEXT:
@@ -1576,11 +1582,64 @@ class MarketDataHub:
             else:
                 brti_detail += "; no prior official BRTI tick cached"
 
+        kalshi_ws_runtime = self._feed_runtime.get("Kalshi Ticker WebSocket Worker", {})
+        kalshi_diagnostics = {
+            "active_contract_ticker": self.kalshi_contract.ticker if self.kalshi_contract else None,
+            "contract_refresh_age_seconds": round(now - self.last_kalshi_contract_ts, 2) if self.last_kalshi_contract_ts > 0 else None,
+            "quote_snapshot_age_seconds": round(kalshi_age, 2) if kalshi_age is not None else None,
+            "quote_snapshot_fresh": kalshi_status == "LIVE",
+            "ticker_websocket_worker_state": kalshi_ws_runtime.get("state", "STOPPED"),
+            "ticker_websocket_restart_count": int(kalshi_ws_runtime.get("restart_count", 0)),
+            "ticker_websocket_last_error": kalshi_ws_runtime.get("last_error"),
+            "websocket_heartbeat_age_seconds": round(ws_heartbeat_age, 2) if ws_heartbeat_age is not None else None,
+            "auth_configured": bool(settings.kalshi_key_id and self._private_key is not None),
+        }
+        brti_ws_runtime = self._feed_runtime.get("BRTI Feed Worker", {})
+        brti_rest_runtime = self._feed_runtime.get("BRTI REST Fallback Worker", {})
+        brti_diagnostic_text = f"{brti_detail}; {self.brti_rest_detail}".lower()
+        if "http 401" in brti_diagnostic_text or "http 403" in brti_diagnostic_text or "entitlement" in brti_diagnostic_text:
+            entitlement_state = "ACCESS_DENIED"
+        elif "indexlist does not currently include brti" in brti_diagnostic_text:
+            entitlement_state = "INDEX_UNAVAILABLE"
+        elif "subscription error" in brti_diagnostic_text:
+            entitlement_state = "SUBSCRIPTION_REJECTED"
+        elif self._private_key is None or not settings.kalshi_key_id:
+            entitlement_state = "NOT_CONFIGURED"
+        elif self.brti_status == "LIVE":
+            entitlement_state = "AVAILABLE"
+        else:
+            entitlement_state = "UNCONFIRMED"
+        if "subscription acknowledgement" in brti_diagnostic_text:
+            subscription_state = "AWAITING_ACKNOWLEDGEMENT"
+        elif "subscribed to" in brti_diagnostic_text or "confirmed in" in brti_diagnostic_text:
+            subscription_state = "ACKNOWLEDGED"
+        elif "subscription error" in brti_diagnostic_text:
+            subscription_state = "REJECTED"
+        else:
+            subscription_state = "UNKNOWN"
+        brti_diagnostics = {
+            "authoritative_source": "CF_BENCHMARKS_BRTI",
+            "index_id": "BRTI",
+            "websocket_worker_state": brti_ws_runtime.get("state", "STOPPED"),
+            "websocket_restart_count": int(brti_ws_runtime.get("restart_count", 0)),
+            "websocket_last_error": brti_ws_runtime.get("last_error"),
+            "websocket_detail": self.brti_detail,
+            "subscription_state": subscription_state,
+            "entitlement_state": entitlement_state,
+            "rest_worker_state": brti_rest_runtime.get("state", "STOPPED"),
+            "rest_restart_count": int(brti_rest_runtime.get("restart_count", 0)),
+            "rest_last_error": brti_rest_runtime.get("last_error"),
+            "rest_detail": self.brti_rest_detail,
+            "last_official_tick_epoch": self.last_brti_ts or None,
+            "last_official_tick_age_seconds": round(brti_age, 2) if brti_age is not None else None,
+            "official_tick_fresh": brti_status == "LIVE" and self.brti_status == "LIVE",
+            "auth_configured": bool(settings.kalshi_key_id and self._private_key is not None),
+        }
         statuses = [
             FeedStatus(name="Primary Spot Feed", status=spot_status, last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None, age_seconds=round(spot_age, 2) if spot_age is not None else None, detail=self.active_spot_source),
             FeedStatus(name="Order Book Depth", status=book_status, last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None, age_seconds=round(book_age, 2) if book_age is not None else None, detail=f"{len(self.bids)} bid / {len(self.asks)} ask levels; source={self.last_book_source}"),
-            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else ""))),
-            FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail),
+            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else "")), diagnostics=kalshi_diagnostics),
+            FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail, diagnostics=brti_diagnostics),
         ]
         for name, runtime in self._feed_runtime.items():
             if runtime.get("restart_count", 0) or runtime.get("state") not in (None, "STOPPED"):

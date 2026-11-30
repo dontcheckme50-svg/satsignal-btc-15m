@@ -9,6 +9,11 @@ from app.feeds import MarketDataHub
 from app.multi_exchange import MultiExchangeReference
 
 
+def test_kalshi_and_brti_websocket_idle_recovery_is_bounded():
+    # Detect a silent stream shortly after the five-second freshness gate.
+    assert MarketDataHub.KALSHI_TICKER_IDLE_TIMEOUT_SECONDS == 6.0
+    assert MarketDataHub.BRTI_TICK_IDLE_TIMEOUT_SECONDS == 6.0
+
 def test_brti_live_status_uses_timestamp_age_not_price_equality():
     hub = MarketDataHub()
     now = time.time()
@@ -453,6 +458,40 @@ def test_kalshi_ticker_parser_rejects_crossed_or_invalid_quotes():
 
 
 
+
+def test_official_contract_refresh_and_quote_freshness_are_independent():
+    from types import SimpleNamespace
+    from app.models import ContractInfo
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    hub.kalshi_contract = ContractInfo(
+        ticker="KXBTC15M-INDEPENDENT-CLOCKS",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+    hub.last_kalshi_contract_ts = now
+    hub.last_kalshi_ts = now - 30.0
+
+    # A fresh contract/strike refresh preserves official contract identity,
+    # but stale quote data must still be reported as stale.
+    fake_orchestrator = SimpleNamespace(hub=hub, active_contract=None)
+    resolved = PredictorOrchestrator._resolve_active_contract(
+        fake_orchestrator, now, 90010.0
+    )
+    statuses = {item.name: item.status for item in hub.get_feed_statuses()}
+
+    assert resolved.is_official_kalshi is True
+    assert resolved.ticker == "KXBTC15M-INDEPENDENT-CLOCKS"
+    assert statuses["Kalshi KXBTC15M"] == "STALE"
+
+
 def test_kalshi_websocket_heartbeat_does_not_mask_stale_quote_age(monkeypatch):
     from types import SimpleNamespace
     import app.feeds as feeds
@@ -481,3 +520,160 @@ def test_kalshi_websocket_heartbeat_does_not_mask_stale_quote_age(monkeypatch):
     assert statuses["Kalshi KXBTC15M"].age_seconds == pytest.approx(30.0, abs=0.1)
     assert "WebSocket heartbeat" in statuses["Kalshi KXBTC15M"].detail
     assert statuses["Kalshi Ticker WebSocket Worker"].status == "RUNNING"
+
+
+def test_brti_latest_values_rest_parser_accepts_fresh_official_brtI_payload():
+    now = 1_800_000_000.25
+    payload = {
+        "serverTime": "2027-01-15T08:00:00Z",
+        "error": None,
+        "payload": {
+            "latest_values": {
+                "BRTI": {
+                    "time": 1_800_000_000_000,
+                    "value": "90123.45",
+                }
+            }
+        },
+    }
+
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        payload, now=now
+    ) == (90123.45, 1_800_000_000.0)
+
+
+@pytest.mark.parametrize("item", [
+    {"time": 1_800_000_000_000, "value": "90123.45", "repeatOfPreviousValue": True},
+    {"time": 1_799_999_980_000, "value": "90123.45"},
+    {"time": 1_800_000_000_000, "value": "not-a-price"},
+])
+def test_brti_latest_values_rest_parser_rejects_repeated_stale_or_invalid_values(item):
+    payload = {"payload": {"latest_values": {"BRTI": item}}}
+
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        payload, now=1_800_000_000.25
+    ) is None
+
+
+def test_brti_latest_values_rest_parser_rejects_non_official_or_unexpected_shapes():
+    now = 1_800_000_000.25
+    wrong_index = {
+        "payload": {"latest_values": {"ETHUSD_RTI": {
+            "time": 1_800_000_000_000, "value": "3000"
+        }}}
+    }
+    wrong_shape = {
+        "payload": [{"time": 1_800_000_000_000, "value": "90123.45"}]
+    }
+
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        wrong_index, now=now
+    ) is None
+    assert MarketDataHub._parse_brti_latest_values_payload(
+        wrong_shape, now=now
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_brti_rest_fallback_applies_only_new_official_source_tick(monkeypatch):
+    import app.feeds as feeds
+
+    hub = MarketDataHub()
+    hub._running = True
+    source_ts = time.time() - 0.5
+    calls = []
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    async def poll(_session):
+        calls.append(True)
+        hub._running = False
+        return 90123.45, source_ts, "external-api.kalshi.com", []
+
+    monkeypatch.setattr(feeds.aiohttp, "ClientSession", FakeSession)
+    monkeypatch.setattr(hub, "_poll_official_brti_rest", poll)
+
+    await hub._brti_rest_fallback_loop()
+
+    assert calls == [True]
+    assert hub.brti_status == "LIVE"
+    assert hub.official_brti_price == 90123.45
+    assert hub.last_brti_ts == source_ts
+    assert hub.brti_history[-1] == (source_ts, 90123.45)
+    assert "LIVE via external-api.kalshi.com" in hub.brti_rest_detail
+
+
+def test_kalshi_feed_status_exposes_separate_quote_contract_and_websocket_diagnostics():
+    from app.models import ContractInfo
+
+    hub = MarketDataHub()
+    now = time.time()
+    hub.kalshi_contract = ContractInfo(
+        ticker="KXBTC15M-DIAGNOSTICS",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+    hub.last_kalshi_contract_ts = now
+    hub.last_kalshi_ts = now - 30.0
+    hub.last_kalshi_ws_heartbeat_ts = now - 2.0
+    hub._feed_runtime["Kalshi Ticker WebSocket Worker"].update({
+        "state": "RESTARTING", "restart_count": 4,
+        "last_error": "ticker update timeout",
+    })
+
+    statuses = {item.name: item for item in hub.get_feed_statuses()}
+    kalshi = statuses["Kalshi KXBTC15M"]
+    diagnostics = kalshi.diagnostics
+
+    assert kalshi.status == "STALE"
+    assert diagnostics["active_contract_ticker"] == "KXBTC15M-DIAGNOSTICS"
+    assert diagnostics["quote_snapshot_fresh"] is False
+    assert diagnostics["quote_snapshot_age_seconds"] == pytest.approx(30.0, abs=0.1)
+    assert diagnostics["contract_refresh_age_seconds"] == pytest.approx(0.0, abs=0.1)
+    assert diagnostics["ticker_websocket_worker_state"] == "RESTARTING"
+    assert diagnostics["ticker_websocket_restart_count"] == 4
+    assert diagnostics["ticker_websocket_last_error"] == "ticker update timeout"
+    assert diagnostics["websocket_heartbeat_age_seconds"] == pytest.approx(2.0, abs=0.1)
+
+
+def test_brti_feed_status_exposes_separate_websocket_rest_and_source_freshness_diagnostics():
+    hub = MarketDataHub()
+    now = time.time()
+    hub.brti_status = "STALE"
+    hub.official_brti_price = 90123.45
+    hub.last_brti_ts = now - 30.0
+    hub.brti_detail = "BRTI stream reconnecting: subscription acknowledgement timeout"
+    hub.brti_rest_detail = "no fresh official BRTI: external-api.kalshi.com HTTP 403"
+    hub._feed_runtime["BRTI Feed Worker"].update({
+        "state": "RUNNING", "restart_count": 3, "last_error": "subscription acknowledgement timeout",
+    })
+    hub._feed_runtime["BRTI REST Fallback Worker"].update({
+        "state": "RUNNING", "restart_count": 1, "last_error": None,
+    })
+
+    statuses = {item.name: item for item in hub.get_feed_statuses()}
+    brti = statuses["CF Benchmarks BRTI"]
+    diagnostics = brti.diagnostics
+
+    assert brti.status == "STALE"
+    assert diagnostics["authoritative_source"] == "CF_BENCHMARKS_BRTI"
+    assert diagnostics["index_id"] == "BRTI"
+    assert diagnostics["websocket_worker_state"] == "RUNNING"
+    assert diagnostics["websocket_restart_count"] == 3
+    assert diagnostics["rest_worker_state"] == "RUNNING"
+    assert diagnostics["rest_restart_count"] == 1
+    assert diagnostics["subscription_state"] == "AWAITING_ACKNOWLEDGEMENT"
+    assert diagnostics["entitlement_state"] == "ACCESS_DENIED"
+    assert diagnostics["official_tick_fresh"] is False
+    assert diagnostics["last_official_tick_age_seconds"] == pytest.approx(30.0, abs=0.2)
+    assert "HTTP 403" in diagnostics["rest_detail"]

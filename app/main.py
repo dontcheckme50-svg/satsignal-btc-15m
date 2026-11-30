@@ -432,6 +432,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
       <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are uncalibrated model estimates. Verified Kalshi settlements are recorded separately to measure accuracy and Brier score.</div>
     </div>
+    <div class="card" id="checkpoint-lifecycle">
+      <h3>10m / 7m / 5m Checkpoint Ledger</h3>
+      <div class="rationale">These research checkpoints are recorded separately from the official immutable prediction lock. A 5-minute backup is recorded only when the primary was passed or not confirmed.</div>
+      <div id="checkpoint-scoreboard" class="kv">Waiting for checkpoint records.</div>
+      <div id="checkpoint-records" class="rationale">No checkpoint recorded for this contract yet.</div>
+    </div>
     <div class="card">
       <h3>Order Flow & Microstructure</h3>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--up)">Buying Pressure</span><span id="buy-pct">50%</span></div><div class="bar-track"><div id="buy-bar" class="bar-fill-up" style="width:50%"></div></div></div>
@@ -461,11 +467,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="ar-rationale">Waiting for aligned 15-second aggressor-flow and price-response history.</div>
       <div class="rationale">Hypothesis snapshots vs verified Kalshi settlement: <span id="ar-scored">Awaiting settlements</span></div>
       <div class="rationale">Confirmed reversal snapshots vs verified Kalshi settlement: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
-      <div class="rationale">Research only. Detection uses actual trades and observed spot-price response; order-book imbalance alone cannot trigger an event. Strength/confidence are heuristic scores, not calibrated probabilities. This component does not change UP/DOWN/WAIT or authorize a trade.</div>
+      <div class="rationale">Radar control uses actual trades and observed price response; order-book imbalance alone cannot trigger a reversal. Kalshi YES probability is shown separately and only a fresh, valid, decisive quote can veto a conflicting UP/DOWN verdict. Cross-venue flow uses each fresh venue's normalized 15-second delta as one vote; it never adds raw venue volumes. Provisional leadership, wide spreads, neutral quotes, and weak venue agreement cannot create a direction. Radar never overrides official BRTI, feed-health, or final-settlement safeguards.</div>
       <div class="kv"><span>Dominant aggressor</span><span id="radar-aggressor">WAIT</span></div>
       <div class="kv"><span>Developing leader (early read)</span><span id="radar-developing-leader">WAIT</span></div>
       <div class="kv"><span>Leadership state / early quality</span><span id="radar-leadership-state">NO CLEAR LEADER</span></div>
       <div class="kv"><span>Confirmed market control</span><span id="radar-control">WAIT</span></div>
+      <div class="kv"><span>Kalshi implied UP (YES) probability</span><span id="radar-kalshi-prob">--</span></div>
+      <div class="kv"><span>Kalshi market read / quote spread</span><span id="radar-kalshi-read">--</span></div>
+      <div class="kv"><span>Cross-venue 15s flow consensus</span><span id="radar-cross-venue">WAIT</span></div>
+      <div class="kv"><span>Fresh venues / median delta ratio</span><span id="radar-cross-venue-quality">--</span></div>
       <div class="kv"><span>UP / DOWN control score</span><span id="radar-control-scores">--</span></div>
       <div class="kv"><span>Control margin / sample quality</span><span id="radar-control-quality">--</span></div>
       <div class="rationale" id="radar-control-rationale">Waiting for verified trade flow and price response.</div>
@@ -585,8 +595,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("countdown").textContent = fmtClock(remaining);
     document.getElementById("cp-countdown").textContent = fmtClock(checkpointRemaining);
   }
+  function renderCheckpointPanel(predictions, scoreboard) {
+    const scoreEl = document.getElementById("checkpoint-scoreboard");
+    const recordsEl = document.getElementById("checkpoint-records");
+    const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup", REVERSAL_WARNING:"Reversal Warning"};
+    const scores = Array.isArray(scoreboard) ? scoreboard : [];
+    scoreEl.textContent = scores.length
+      ? scores.map(row => {
+          const accuracy = row.accuracy_pct == null ? "--" : Number(row.accuracy_pct).toFixed(1) + "%";
+          return (labels[row.checkpoint_type] || row.checkpoint_type)
+            + ": " + row.wins + "W / " + row.losses + "L / " + row.passes + " Pass / "
+            + row.pending + " Pending · " + accuracy;
+        }).join(" | ")
+      : "No settled checkpoint history yet.";
+    const rows = Array.isArray(predictions) ? predictions : [];
+    recordsEl.textContent = rows.length
+      ? rows.map(row => {
+          const remaining = Number(row.seconds_remaining);
+          const ageText = Number.isFinite(remaining) ? Math.round(remaining) + "s remaining" : "";
+          return (labels[row.checkpoint_type] || row.checkpoint_type) + ": "
+            + row.signal + " · " + row.status + " · " + ageText
+            + (row.won === true ? " · WON" : row.won === false ? " · LOST" : row.settled ? " · PASS/UNGRADED" : " · PENDING");
+        }).join("\n")
+      : "No checkpoint recorded for this contract yet.";
+  }
   function updateUI(d) {
     if (!d || !d.contract) return;
+    renderCheckpointPanel(d.checkpoint_predictions, d.checkpoint_scoreboard);
     document.getElementById("server-time").textContent = d.server_time_iso;
     contractCloseEpochMs = Number(d.contract.close_timestamp) * 1000;
     contractOpenEpochMs = Number(d.contract.open_timestamp) * 1000;
@@ -727,6 +762,34 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("radar-control-quality").textContent =
       (Number(leadership.control_margin || 0) > 0 ? "+" : "") + Number(leadership.control_margin || 0).toFixed(1)
       + " / " + Math.round(Number(leadership.evidence_quality || 0) * 100) + "%";
+    const kalshiYes = leadership.kalshi_yes_probability;
+    document.getElementById("radar-kalshi-prob").textContent =
+      kalshiYes == null ? "--" : (Number(kalshiYes) * 100).toFixed(1) + "% YES / UP";
+    const kalshiSignal = leadership.kalshi_market_signal || "WAIT";
+    const kalshiStatus = leadership.kalshi_market_status || "UNAVAILABLE";
+    const kalshiSpread = leadership.kalshi_quote_spread;
+    const kalshiReadEl = document.getElementById("radar-kalshi-read");
+    kalshiReadEl.textContent = kalshiSignal + " · " + kalshiStatus
+      + (kalshiSpread == null ? "" : " · " + (Number(kalshiSpread) * 100).toFixed(1) + "¢ spread");
+    kalshiReadEl.className = kalshiSignal === "UP" || kalshiSignal === "DOWN"
+      ? "badge sig-" + kalshiSignal : "badge sig-WAIT";
+    const crossSignal = leadership.cross_venue_signal || "WAIT";
+    const crossStatus = leadership.cross_venue_status || "UNAVAILABLE";
+    const crossCount = Number(leadership.cross_venue_venue_count || 0);
+    const crossAgreement = Number(leadership.cross_venue_agreement_ratio || 0);
+    const crossEl = document.getElementById("radar-cross-venue");
+    crossEl.textContent = crossSignal + " · " + crossStatus
+      + (crossCount ? " · " + crossCount + " venues" : "");
+    crossEl.className = crossSignal === "UP" || crossSignal === "DOWN"
+      ? "badge sig-" + crossSignal : "badge sig-WAIT";
+    const crossMedian = leadership.cross_venue_median_delta_ratio;
+    const crossSources = Array.isArray(leadership.cross_venue_sources)
+      ? leadership.cross_venue_sources.join("/")
+      : "";
+    document.getElementById("radar-cross-venue-quality").textContent =
+      crossCount + " / " + (crossAgreement * 100).toFixed(1) + "%"
+      + (crossMedian == null ? "" : " · median " + (Number(crossMedian) * 100).toFixed(1) + "%")
+      + (crossSources ? " · " + crossSources : "");
     document.getElementById("radar-control-rationale").textContent =
       leadership.rationale || "Waiting for early trade/price evidence; confirmed control remains separate.";
     const winRadar = d.settlement_win_radar || {};
@@ -833,7 +896,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   }
   function renderFeedStatuses(feeds) {
     if (!Array.isArray(feeds)) return;
-    document.getElementById("feeds-list").innerHTML = feeds.map(f => `<div class="kv"><span><i class="feed-dot st-${f.status}"></i>${f.name}</span><span>${f.status} ${f.age_seconds!=null?"("+Number(f.age_seconds).toFixed(1)+"s)":""} — ${f.detail}</span></div>`).join("");
+    document.getElementById("feeds-list").innerHTML = feeds.map(f => {
+      const d = f.diagnostics || {};
+      const kalshiLine = f.name === "Kalshi KXBTC15M"
+        ? `<small class="muted">quote snapshot ${d.quote_snapshot_age_seconds == null ? "never" : Number(d.quote_snapshot_age_seconds).toFixed(1)+"s"} · contract refresh ${d.contract_refresh_age_seconds == null ? "never" : Number(d.contract_refresh_age_seconds).toFixed(1)+"s"} · ticker WS ${d.ticker_websocket_worker_state || "UNKNOWN"} · heartbeat ${d.websocket_heartbeat_age_seconds == null ? "never" : Number(d.websocket_heartbeat_age_seconds).toFixed(1)+"s"} · WS restarts ${d.ticker_websocket_restart_count ?? 0}</small>`
+        : "";
+      const brtiLine = f.name === "CF Benchmarks BRTI"
+        ? `<small class="muted">WS ${d.websocket_worker_state || "UNKNOWN"} · subscription ${d.subscription_state || "UNKNOWN"} · entitlement ${d.entitlement_state || "UNKNOWN"} · REST ${d.rest_worker_state || "UNKNOWN"} · official tick ${d.last_official_tick_age_seconds == null ? "never" : Number(d.last_official_tick_age_seconds).toFixed(1)+"s"} old · WS restarts ${d.websocket_restart_count ?? 0} · REST restarts ${d.rest_restart_count ?? 0}</small>`
+        : "";
+      return `<div class="kv"><span><i class="feed-dot st-${f.status}"></i>${f.name}</span><span>${f.status} ${f.age_seconds!=null?"("+Number(f.age_seconds).toFixed(1)+"s)":""} — ${f.detail}${kalshiLine}${brtiLine}</span></div>`;
+    }).join("");
   }
   // Feed telemetry must refresh independently of prediction snapshots. If spot
   // data stops, the last websocket snapshot may remain unchanged while these
