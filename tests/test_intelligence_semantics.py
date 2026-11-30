@@ -4,6 +4,7 @@ from app.intelligence import (
     direction_from_probability,
     direction_from_score,
     has_opposing_directional_votes,
+    is_usable_evidence_family,
     opposes,
 )
 from app.models import Signal
@@ -143,3 +144,42 @@ def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vo
     assert stale_book_metrics.evidence_families["passive_liquidity"].quality == 0.0
     # Family diagnostics are observational only in this stage.
     assert metrics.signal == direction_from_score(metrics.raw_score, 18.0)
+
+
+def test_evidence_family_validation_rejects_stale_future_and_cross_contract_data():
+    from app.intelligence import build_evidence_family
+
+    family = build_evidence_family(
+        contract_ticker="KXBTC15M-CURRENT",
+        evaluated_at=1000.0,
+        age_seconds=0.5,
+        horizon_seconds=60.0,
+        score=0.4,
+        quality=0.9,
+        source="spot_trade_tape",
+        independence_group="AGGRESSOR_FLOW",
+        components=["buy_sell_pressure_60s"],
+    )
+    common = {
+        "contract_ticker": "KXBTC15M-CURRENT",
+        "now": 1001.0,
+        "max_snapshot_age_seconds": 2.0,
+        "max_source_age_seconds": 1.0,
+        "min_quality": 0.5,
+    }
+    assert is_usable_evidence_family(family, **common)
+    assert not is_usable_evidence_family(
+        family, **{**common, "contract_ticker": "KXBTC15M-PREVIOUS"}
+    )
+    assert not is_usable_evidence_family(
+        family, **{**common, "now": 1003.0}
+    )
+    assert not is_usable_evidence_family(
+        family, **{**common, "now": 999.0}
+    )
+    assert not is_usable_evidence_family(
+        family, **{**common, "max_source_age_seconds": 0.1}
+    )
+    assert not is_usable_evidence_family(
+        family, **{**common, "min_quality": 0.95}
+    )
