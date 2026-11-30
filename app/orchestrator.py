@@ -1052,7 +1052,9 @@ class PredictorOrchestrator:
             try:
                 # The prediction cycle is isolated: one exception must not terminate
                 # the long-lived background worker.
-                snap = self.evaluate_once(now=cycle_started)
+                # Prediction evaluation performs synchronous PostgreSQL work. Keep it off the
+                # asyncio event loop so HTTP endpoints and feed workers remain responsive.
+                snap = await asyncio.to_thread(self.evaluate_once, now=cycle_started)
                 cycle_finished = time.time()
                 self.last_cycle_duration_sec = round(cycle_finished - cycle_started, 4)
                 # A cycle without usable live market data is not a successful
@@ -1079,9 +1081,16 @@ class PredictorOrchestrator:
                     self.last_execution_error = f"{type(exc).__name__}: {exc}"
                     logger.exception("SATSignal execution evaluation failed; prediction worker continues")
                 try:
-                    snap.scoreboard = self.ledger.get_scoreboard()
-                    snap.recent_predictions = self.ledger.get_recent_predictions(limit=20)
-                    snap.recent_trades = self.ledger.get_recent_trades(limit=15)
+                    # These ledger reads can block on PostgreSQL too; do not run them
+                    # on the event loop after the evaluation has completed.
+                    scoreboard, recent_predictions, recent_trades = await asyncio.gather(
+                        asyncio.to_thread(self.ledger.get_scoreboard),
+                        asyncio.to_thread(self.ledger.get_recent_predictions, limit=20),
+                        asyncio.to_thread(self.ledger.get_recent_trades, limit=15),
+                    )
+                    snap.scoreboard = scoreboard
+                    snap.recent_predictions = recent_predictions
+                    snap.recent_trades = recent_trades
                 except Exception:
                     logger.exception("Could not refresh scoreboard/history for snapshot")
                 for cb in list(self._listeners):
