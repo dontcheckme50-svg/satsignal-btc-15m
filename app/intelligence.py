@@ -4,7 +4,7 @@ These helpers define direction, neutrality, and evidence quality consistently.
 They intentionally do not assign predictive weights or create a seventh vote.
 """
 import math
-from typing import Iterable
+from typing import Iterable, Optional
 
 from app.models import Signal
 
@@ -28,8 +28,8 @@ def build_evidence_family(
     safe_score = max(-1.0, min(1.0, safe_score))
     safe_time = float(evaluated_at) if math.isfinite(float(evaluated_at)) else 0.0
     safe_age = (
-        max(0.0, float(age_seconds))
-        if age_seconds is not None and math.isfinite(float(age_seconds)) else None
+        float(age_seconds)
+        if age_seconds is not None and math.isfinite(float(age_seconds)) and float(age_seconds) >= 0.0 else None
     )
     safe_horizon = max(0.0, float(horizon_seconds)) if math.isfinite(float(horizon_seconds)) else 0.0
     safe_quality = clamp_quality(quality)
