@@ -1147,3 +1147,40 @@ def test_early_engine_groups_correlated_inputs_into_shared_families():
     assert first.up_prob == second.up_prob
     assert first.down_prob == second.down_prob
     assert first.signal == second.signal
+
+
+def test_evidence_and_early_use_matching_family_weights_before_safety_modifiers():
+    from app.engines import EvidenceEngine, EarlyPredictionEngine, WeaknessEngine
+    from app.models import ContractInfo
+
+    now = 1000.0
+    c = ContractInfo(
+        ticker="KXBTC15M-FAMILY-ALIGN",
+        strike_price=100.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=700.0,
+        close_timestamp=1600.0,
+        seconds_remaining=600.0,
+        checkpoint_seconds_remaining=300.0,
+        is_official_kalshi=True,
+    )
+    trades = [
+        (999.0 + i * 0.1, 100.60, 0.02, False)
+        for i in range(10)
+    ]
+    bars = [(940 + i, 100.0 + i * 0.01, 0.01) for i in range(61)]
+    bids = [(100.59, 3.0), (100.58, 2.0)]
+    asks = [(100.61, 1.0), (100.62, 1.0)]
+
+    ev = EvidenceEngine().analyze(
+        now, 100.60, c, trades, bars, bids, asks,
+        book_age_sec=0.1, book_source_matches=True,
+    )
+    weak = WeaknessEngine().analyze(
+        ev, spot_age_sec=0.1, book_age_sec=0.1,
+        book_source_matches=True, require_official_brti=False,
+    )
+    early = EarlyPredictionEngine().analyze(ev, weak, c)
+
+    assert ev.signal == Signal.UP
+    assert early.signal == ev.signal
