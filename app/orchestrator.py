@@ -535,7 +535,7 @@ class PredictorOrchestrator:
         )
         evidence_bids = list(market_state["bids"]) if book_fresh else []
         evidence_asks = list(market_state["asks"]) if book_fresh else []
-        multi_reference = self.hub.get_multi_exchange_snapshot(now=ts)
+        multi_reference = self.hub.get_multi_exchange_snapshot(now=ts, market_state=market_state)
         multi_reference["strike_price"] = new_contract.strike_price
         reference_price = multi_reference.get("reference_price")
         multi_reference["reference_vs_strike_bps"] = (
