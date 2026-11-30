@@ -69,6 +69,8 @@ def test_engine_backtest_scores_wait_probabilities_but_not_directional_accuracy(
                      outcome="DOWN", final_signal="WAIT", final_up=0.55),
         _observation("KXBTC15M-B", 1940.0, 2000.0, 60.0,
                      outcome="UP", final_signal="UP", final_up=0.8),
+        _observation("KXBTC15M-C", 2940.0, 3000.0, 60.0,
+                     outcome="DOWN", final_signal="DOWN", final_up=0.2),
     ]
     report = evaluate_engine_observations(rows)
     train = report["models"]["train"]["final"]
