@@ -11,8 +11,10 @@ from app.multi_exchange import MultiExchangeReference
 
 def test_kalshi_and_brti_websocket_idle_recovery_is_bounded():
     # Detect a silent stream shortly after the five-second freshness gate.
-    assert MarketDataHub.KALSHI_TICKER_IDLE_TIMEOUT_SECONDS == 6.0
-    assert MarketDataHub.BRTI_TICK_IDLE_TIMEOUT_SECONDS == 6.0
+    assert MarketDataHub.KALSHI_TICKER_IDLE_TIMEOUT_SECONDS == 20.0
+    assert MarketDataHub.KALSHI_TICKER_IDLE_TIMEOUT_SECONDS > 15.0  # WebSocket heartbeat interval
+    assert MarketDataHub.BRTI_TICK_IDLE_TIMEOUT_SECONDS == 20.0
+    assert MarketDataHub.BRTI_TICK_IDLE_TIMEOUT_SECONDS > 15.0  # WebSocket heartbeat interval
 
 def test_brti_live_status_uses_timestamp_age_not_price_equality():
     hub = MarketDataHub()
