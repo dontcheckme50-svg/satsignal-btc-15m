@@ -40,10 +40,14 @@ class _LeadershipEngine:
 
 def _diagnostic_orchestrator(absorption_error=None, leadership_error=None):
     orchestrator = object.__new__(PredictorOrchestrator)
-    orchestrator.hub = SimpleNamespace(trades=deque(
+    hub = SimpleNamespace(trades=deque(
         [(ts, 100000.0, 0.01, False) for ts in range(960, 1001)],
         maxlen=50000,
     ))
+    # Match the production snapshot interface while keeping this lightweight
+    # diagnostic fixture independent of MarketDataHub and its database setup.
+    hub.snapshot_trade_history = lambda: list(hub.trades)
+    orchestrator.hub = hub
     orchestrator.absorption_reversal_engine = _AbsorptionEngine(absorption_error)
     orchestrator.radar_leadership_engine = _LeadershipEngine(leadership_error)
     orchestrator.radar_absorption_errors = 0
