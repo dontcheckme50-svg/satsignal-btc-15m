@@ -296,43 +296,47 @@ class MarketDataHub:
         return base64.b64encode(sig).decode("utf-8")
 
     def mark_trade_stream_connected(self, source: str, now: Optional[float] = None) -> None:
-        self.trade_stream_source = str(source or "NONE")
-        self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
-        # Only Binance aggregate-trade IDs are used as a strict sequence
-        # integrity check. Coinbase fallback remains usable market data,
-        # but is not labelled as fully verified contract CVD history.
-        self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
-        self._last_binance_aggregate_trade_id = None
-        self._first_binance_aggregate_trade_ts = None
-
-    def mark_trade_stream_incomplete(self, source: str) -> None:
-        if self.trade_stream_source == source:
-            self.trade_stream_integrity_ok = False
-
-    def observe_binance_aggregate_trade_id(self, trade_id, trade_ts: Optional[float] = None) -> bool:
-        if isinstance(trade_id, bool) or not isinstance(trade_id, int) or trade_id < 0:
-            self.mark_trade_stream_incomplete("BINANCE_SPOT")
-            return False
-        previous = self._last_binance_aggregate_trade_id
-        if previous is not None and trade_id != previous + 1:
-            self.mark_trade_stream_incomplete("BINANCE_SPOT")
-        self._last_binance_aggregate_trade_id = trade_id
-        if self._first_binance_aggregate_trade_ts is None and trade_ts is not None:
-            try:
-                candidate = float(trade_ts)
-            except (TypeError, ValueError, OverflowError):
-                candidate = None
-            if candidate is not None and math.isfinite(candidate) and candidate > 0:
-                self._first_binance_aggregate_trade_ts = candidate
-        return self.trade_stream_integrity_ok
-
-    def mark_trade_stream_disconnected(self, source: str) -> None:
-        if self.trade_stream_source == source:
-            self.trade_stream_source = "NONE"
-            self.trade_stream_connected_since_ts = None
-            self.trade_stream_integrity_ok = False
+        with self._history_lock:
+            self.trade_stream_source = str(source or "NONE")
+            self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
+            # Only Binance aggregate-trade IDs are used as a strict sequence
+            # integrity check. Coinbase fallback remains usable market data,
+            # but is not labelled as fully verified contract CVD history.
+            self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
             self._last_binance_aggregate_trade_id = None
             self._first_binance_aggregate_trade_ts = None
+
+    def mark_trade_stream_incomplete(self, source: str) -> None:
+        with self._history_lock:
+            if self.trade_stream_source == source:
+                self.trade_stream_integrity_ok = False
+
+    def observe_binance_aggregate_trade_id(self, trade_id, trade_ts: Optional[float] = None) -> bool:
+        with self._history_lock:
+            if isinstance(trade_id, bool) or not isinstance(trade_id, int) or trade_id < 0:
+                self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                return False
+            previous = self._last_binance_aggregate_trade_id
+            if previous is not None and trade_id != previous + 1:
+                self.mark_trade_stream_incomplete("BINANCE_SPOT")
+            self._last_binance_aggregate_trade_id = trade_id
+            if self._first_binance_aggregate_trade_ts is None and trade_ts is not None:
+                try:
+                    candidate = float(trade_ts)
+                except (TypeError, ValueError, OverflowError):
+                    candidate = None
+                if candidate is not None and math.isfinite(candidate) and candidate > 0:
+                    self._first_binance_aggregate_trade_ts = candidate
+            return self.trade_stream_integrity_ok
+
+    def mark_trade_stream_disconnected(self, source: str) -> None:
+        with self._history_lock:
+            if self.trade_stream_source == source:
+                self.trade_stream_source = "NONE"
+                self.trade_stream_connected_since_ts = None
+                self.trade_stream_integrity_ok = False
+                self._last_binance_aggregate_trade_id = None
+                self._first_binance_aggregate_trade_ts = None
 
     def is_trade_flow_window_complete(
         self, window_seconds: float = 60.0, now: Optional[float] = None,
