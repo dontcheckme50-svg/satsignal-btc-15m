@@ -743,21 +743,24 @@ class MarketDataHub:
             return None
         return value, source_ts
 
-    def get_multi_exchange_snapshot(self, now: Optional[float] = None) -> dict:
+    def get_multi_exchange_snapshot(
+        self, now: Optional[float] = None, market_state: Optional[dict] = None
+    ) -> dict:
         now = time.time() if now is None else float(now)
+        state = market_state if market_state is not None else self.snapshot_market_state()
         snapshot = self.multi_exchange.get_snapshot(now)
-        spot_age = safe_age_seconds(self.last_spot_ts, now)
-        brti_age = safe_age_seconds(self.last_brti_ts, now)
+        spot_age = safe_age_seconds(state["last_spot_ts"], now)
+        brti_age = safe_age_seconds(state["last_brti_ts"], now)
         spot_fresh = spot_age is not None and spot_age <= settings.stale_feed_threshold_sec
         brti_fresh = (
-            self.brti_status == "LIVE"
+            state["brti_status"] == "LIVE"
             and brti_age is not None
             and brti_age <= settings.stale_feed_threshold_sec
         )
-        snapshot["primary_spot_price"] = self.live_price if spot_fresh else None
-        snapshot["primary_spot_source"] = self.active_spot_source
+        snapshot["primary_spot_price"] = state["live_price"] if spot_fresh else None
+        snapshot["primary_spot_source"] = state["active_spot_source"]
         snapshot["primary_spot_age_seconds"] = round(spot_age, 3) if spot_age is not None else None
-        snapshot["official_brti_price"] = self.official_brti_price if brti_fresh else None
+        snapshot["official_brti_price"] = state["official_brti_price"] if brti_fresh else None
         snapshot["official_brti_age_seconds"] = round(brti_age, 3) if brti_age is not None else None
         reference_price = snapshot.get("reference_price")
         primary_price = snapshot["primary_spot_price"]
