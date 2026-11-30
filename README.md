@@ -99,3 +99,6 @@ $env:TEST_DATABASE_URL = "postgresql://USER:PASSWORD@TEST-HOST:PORT/postgres?ssl
 
 ### Contract countdown
 The dashboard countdown uses the active contract's absolute `close_timestamp`, a millisecond server-time sync, and a monotonic browser clock. Clock sync is independent of prediction snapshots and the timer refreshes locally four times per second. The synthetic fallback window is aligned to exact UTC 900-second (15-minute) boundaries. The checkpoint timer is derived from the contract open timestamp and the configured 180-second interval.
+
+
+Checkpoint persistence and settlement tables are included in the disposable PostgreSQL test fixture cleanup so each regression test starts from an isolated ledger state.
