@@ -273,9 +273,19 @@ class PredictionLedger:
         try:
             with self._connection() as conn:
                 conn.execute("SELECT 1").fetchone()
-                counts = {}
-                for table in ("predictions", "prediction_observations", "checkpoint_predictions", "absorption_reversal_observations", "settlement_win_radar_observations", "forecast_locks", "trades", "multi_exchange_reference"):
-                    counts[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+                # Keep exact row counts, but fetch them in one round trip rather
+                # than issuing eight sequential COUNT queries over the network.
+                count_rows = conn.execute(
+                    """SELECT 'predictions' AS table_name, COUNT(*) AS row_count FROM predictions
+                       UNION ALL SELECT 'prediction_observations', COUNT(*) FROM prediction_observations
+                       UNION ALL SELECT 'checkpoint_predictions', COUNT(*) FROM checkpoint_predictions
+                       UNION ALL SELECT 'absorption_reversal_observations', COUNT(*) FROM absorption_reversal_observations
+                       UNION ALL SELECT 'settlement_win_radar_observations', COUNT(*) FROM settlement_win_radar_observations
+                       UNION ALL SELECT 'forecast_locks', COUNT(*) FROM forecast_locks
+                       UNION ALL SELECT 'trades', COUNT(*) FROM trades
+                       UNION ALL SELECT 'multi_exchange_reference', COUNT(*) FROM multi_exchange_reference"""
+                ).fetchall()
+                counts = {row["table_name"]: int(row["row_count"]) for row in count_rows}
             return {
                 "status": "HEALTHY",
                 "storage_type": "POSTGRESQL",
