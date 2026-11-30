@@ -186,6 +186,8 @@ class RegimeReport(BaseModel):
     chop_index: float
     min_confidence_required: float
     explanation: str
+    # Source-specific reliability carried forward from Engine B; descriptive only.
+    family_quality: Dict[str, float] = Field(default_factory=dict)
 
 class EarlyPredictionReport(BaseModel):
     active_window: bool
