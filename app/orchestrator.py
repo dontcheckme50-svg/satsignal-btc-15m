@@ -1084,7 +1084,6 @@ class PredictorOrchestrator:
             or getattr(self, "last_checkpoint_error", None)
             or cycle_age is None
             or cycle_age > 5.0
-            or integrity_guard["status"] != "HEALTHY"
         ):
             health = "DEGRADED"
         else:
