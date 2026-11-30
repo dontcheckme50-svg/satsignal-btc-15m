@@ -458,6 +458,40 @@ def test_kalshi_ticker_parser_rejects_crossed_or_invalid_quotes():
 
 
 
+
+def test_official_contract_refresh_and_quote_freshness_are_independent():
+    from types import SimpleNamespace
+    from app.models import ContractInfo
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    hub = MarketDataHub()
+    hub.kalshi_contract = ContractInfo(
+        ticker="KXBTC15M-INDEPENDENT-CLOCKS",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+    hub.last_kalshi_contract_ts = now
+    hub.last_kalshi_ts = now - 30.0
+
+    # A fresh contract/strike refresh preserves official contract identity,
+    # but stale quote data must still be reported as stale.
+    fake_orchestrator = SimpleNamespace(hub=hub, active_contract=None)
+    resolved = PredictorOrchestrator._resolve_active_contract(
+        fake_orchestrator, now, 90010.0
+    )
+    statuses = {item.name: item.status for item in hub.get_feed_statuses()}
+
+    assert resolved.is_official_kalshi is True
+    assert resolved.ticker == "KXBTC15M-INDEPENDENT-CLOCKS"
+    assert statuses["Kalshi KXBTC15M"] == "STALE"
+
+
 def test_kalshi_websocket_heartbeat_does_not_mask_stale_quote_age(monkeypatch):
     from types import SimpleNamespace
     import app.feeds as feeds
