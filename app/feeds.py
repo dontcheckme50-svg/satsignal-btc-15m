@@ -1554,15 +1554,6 @@ class MarketDataHub:
             book_status = "SOURCE_MISMATCH"
         kalshi_status, kalshi_age = status_for(self.last_kalshi_ts)
         ws_heartbeat_age = safe_age_seconds(self.last_kalshi_ws_heartbeat_ts, now)
-        if (
-            kalshi_status != "LIVE"
-            and ws_heartbeat_age is not None
-            and ws_heartbeat_age <= 25.0
-            and self.kalshi_contract is not None
-            and self.kalshi_contract.is_official_kalshi
-            and self.kalshi_contract.close_timestamp > now
-        ):
-            kalshi_status, kalshi_age = "LIVE", ws_heartbeat_age
         if kalshi_status == "LIVE" and (self.kalshi_contract is None or self.kalshi_contract.close_timestamp <= now):
             kalshi_status = "UNAVAILABLE"
         brti_status, brti_age = status_for(self.last_brti_ts)
