@@ -119,5 +119,27 @@ def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vo
     assert "contract_cvd" not in families["aggressive_flow"].components
     assert families["official_settlement_location"].source == "CF_BENCHMARKS_BRTI"
     assert families["official_settlement_location"].quality == 0.0
+    assert families["passive_liquidity"].quality == 1.0
+    assert families["passive_liquidity"].age_seconds == 0.1
+    assert families["aggressive_flow"].age_seconds == 45.0
+    assert families["official_settlement_location"].age_seconds is None
+
+    # A stale/mismatched book must not be advertised as reliable liquidity.
+    stale_book_metrics = EvidenceEngine().analyze(
+        now=now,
+        live_price=100.60,
+        contract=contract,
+        trades=trades,
+        bars_1s=bars,
+        bids=[(100.59, 3.0), (100.58, 2.0)],
+        asks=[(100.61, 1.0), (100.62, 1.0)],
+        official_brti_price=None,
+        official_brti_age_sec=None,
+        cvd_history_complete=False,
+        trade_flow_history_complete=True,
+        book_age_sec=0.1,
+        book_source_matches=False,
+    )
+    assert stale_book_metrics.evidence_families["passive_liquidity"].quality == 0.0
     # Family diagnostics are observational only in this stage.
     assert metrics.signal == direction_from_score(metrics.raw_score, 18.0)
