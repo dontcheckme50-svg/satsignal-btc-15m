@@ -382,7 +382,7 @@ def test_fresh_cross_venue_conflict_withholds_otherwise_directional_verdict():
     final = _decide(cross_venue_opposes)
 
     assert final.signal == Signal.WAIT
-    assert final.agreement_status == "CONFLICTED"
+    assert final.agreement_status == "CONTROL_CONFLICT"
     assert "Fresh cross-venue 15s flow consensus is DOWN" in final.rationale
 
 
