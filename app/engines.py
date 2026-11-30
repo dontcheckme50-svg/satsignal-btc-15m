@@ -1126,7 +1126,7 @@ class FinalDecisionEngine:
 
         forecast_signal = forecast.signal if forecast is not None else Signal.WAIT
         # Radar is a conservative control check, not another independent score.
-        # Only a READY, adequate-quality confirmed-control report participates.
+        # Only a READY, adequate-quality confirmed absorption reversal participates.
         # A provisional leader or unconfirmed absorption must never veto a
         # directional vote or create one on its own.
         radar_signal = Signal.WAIT
