@@ -141,7 +141,8 @@ class MarketDataHub:
         # can reject book data that does not match the active spot feed.
         self.last_book_source: str = "NONE"
         self.kalshi_contract: Optional[ContractInfo] = None
-        self.last_kalshi_ts: float = 0.0
+        self.last_kalshi_ts: float = 0.0  # Latest quote snapshot/ticker source timestamp.
+        self.last_kalshi_contract_ts: float = 0.0  # Latest official market/strike refresh receipt time.
         self.last_kalshi_ws_heartbeat_ts: float = 0.0
         self.kalshi_status_detail: str = "Initializing..."
         self.official_brti_price: Optional[float] = None
@@ -941,7 +942,8 @@ class MarketDataHub:
                                             continue
                                         candidates.append((close_ts, open_ts, strike, market))
 
-                                    self.last_kalshi_ts = now
+                                    self.last_kalshi_contract_ts = now
+                                    self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
                                     if candidates:
                                         close_ts, open_ts, strike, market = min(
                                             candidates, key=lambda item: item[0]
