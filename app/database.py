@@ -1558,6 +1558,29 @@ class PredictionLedger:
         return weights
 
 
+    def get_engine_observation_backtest_rows(self) -> List[dict]:
+        """Load only observations attached to verified, settled official contracts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, p.actual_outcome, p.settlement_source,
+                          p.settled, p.strike_price AS locked_strike_price
+                   FROM prediction_observations o
+                   INNER JOIN predictions p
+                     ON p.contract_ticker = o.contract_ticker
+                    AND p.is_official_lock = 1
+                   WHERE p.settled = 1
+                     AND p.settlement_source = 'KALSHI_VERIFIED'
+                     AND p.actual_outcome IN ('UP', 'DOWN')
+                   ORDER BY p.epoch_ts ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            result.append(item)
+        return result
+
     def get_settlement_win_radar_backtest_rows(self) -> List[dict]:
         """Return compact settled snapshots for offline evaluation; no live data."""
         with self._connection() as conn:
