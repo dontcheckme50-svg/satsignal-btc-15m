@@ -68,7 +68,7 @@ def test_checkpoint_lifecycle_records_10m_7m_and_conditional_5m_once():
     contract = _contract(600.0)
 
     orchestrator._update_checkpoint_lifecycle(contract, FakeFinal(Signal.UP), _radar(), _evidence(), 1000.0, True)
-    orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 420.0}), FakeFinal(Signal.UP), _radar(), _evidence(), 1180.0, True)
+    orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 420.0}), FakeFinal(Signal.DOWN), _radar(), _evidence(), 1180.0, True)
     orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 300.0}), FakeFinal(Signal.DOWN), _radar(), _evidence(), 1300.0, True)
 
     rows = {kind: row for (_ticker, kind), row in orchestrator.ledger.rows.items()}
