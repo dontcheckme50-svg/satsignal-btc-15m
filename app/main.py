@@ -898,10 +898,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     if (!Array.isArray(feeds)) return;
     document.getElementById("feeds-list").innerHTML = feeds.map(f => {
       const d = f.diagnostics || {};
+      const kalshiLine = f.name === "Kalshi KXBTC15M"
+        ? `<small class="muted">quote snapshot ${d.quote_snapshot_age_seconds == null ? "never" : Number(d.quote_snapshot_age_seconds).toFixed(1)+"s"} · contract refresh ${d.contract_refresh_age_seconds == null ? "never" : Number(d.contract_refresh_age_seconds).toFixed(1)+"s"} · ticker WS ${d.ticker_websocket_worker_state || "UNKNOWN"} · heartbeat ${d.websocket_heartbeat_age_seconds == null ? "never" : Number(d.websocket_heartbeat_age_seconds).toFixed(1)+"s"} · WS restarts ${d.ticker_websocket_restart_count ?? 0}</small>`
+        : "";
       const brtiLine = f.name === "CF Benchmarks BRTI"
         ? `<small class="muted">WS ${d.websocket_worker_state || "UNKNOWN"} · subscription ${d.subscription_state || "UNKNOWN"} · entitlement ${d.entitlement_state || "UNKNOWN"} · REST ${d.rest_worker_state || "UNKNOWN"} · official tick ${d.last_official_tick_age_seconds == null ? "never" : Number(d.last_official_tick_age_seconds).toFixed(1)+"s"} old · WS restarts ${d.websocket_restart_count ?? 0} · REST restarts ${d.rest_restart_count ?? 0}</small>`
         : "";
-      return `<div class="kv"><span><i class="feed-dot st-${f.status}"></i>${f.name}</span><span>${f.status} ${f.age_seconds!=null?"("+Number(f.age_seconds).toFixed(1)+"s)":""} — ${f.detail}${brtiLine}</span></div>`;
+      return `<div class="kv"><span><i class="feed-dot st-${f.status}"></i>${f.name}</span><span>${f.status} ${f.age_seconds!=null?"("+Number(f.age_seconds).toFixed(1)+"s)":""} — ${f.detail}${kalshiLine}${brtiLine}</span></div>`;
     }).join("");
   }
   // Feed telemetry must refresh independently of prediction snapshots. If spot
