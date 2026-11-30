@@ -525,9 +525,12 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
         "context": {
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
             "forecast_uses_model_signal_not_arbiter_overwritten_display_signal": True,
-            "probability_brier_is_contract_balanced": True,
+            "probability_brier_and_log_loss_are_contract_balanced": True,
+            "calibration_bins_are_snapshot_weighted_descriptive_diagnostics": True,
         },
         "limitations": [
+            "Repeated 30-second snapshots within a contract are correlated and are not independent samples.",
+            "Calibration-bin gaps are descriptive; use contract-balanced Brier/log-loss and holdout results for model comparisons.",
             "Only persisted snapshots attached to verified official settlements are scored.",
             "This is not a raw-tick replay and cannot recreate observations that were never stored.",
             "Older observations without a persisted raw Engine F model vote are excluded from Engine F metrics.",
