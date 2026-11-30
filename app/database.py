@@ -1003,11 +1003,11 @@ class PredictionLedger:
                        ), 0) AS confirmed_reversals_correct,
                        COUNT(*) FILTER (
                            WHERE settled = 1 AND direction_correct IS NOT NULL
-                             AND settlement_source <> 'KALSHI_VERIFIED'
+                             AND settlement_source IS DISTINCT FROM 'KALSHI_VERIFIED'
                        ) AS price_proxy_scored,
                        COALESCE(SUM(direction_correct) FILTER (
                            WHERE settled = 1 AND direction_correct IS NOT NULL
-                             AND settlement_source <> 'KALSHI_VERIFIED'
+                             AND settlement_source IS DISTINCT FROM 'KALSHI_VERIFIED'
                        ), 0) AS price_proxy_correct
                    FROM absorption_reversal_observations"""
             ).fetchone()
