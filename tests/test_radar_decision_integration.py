@@ -170,3 +170,82 @@ def test_orchestrator_supplies_live_radar_report_to_final_engine(monkeypatch):
 
     assert snapshot is not None
     assert captured["radar_leadership"] is leadership
+
+
+
+def test_kalshi_yes_quote_is_read_as_market_implied_up_probability():
+    from app.engines import RadarLeadershipEngine
+    from app.models import AbsorptionReversalReport
+
+    evidence, _weakness, _regime, _early, contract, _forecast = _inputs()
+    absorption = AbsorptionReversalReport(status="INSUFFICIENT_HISTORY")
+
+    up = RadarLeadershipEngine().analyze(
+        evidence, absorption, contract.model_copy(update={
+            "yes_bid_dollars": 0.68, "yes_ask_dollars": 0.72,
+        }),
+    )
+    down = RadarLeadershipEngine().analyze(
+        evidence, absorption, contract.model_copy(update={
+            "yes_bid_dollars": 0.28, "yes_ask_dollars": 0.32,
+        }),
+    )
+    neutral = RadarLeadershipEngine().analyze(
+        evidence, absorption, contract.model_copy(update={
+            "yes_bid_dollars": 0.48, "yes_ask_dollars": 0.52,
+        }),
+    )
+
+    assert up.kalshi_market_status == "READY"
+    assert up.kalshi_yes_probability == 0.70
+    assert up.kalshi_market_signal == Signal.UP
+    assert down.kalshi_market_signal == Signal.DOWN
+    assert neutral.kalshi_market_signal == Signal.WAIT
+
+
+def test_wide_or_missing_kalshi_quotes_are_not_used_as_market_direction():
+    from app.engines import RadarLeadershipEngine
+    from app.models import AbsorptionReversalReport
+
+    evidence, _weakness, _regime, _early, contract, _forecast = _inputs()
+    absorption = AbsorptionReversalReport(status="INSUFFICIENT_HISTORY")
+    wide = RadarLeadershipEngine().analyze(
+        evidence, absorption, contract.model_copy(update={
+            "yes_bid_dollars": 0.20, "yes_ask_dollars": 0.70,
+        }),
+    )
+    missing = RadarLeadershipEngine().analyze(evidence, absorption, contract)
+
+    assert wide.kalshi_market_status == "WIDE_SPREAD"
+    assert wide.kalshi_market_signal == Signal.WAIT
+    assert missing.kalshi_market_status == "UNAVAILABLE"
+    assert missing.kalshi_market_signal == Signal.WAIT
+
+
+def test_fresh_kalshi_market_conflict_withholds_otherwise_directional_verdict():
+    market_opposes = RadarLeadershipReport(
+        kalshi_market_status="READY",
+        kalshi_market_signal=Signal.DOWN,
+        kalshi_yes_probability=0.30,
+        kalshi_quote_spread=0.04,
+    )
+
+    final = _decide(market_opposes)
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "CONFLICTED"
+    assert "Fresh Kalshi YES quote implies DOWN" in final.rationale
+
+
+def test_aligned_kalshi_market_read_is_included_in_final_consensus():
+    market_agrees = RadarLeadershipReport(
+        kalshi_market_status="READY",
+        kalshi_market_signal=Signal.UP,
+        kalshi_yes_probability=0.70,
+        kalshi_quote_spread=0.04,
+    )
+
+    final = _decide(market_agrees)
+
+    assert final.signal == Signal.UP
+    assert "fresh Kalshi Market" in final.agreement_details[0]
