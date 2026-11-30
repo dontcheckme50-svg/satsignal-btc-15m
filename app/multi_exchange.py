@@ -258,7 +258,7 @@ class MultiExchangeReference:
 
     @staticmethod
     def _coinbase_subscription_confirmed(message: dict) -> bool:
-        """Return true only after Coinbase confirms level2, matches, and heartbeat for BTC-USD."""
+        """Return true only after Coinbase confirms public level2_batch, matches, and heartbeat for BTC-USD."""
         if not isinstance(message, dict) or message.get("type") != "subscriptions":
             return False
         channels = message.get("channels")
@@ -270,7 +270,7 @@ class MultiExchangeReference:
             if not isinstance(product_ids, list) or "BTC-USD" not in product_ids:
                 continue
             confirmed.add(channel.get("name"))
-        return {"level2", "matches", "heartbeat"}.issubset(confirmed)
+        return {"level2_batch", "matches", "heartbeat"}.issubset(confirmed)
 
     @staticmethod
     def _coinbase_aggressor_side(maker_side: str) -> str:
@@ -352,13 +352,13 @@ class MultiExchangeReference:
 
     async def _coinbase_loop(self):
         url = "wss://ws-feed.exchange.coinbase.com"
-        subscribe = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["level2", "matches", "heartbeat"]}
+        subscribe = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["level2_batch", "matches", "heartbeat"]}
         while self._running:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
                     await ws.send(json.dumps(subscribe))
                     self.coinbase.clear_book(
-                        error="Awaiting Coinbase level2/matches/heartbeat subscription confirmation",
+                        error="Awaiting Coinbase level2_batch/matches/heartbeat subscription confirmation",
                         connected=False,
                     )
                     subscription_confirmed_at = None
@@ -373,11 +373,11 @@ class MultiExchangeReference:
                         typ = msg.get("type")
                         if typ == "subscriptions":
                             if not self._coinbase_subscription_confirmed(msg):
-                                raise RuntimeError("Coinbase subscription confirmation missing BTC-USD level2/matches")
+                                raise RuntimeError("Coinbase subscription confirmation missing BTC-USD level2_batch/matches")
                             self.coinbase.update_state(connected=True, last_error=None)
                             subscription_confirmed_at = loop.time()
                         elif typ == "error":
-                            raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
+                            raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}; reason={msg.get('reason') or 'not provided'}")
                         elif typ == "heartbeat" and msg.get("product_id") == "BTC-USD":
                             if self.coinbase.connected and self.coinbase.book_snapshot_ready:
                                 self.coinbase.update_state(last_book_health_ts=now)
