@@ -356,6 +356,59 @@ def _score_radar_diagnostics(rows: list[dict]) -> dict:
     }
 
 
+
+
+def _score_context(rows: list[dict]) -> dict:
+    """Stratify final outcomes by Engine B/C context; context is not a vote."""
+    by_regime: dict[str, list[dict]] = defaultdict(list)
+    by_weakness: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        payload = row["payload"]
+        regime = payload.get("regime") or {}
+        if isinstance(regime, dict):
+            regime_name = str(regime.get("regime") or "UNKNOWN")
+        else:
+            regime_name = "UNKNOWN"
+        by_regime[regime_name].append(row)
+
+        weakness = payload.get("weakness") or {}
+        score = weakness.get("weakness_score") if isinstance(weakness, dict) else None
+        if not _finite(score):
+            continue
+        value = float(score)
+        if value < 20.0:
+            band = "0-19"
+        elif value < 40.0:
+            band = "20-39"
+        elif value < 60.0:
+            band = "40-59"
+        else:
+            band = "60-100"
+        by_weakness[band].append(row)
+
+    def summarise(groups: dict[str, list[dict]]) -> dict:
+        output = {}
+        for name, subset in sorted(groups.items()):
+            metrics = _score_model(subset, "final")
+            output[name] = {
+                "observations": metrics["observations"],
+                "contracts": metrics["contracts"],
+                "directional_calls": metrics["directional_calls"],
+                "coverage_pct": metrics["coverage_pct"],
+                "directional_accuracy_pct": metrics["directional_accuracy_pct"],
+                "contract_balanced_accuracy_pct": metrics["contract_balanced_directional_accuracy_pct"],
+                "brier_score": metrics["brier_score"],
+                "is_directional_vote": False,
+            }
+        return output
+
+    return {
+        "by_regime": summarise(by_regime),
+        "by_weakness_score": summarise(by_weakness),
+        "diagnostic_only": True,
+    }
+
+
 def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
     """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
 
@@ -426,6 +479,10 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             partition: _score_radar_diagnostics(partition_rows)
             for partition, partition_rows in partitions.items()
         },
+        "context_diagnostics": {
+            partition: _score_context(partition_rows)
+            for partition, partition_rows in partitions.items()
+        },
         "checkpoint_metrics": {},
         "context": {
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
@@ -448,5 +505,6 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             },
             "families": _score_families(subset),
             "radar": _score_radar_diagnostics(subset),
+            "context": _score_context(subset),
         }
     return report
