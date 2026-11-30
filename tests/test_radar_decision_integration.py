@@ -249,3 +249,21 @@ def test_aligned_kalshi_market_read_is_included_in_final_consensus():
 
     assert final.signal == Signal.UP
     assert "fresh Kalshi Market" in final.agreement_details[0]
+
+
+
+def test_invalid_kalshi_quote_is_rejected():
+    from app.engines import RadarLeadershipEngine
+    from app.models import AbsorptionReversalReport
+
+    evidence, _weakness, _regime, _early, contract, _forecast = _inputs()
+    report = RadarLeadershipEngine().analyze(
+        evidence,
+        AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"),
+        contract.model_copy(update={
+            "yes_bid_dollars": 0.80, "yes_ask_dollars": 0.20,
+        }),
+    )
+
+    assert report.kalshi_market_status == "INVALID_QUOTES"
+    assert report.kalshi_market_signal == Signal.WAIT
