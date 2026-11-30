@@ -87,3 +87,57 @@ def test_postgres_ledger_lock_settlement_and_scoreboard():
     assert storage_health["status"] == "HEALTHY"
     assert storage_health["connection_check"] == "ok"
     assert storage_health["integrity_check"] == "not_applicable"
+
+
+
+def test_postgres_engine_backtest_rows_join_only_verified_official_settlements():
+    ticker = "KXBTC15M-BT-" + uuid.uuid4().hex[:12]
+    ledger = PredictionLedger()
+    close_ts = 1795176300.0
+    prediction = PredictionRecord(
+        contract_ticker=ticker,
+        timestamp_iso="2026-11-20 12:00:00 UTC",
+        epoch_ts=1795176000.0,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        seconds_remaining=300.0,
+        main_signal=Signal.UP,
+        early_signal=Signal.UP,
+        final_signal=Signal.UP,
+        confidence=75.0,
+        up_prob=0.75,
+        down_prob=0.25,
+        regime=MarketRegime.STABLE,
+    )
+    ledger.record_prediction(prediction)
+    payload = {
+        "contract": {
+            "ticker": ticker,
+            "is_official_kalshi": True,
+            "strike_source": "KALSHI_OFFICIAL",
+            "open_timestamp": close_ts - 900.0,
+            "close_timestamp": close_ts,
+            "strike_price": 90000.0,
+        },
+        "evidence": {"signal": "UP", "evidence_families": {}},
+        "weakness": {"family_quality": {}},
+        "regime": {"regime": "STABLE MARKET"},
+        "early": {"signal": "UP", "up_prob": 0.7},
+        "forecast": {"signal": "UP", "model_signal": "UP", "up_probability": 0.7},
+        "final": {"signal": "UP", "up_probability": 0.7},
+    }
+    ledger.record_prediction_observation(
+        ticker, epoch_ts=1795176001.0, seconds_remaining=299.0,
+        payload=payload,
+    )
+    assert ledger.settle_contract(
+        ticker, settlement_price=90020.0,
+        official_result="UP", settlement_source="KALSHI_VERIFIED",
+    ) == 1
+
+    rows = ledger.get_engine_observation_backtest_rows()
+    matching = [row for row in rows if row["contract_ticker"] == ticker]
+    assert len(matching) == 1
+    assert matching[0]["settlement_source"] == "KALSHI_VERIFIED"
+    assert matching[0]["actual_outcome"] == "UP"
+    assert matching[0]["payload"]["contract"]["ticker"] == ticker
