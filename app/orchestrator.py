@@ -991,7 +991,7 @@ class PredictorOrchestrator:
             self.consecutive_cycle_errors
             or self.last_execution_error
             or self.last_settlement_error
-            or self.last_checkpoint_error
+            or getattr(self, "last_checkpoint_error", None)
             or cycle_age is None
             or cycle_age > 5.0
         ):
@@ -1014,7 +1014,7 @@ class PredictorOrchestrator:
             "total_cycle_errors": self.total_cycle_errors,
             "last_execution_error": self.last_execution_error,
             "last_settlement_error": self.last_settlement_error,
-            "last_checkpoint_error": self.last_checkpoint_error,
+            "last_checkpoint_error": getattr(self, "last_checkpoint_error", None),
             "settlement_reconciliation_running": bool(getattr(self, "_settlement_task", None) is not None and not getattr(self, "_settlement_task").done()),
             "market_data_health": "READY" if market_data_ready else "DEGRADED",
             "market_data_ready": market_data_ready,
