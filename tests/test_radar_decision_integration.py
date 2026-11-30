@@ -414,3 +414,23 @@ def test_stale_kalshi_quote_is_displayed_but_not_used_as_a_veto():
 
     assert report.kalshi_market_status == "STALE"
     assert report.kalshi_market_signal == Signal.WAIT
+
+
+
+def test_kalshi_no_quotes_can_supply_the_complementary_yes_probability():
+    from app.engines import RadarLeadershipEngine
+    from app.models import AbsorptionReversalReport
+
+    evidence, _weakness, _regime, _early, contract, _forecast = _inputs()
+    report = RadarLeadershipEngine().analyze(
+        evidence,
+        AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"),
+        contract.model_copy(update={
+            "no_bid_dollars": 0.28, "no_ask_dollars": 0.32,
+        }),
+        kalshi_quote_age_sec=0.5,
+    )
+
+    assert report.kalshi_market_status == "READY"
+    assert report.kalshi_yes_probability == 0.70
+    assert report.kalshi_market_signal == Signal.UP
