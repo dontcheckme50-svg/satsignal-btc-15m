@@ -160,14 +160,31 @@ def _score_families(rows: list[dict], min_quality: float = 0.50) -> dict:
         families = evidence.get("evidence_families") or {}
         if not isinstance(families, dict):
             continue
+        weakness = row["payload"].get("weakness") or {}
+        effective_quality = weakness.get("family_quality") or {}
         for name, family in families.items():
             if not isinstance(family, dict):
                 continue
             if family.get("contract_ticker") != row["contract_ticker"]:
                 continue
-            if not _finite(family.get("quality")):
+            if not _finite(family.get("quality")) or not _finite(family.get("evaluated_at")):
+                continue
+            if abs(float(family["evaluated_at"]) - row["epoch_ts"]) > 1.0:
+                continue
+            source_age = family.get("age_seconds")
+            source_limits = {
+                "aggressive_flow": 60.0,
+                "passive_liquidity": 5.0,
+                "price_response": 5.0,
+                "official_settlement_location": 5.0,
+            }
+            if name in source_limits and (
+                not _finite(source_age) or not 0.0 <= float(source_age) <= source_limits[name]
+            ):
                 continue
             quality = max(0.0, min(1.0, float(family["quality"])))
+            if name in effective_quality and _finite(effective_quality[name]):
+                quality = min(quality, max(0.0, min(1.0, float(effective_quality[name]))))
             observations[name] += 1
             qualities[name].append(quality)
             signal = str(family.get("signal") or "").upper()
