@@ -1,5 +1,6 @@
 import asyncio, base64, json, math, re, time, random
 from collections import deque
+from threading import RLock
 from datetime import datetime, timezone
 from typing import Deque, List, Optional, Tuple
 import aiohttp, websockets
@@ -120,6 +121,9 @@ class MarketDataHub:
         self.live_price: Optional[float] = None
         self.active_spot_source: str = "NONE"
         self.last_spot_ts: float = 0.0
+        # The orchestrator evaluates in a worker thread while async feed tasks mutate these buffers.
+        # Guard every mutation and snapshot so deque iteration cannot race with append/clear.
+        self._history_lock = RLock()
         self.trades: Deque[Tuple[float, float, float, bool]] = deque(maxlen=50000)
         # CVD is complete only when one uninterrupted trade stream has been
         # connected since before the active contract opened. A process restart
@@ -163,13 +167,26 @@ class MarketDataHub:
         self._last_brti_value = None
         self._last_brti_source_ts = None
 
+    def snapshot_trade_history(self):
+        with self._history_lock:
+            return list(self.trades)
+
+    def snapshot_bar_history(self):
+        with self._history_lock:
+            return list(self.bars_1s)
+
+    def snapshot_brti_history(self):
+        with self._history_lock:
+            return list(self.brti_history)
+
     def _record_official_brti_tick(self, value: float, source_ts: float) -> None:
         value, source_ts = float(value), float(source_ts)
         if not math.isfinite(value) or value <= 0 or not math.isfinite(source_ts) or source_ts <= 0:
             return
-        if self.brti_history and source_ts <= self.brti_history[-1][0]:
-            return
-        self.brti_history.append((source_ts, value))
+        with self._history_lock:
+            if self.brti_history and source_ts <= self.brti_history[-1][0]:
+                return
+            self.brti_history.append((source_ts, value))
 
     def _load_kalshi_key(self):
         """Load a Kalshi RSA or Ed25519 key from either supported secret source.
@@ -382,11 +399,12 @@ class MarketDataHub:
             return False
         source_changed = source != self.active_spot_source
         if source_changed:
-            self.trades.clear()
-            self.bars_1s.clear()
-            self._current_sec = 0
-            self._current_sec_vol = 0.0
-            self._current_sec_last_price = None
+            with self._history_lock:
+                self.trades.clear()
+                self.bars_1s.clear()
+                self._current_sec = 0
+                self._current_sec_vol = 0.0
+                self._current_sec_last_price = None
             self.active_spot_source_since_ts = ts
         sec = int(ts)
         if sec < self._current_sec and not source_changed:
@@ -394,26 +412,27 @@ class MarketDataHub:
         self.live_price = price
         self.last_spot_ts = ts
         self.active_spot_source = source
-        self.trades.append((ts, price, qty, is_buyer_maker))
-        if self._current_sec == 0:
-            self._current_sec = sec
-            self._current_sec_last_price = price
-            self._current_sec_vol = qty
-        elif sec > self._current_sec:
-            # Close the prior second with its own final trade, not the first
-            # trade from the new second.
-            self.bars_1s.append((self._current_sec, self._current_sec_last_price, self._current_sec_vol))
-            self._current_sec = sec
-            self._current_sec_last_price = price
-            self._current_sec_vol = qty
-        elif sec == self._current_sec:
-            self._current_sec_last_price = price
-            self._current_sec_vol += qty
-        else:
-            # A newly selected fallback can have a slightly behind exchange
-            # clock. Keep the valid trade/live source, but don't rewrite a bar
-            # already closed by the prior source.
-            return True
+        with self._history_lock:
+            self.trades.append((ts, price, qty, is_buyer_maker))
+            if self._current_sec == 0:
+                self._current_sec = sec
+                self._current_sec_last_price = price
+                self._current_sec_vol = qty
+            elif sec > self._current_sec:
+                # Close the prior second with its own final trade, not the first
+                # trade from the new second.
+                self.bars_1s.append((self._current_sec, self._current_sec_last_price, self._current_sec_vol))
+                self._current_sec = sec
+                self._current_sec_last_price = price
+                self._current_sec_vol = qty
+            elif sec == self._current_sec:
+                self._current_sec_last_price = price
+                self._current_sec_vol += qty
+            else:
+                # A newly selected fallback can have a slightly behind exchange
+                # clock. Keep the valid trade/live source, but don't rewrite a bar
+                # already closed by the prior source.
+                return True
         return True
 
     def ingest_book(
