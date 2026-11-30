@@ -1165,7 +1165,7 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
     ledger = PredictionLedger()
     tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(7)]
     for i, ticker in enumerate(tickers):
-        ledger.record_prediction(_prediction_record(ticker, ts=1.0 + i))
+        ledger.record_prediction(_prediction_record(ticker, ts=-1000000000.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
