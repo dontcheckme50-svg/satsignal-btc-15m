@@ -61,8 +61,14 @@ def _normalise_observation(raw: dict) -> dict | None:
         contract.get("ticker") != ticker
         or contract.get("is_official_kalshi") is not True
         or contract.get("strike_source") != "KALSHI_OFFICIAL"
+        or not _finite(contract.get("strike_price"))
         or not _finite(contract.get("close_timestamp"))
         or not _finite(contract.get("open_timestamp"))
+    ):
+        return None
+    if _finite(raw.get("locked_strike_price")) and not math.isclose(
+        float(contract["strike_price"]), float(raw["locked_strike_price"]),
+        rel_tol=0.0, abs_tol=0.01,
     ):
         return None
     opened, closed = float(contract["open_timestamp"]), float(contract["close_timestamp"])
