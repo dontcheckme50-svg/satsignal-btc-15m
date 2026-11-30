@@ -27,23 +27,70 @@ class VenueBook:
         # Multi-exchange WebSocket workers append while the orchestrator reads
         # cross-venue flow in a worker thread. Protect the deque and its
         # associated latest-trade metadata, and iterate only copied snapshots.
-        self._trades_lock = RLock()
+        self._state_lock = RLock()
+        self._trades_lock = self._state_lock
         self.connected = False
         self.last_error: Optional[str] = None
         self.reconnects = 0
 
+    def update_state(self, **values) -> None:
+        """Apply a group of venue metadata changes atomically."""
+        allowed = {
+            "last_book_ts", "last_book_health_ts", "last_message_ts",
+            "book_snapshot_ready", "last_trade_ts", "last_ticker_ts",
+            "last_trade_price", "connected", "last_error", "reconnects",
+        }
+        unknown = set(values) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported VenueBook state fields: {sorted(unknown)}")
+        with self._state_lock:
+            for key, value in values.items():
+                setattr(self, key, value)
+
+    def update_book(
+        self, bids: Dict[float, float], asks: Dict[float, float], ts: float,
+        *, health_ts: Optional[float] = None,
+        snapshot_ready: bool = True, connected: bool = True,
+    ) -> None:
+        """Replace both book sides and freshness metadata atomically."""
+        with self._state_lock:
+            self.bids = dict(bids)
+            self.asks = dict(asks)
+            self.last_book_ts = float(ts)
+            self.last_book_health_ts = float(health_ts if health_ts is not None else ts)
+            self.book_snapshot_ready = bool(snapshot_ready)
+            self.connected = bool(connected)
+
+    def clear_book(self, *, error: Optional[str] = None, connected: bool = False) -> None:
+        with self._state_lock:
+            self.bids.clear()
+            self.asks.clear()
+            self.book_snapshot_ready = False
+            self.last_book_health_ts = 0.0
+            self.connected = bool(connected)
+            if error is not None:
+                self.last_error = error
+
+    def copy_book(self):
+        with self._state_lock:
+            return dict(self.bids), dict(self.asks), self.book_snapshot_ready
+
     def update_level(self, side: str, price: float, qty: float) -> None:
-        price, qty = float(price), float(qty)
+        try:
+            price, qty = float(price), float(qty)
+        except (TypeError, ValueError, OverflowError):
+            return
         if not math.isfinite(price) or price <= 0 or not math.isfinite(qty):
             return
         normalized_side = str(side or "").lower()
         if normalized_side not in ("buy", "bid", "b", "sell", "ask", "a"):
             return
-        book = self.bids if normalized_side in ("buy", "bid", "b") else self.asks
-        if qty <= 0:
-            book.pop(price, None)
-        else:
-            book[price] = qty
+        with self._state_lock:
+            book = self.bids if normalized_side in ("buy", "bid", "b") else self.asks
+            if qty <= 0:
+                book.pop(price, None)
+            else:
+                book[price] = qty
 
     def ingest_trade(self, ts: float, price: float, qty: float, side: str) -> bool:
         try:
@@ -112,19 +159,33 @@ class VenueBook:
 
     def snapshot(self, now: Optional[float] = None, max_levels: int = 20) -> dict:
         now = time.time() if now is None else now
+        # Capture the complete mutable venue state in one critical section.
+        # The orchestrator reads in a worker thread while websocket tasks write.
+        with self._state_lock:
+            raw_bids, raw_asks = dict(self.bids), dict(self.asks)
+            last_book_ts = last_book_ts
+            last_book_health_ts = last_book_health_ts
+            book_snapshot_ready = book_snapshot_ready
+            connected = connected
+            last_message_ts = last_message_ts
+            last_trade_price = last_trade_price
+            last_trade_ts = last_trade_ts
+            last_ticker_ts = last_ticker_ts
+            last_error = last_error
+            reconnects = reconnects
         bids = sorted(
-            ((p, q) for p, q in self.bids.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
+            ((p, q) for p, q in raw_bids.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
             reverse=True,
         )[:max_levels]
         asks = sorted(
-            ((p, q) for p, q in self.asks.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
+            ((p, q) for p, q in raw_asks.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
         )[:max_levels]
-        raw_age = (now - self.last_book_ts) if self.last_book_ts else None
+        raw_age = (now - last_book_ts) if last_book_ts else None
         book_update_age = max(0.0, raw_age) if raw_age is not None and raw_age >= -0.5 else None
         health_ts = (
-            self.last_book_health_ts
-            if self.connected and self.book_snapshot_ready and self.last_book_health_ts
-            else self.last_book_ts
+            last_book_health_ts
+            if connected and book_snapshot_ready and last_book_health_ts
+            else last_book_ts
         )
         raw_health_age = (now - health_ts) if health_ts else None
         age = max(0.0, raw_health_age) if raw_health_age is not None and raw_health_age >= -0.5 else None
@@ -136,15 +197,15 @@ class VenueBook:
                 "venue": self.name, "quote": self.quote, "status": invalid_status,
                 "age_seconds": round(age, 3) if age is not None else None,
                 "book_update_age_seconds": round(book_update_age, 3) if book_update_age is not None else None,
-                "freshness_source": "HEARTBEAT" if self.last_book_health_ts > self.last_book_ts and self.connected and self.book_snapshot_ready else "BOOK_UPDATE",
-                "last_message_age_seconds": round(now - self.last_message_ts, 3) if self.last_message_ts and now >= self.last_message_ts else None,
-                "last_trade_price": self.last_trade_price,
-                "last_trade_age_seconds": round(now - self.last_trade_ts, 3) if self.last_trade_ts and now >= self.last_trade_ts else None,
-                "last_ticker_age_seconds": round(now - self.last_ticker_ts, 3) if self.last_ticker_ts and now >= self.last_ticker_ts else None,
-                "connected": self.connected,
+                "freshness_source": "HEARTBEAT" if last_book_health_ts > last_book_ts and connected and book_snapshot_ready else "BOOK_UPDATE",
+                "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
+                "last_trade_price": last_trade_price,
+                "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+                "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
+                "connected": connected,
                 "bid": None, "ask": None, "mid": None, "spread": None, "spread_bps": None,
                 "bid_depth": 0.0, "ask_depth": 0.0, "bid_depth_25bps": 0.0, "ask_depth_25bps": 0.0, "imbalance": None, "levels": 0,
-                "last_error": self.last_error, "reconnects": self.reconnects,
+                "last_error": last_error, "reconnects": reconnects,
                 "trade_flow": self.trade_flow_snapshot(now),
             }
         bid, bid_qty = bids[0]
@@ -158,17 +219,17 @@ class VenueBook:
         return {
             "venue": self.name, "quote": self.quote, "status": "LIVE", "age_seconds": round(age, 3),
             "book_update_age_seconds": round(book_update_age, 3) if book_update_age is not None else None,
-            "freshness_source": "HEARTBEAT" if self.last_book_health_ts > self.last_book_ts and self.connected and self.book_snapshot_ready else "BOOK_UPDATE",
-            "last_message_age_seconds": round(now - self.last_message_ts, 3) if self.last_message_ts and now >= self.last_message_ts else None,
-            "last_trade_price": self.last_trade_price,
-            "last_trade_age_seconds": round(now - self.last_trade_ts, 3) if self.last_trade_ts and now >= self.last_trade_ts else None,
-            "last_ticker_age_seconds": round(now - self.last_ticker_ts, 3) if self.last_ticker_ts and now >= self.last_ticker_ts else None,
-            "connected": self.connected,
+            "freshness_source": "HEARTBEAT" if last_book_health_ts > last_book_ts and connected and book_snapshot_ready else "BOOK_UPDATE",
+            "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
+            "last_trade_price": last_trade_price,
+            "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+            "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
+            "connected": connected,
             "bid": bid, "ask": ask, "mid": mid, "spread": ask - bid,
             "spread_bps": ((ask - bid) / mid * 10000.0) if mid else None,
             "bid_depth": bid_depth, "ask_depth": ask_depth, "bid_depth_25bps": bid_depth_25bps, "ask_depth_25bps": ask_depth_25bps, "imbalance": imbalance,
             "top_bid_qty": bid_qty, "top_ask_qty": ask_qty, "levels": min(len(bids), len(asks)),
-            "last_error": self.last_error, "reconnects": self.reconnects,
+            "last_error": last_error, "reconnects": reconnects,
             "trade_flow": self.trade_flow_snapshot(now),
         }
 
