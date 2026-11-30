@@ -88,7 +88,9 @@ def test_delayed_kalshi_refresh_uses_non_actionable_proxy_then_adopts_new_offici
     assert orchestrator._directional_lock_candidate_ticker is None
     assert orchestrator._directional_lock_candidate_count == 0
     assert not ledger.has_official_prediction_lock(proxy.contract.ticker)
-    assert ledger.get_recent_prediction_observations(limit=10) == []
+    observations = ledger.get_recent_prediction_observations(limit=10)
+    assert observations
+    assert {row["contract_ticker"] for row in observations} == {old.ticker}
 
     # When the official contract arrives late, its identity, strike and
     # timing replace the proxy. It starts with fresh confirmation state.
