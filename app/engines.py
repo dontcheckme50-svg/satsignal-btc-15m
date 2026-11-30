@@ -984,6 +984,12 @@ class RegimeEngine:
         chop = self._choppiness_ratio(prices)
         vol_pct = min(100.0, round((ev.volatility_annualized / 1.20) * 100.0, 1))
         flow_quality = clamp_quality(ev.flow_sample_quality)
+        family_quality = {
+            name: clamp_quality(value)
+            for name, value in weakness.family_quality.items()
+        }
+        if "aggressive_flow" not in family_quality:
+            family_quality["aggressive_flow"] = flow_quality
         if len(prices) < 15 or not ev.volatility_history_sufficient:
             return RegimeReport(
                 regime=MarketRegime.SHAKY,
@@ -991,12 +997,13 @@ class RegimeEngine:
                 chop_index=round(chop, 3),
                 min_confidence_required=59.0,
                 explanation="Insufficient active-contract price history; stable-market classification is not yet justified.",
+                family_quality=family_quality,
             )
         if weakness.absorption_detected or (ev.volatility_annualized > 0.95 and chop > 0.72) or weakness.weakness_score >= 55.0:
-            return RegimeReport(regime=MarketRegime.HIGH_RISK_REVERSAL, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=66.0, explanation="Elevated reversal/absorption hazard; strict probability hurdle enforced.")
+            return RegimeReport(regime=MarketRegime.HIGH_RISK_REVERSAL, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=66.0, explanation="Elevated reversal/absorption hazard; strict probability hurdle enforced.", family_quality=family_quality)
         if chop > 0.58 or weakness.weakness_score >= 30.0 or ev.volume_ratio < 0.75 or flow_quality < 0.5:
-            return RegimeReport(regime=MarketRegime.SHAKY, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=59.0, explanation="Two-way chop or mixed flow; moderate probability hurdle required.")
-        return RegimeReport(regime=MarketRegime.STABLE, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=54.0, explanation="Clean directional structure with coherent volume and volatility.")
+            return RegimeReport(regime=MarketRegime.SHAKY, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=59.0, explanation="Two-way chop or mixed flow; moderate probability hurdle required.", family_quality=family_quality)
+        return RegimeReport(regime=MarketRegime.STABLE, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=54.0, explanation="Clean directional structure with coherent volume and volatility.", family_quality=family_quality)
 
     @staticmethod
     def _choppiness_ratio(prices: List[float]) -> float:
