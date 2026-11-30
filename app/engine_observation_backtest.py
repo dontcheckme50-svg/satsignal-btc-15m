@@ -1,0 +1,227 @@
+"""Leakage-safe scoring for persisted six-engine SATSIGNAL observations.
+
+This is a snapshot evaluator, not a raw-tick replay. It scores only snapshots
+recorded before contract close and joins them to verified official outcomes.
+It never fits weights or changes live decisions.
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections import defaultdict
+from typing import Any, Iterable
+
+
+OFFICIAL_TICKER_PREFIX = "KXBTC15M"
+OFFICIAL_SETTLEMENT_SOURCE = "KALSHI_VERIFIED"
+CHECKPOINT_WINDOWS = {
+    "10m": (540.0, 660.0),
+    "7m": (360.0, 480.0),
+    "5m": (240.0, 360.0),
+    "1m": (0.0, 120.0),
+}
+
+
+def _finite(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _normalise_observation(raw: dict) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    ticker = str(raw.get("contract_ticker") or "")
+    if not ticker.startswith(OFFICIAL_TICKER_PREFIX):
+        return None
+    if raw.get("settlement_source") != OFFICIAL_SETTLEMENT_SOURCE:
+        return None
+    if raw.get("settled") not in (1, True, "1", "true", "TRUE"):
+        return None
+    outcome = str(raw.get("actual_outcome") or "").upper()
+    if outcome not in ("UP", "DOWN"):
+        return None
+    if not all(_finite(raw.get(k)) for k in ("epoch_ts", "seconds_remaining")):
+        return None
+    epoch = float(raw["epoch_ts"])
+    remaining = float(raw["seconds_remaining"])
+    if epoch <= 0.0 or remaining < 0.0:
+        return None
+    payload = raw.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(payload, dict):
+        return None
+    contract = payload.get("contract") or {}
+    if (
+        contract.get("ticker") != ticker
+        or contract.get("is_official_kalshi") is not True
+        or contract.get("strike_source") != "KALSHI_OFFICIAL"
+        or not _finite(contract.get("close_timestamp"))
+        or not _finite(contract.get("open_timestamp"))
+    ):
+        return None
+    opened, closed = float(contract["open_timestamp"]), float(contract["close_timestamp"])
+    if not opened <= epoch < closed:
+        return None
+    # Remaining time is stored rounded to one decimal; allow a small clock
+    # tolerance but reject snapshots that appear to belong to another cycle.
+    if abs((closed - epoch) - remaining) > 2.0:
+        return None
+    return {
+        "contract_ticker": ticker,
+        "epoch_ts": epoch,
+        "seconds_remaining": remaining,
+        "close_timestamp": closed,
+        "actual_outcome": outcome,
+        "payload": payload,
+    }
+
+
+def _model_snapshot(row: dict, model: str) -> dict | None:
+    payload = row["payload"]
+    if model == "evidence":
+        section, signal_key, probability_key = payload.get("evidence"), "signal", None
+    elif model == "early":
+        section, signal_key, probability_key = payload.get("early"), "signal", "up_prob"
+    elif model == "final":
+        section, signal_key, probability_key = payload.get("final"), "signal", "up_probability"
+    elif model == "forecast":
+        section, signal_key, probability_key = payload.get("forecast"), "model_signal", "up_probability"
+    else:
+        return None
+    if not isinstance(section, dict):
+        return None
+    signal = str(section.get(signal_key) or "").upper()
+    if signal not in ("UP", "DOWN", "WAIT"):
+        return None
+    probability = section.get(probability_key) if probability_key else None
+    if probability_key and (
+        not _finite(probability) or not 0.0 <= float(probability) <= 1.0
+    ):
+        probability = None
+    return {"signal": signal, "up_probability": float(probability) if probability is not None else None}
+
+
+def _score_model(rows: list[dict], model: str) -> dict:
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        snapshot = _model_snapshot(row, model)
+        if snapshot is not None:
+            by_contract[row["contract_ticker"]].append((row, snapshot))
+    briers, contract_briers, calls, contract_accuracy = [], [], [], []
+    observations = 0
+    for contract_rows in by_contract.values():
+        local_briers, local_calls = [], []
+        for row, snapshot in contract_rows:
+            observations += 1
+            actual_up = 1.0 if row["actual_outcome"] == "UP" else 0.0
+            probability = snapshot["up_probability"]
+            if probability is not None:
+                score = (probability - actual_up) ** 2
+                briers.append(score)
+                local_briers.append(score)
+            if snapshot["signal"] in ("UP", "DOWN"):
+                correct = int(snapshot["signal"] == row["actual_outcome"])
+                calls.append(correct)
+                local_calls.append(correct)
+        if local_briers:
+            contract_briers.append(sum(local_briers) / len(local_briers))
+        if local_calls:
+            contract_accuracy.append(sum(local_calls) / len(local_calls))
+    return {
+        "observations": observations,
+        "contracts": len(by_contract),
+        "probability_observations": len(briers),
+        "brier_score": round(sum(contract_briers) / len(contract_briers), 6) if contract_briers else None,
+        "directional_calls": len(calls),
+        "coverage_pct": round(len(calls) / observations * 100.0, 2) if observations else None,
+        "directional_accuracy_pct": round(sum(calls) / len(calls) * 100.0, 2) if calls else None,
+        "contract_balanced_directional_accuracy_pct": (
+            round(sum(contract_accuracy) / len(contract_accuracy) * 100.0, 2)
+            if contract_accuracy else None
+        ),
+    }
+
+
+def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
+    """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
+
+    Every snapshot for a contract remains in one partition. Newest contracts
+    are held out. WAIT remains in Brier scoring when a probability is present,
+    but does not count as a directional call. B and C are reported as context,
+    not incorrectly treated as directional predictors.
+    """
+    if not _finite(holdout_fraction) or not 0.0 < float(holdout_fraction) < 1.0:
+        raise ValueError("holdout_fraction must be greater than 0 and less than 1")
+    accepted, rejected = [], 0
+    for raw in rows:
+        row = _normalise_observation(raw)
+        if row is None:
+            rejected += 1
+        else:
+            accepted.append(row)
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    for row in accepted:
+        by_contract[row["contract_ticker"]].append(row)
+    contract_order = sorted(
+        by_contract,
+        key=lambda ticker: (
+            by_contract[ticker][0]["close_timestamp"], ticker
+        ),
+    )
+    if len(contract_order) >= 2:
+        holdout_count = max(1, math.ceil(len(contract_order) * float(holdout_fraction)))
+        holdout_contracts = set(contract_order[-holdout_count:])
+        train_contracts = set(contract_order[:-holdout_count])
+        split_status = "CHRONOLOGICAL_CONTRACT_HOLDOUT"
+    else:
+        holdout_contracts, train_contracts = set(), set(contract_order)
+        split_status = "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT"
+
+    partitions = {
+        "train": [r for r in accepted if r["contract_ticker"] in train_contracts],
+        "holdout": [r for r in accepted if r["contract_ticker"] in holdout_contracts],
+    }
+    model_names = ("evidence", "early", "final", "forecast")
+    report = {
+        "evaluation_type": "PERSISTED_ENGINE_OBSERVATION_SCORING",
+        "historical_tick_replay": False,
+        "settlement_source": OFFICIAL_SETTLEMENT_SOURCE,
+        "accepted_observations": len(accepted),
+        "rejected_observations": rejected,
+        "independent_contracts": len(contract_order),
+        "split_status": split_status,
+        "holdout_contracts": sorted(holdout_contracts),
+        "train_contracts": sorted(train_contracts),
+        "models": {
+            partition: {
+                model: _score_model(partition_rows, model)
+                for model in model_names
+            }
+            for partition, partition_rows in partitions.items()
+        },
+        "checkpoint_metrics": {},
+        "context": {
+            "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
+            "forecast_uses_model_signal_not_arbiter_overwritten_display_signal": True,
+            "probability_brier_is_contract_balanced": True,
+        },
+        "limitations": [
+            "Only persisted snapshots attached to verified official settlements are scored.",
+            "This is not a raw-tick replay and cannot recreate observations that were never stored.",
+            "Older observations without a persisted raw Engine F model vote are excluded from Engine F metrics.",
+            "No model weights or probability calibration are fitted by this evaluator.",
+            "Results are descriptive until the independent contract sample is sufficiently large.",
+        ],
+    }
+    for checkpoint, (low, high) in CHECKPOINT_WINDOWS.items():
+        subset = [r for r in accepted if low <= r["seconds_remaining"] <= high]
+        report["checkpoint_metrics"][checkpoint] = {
+            model: _score_model(subset, model) for model in model_names
+        }
+    return report
