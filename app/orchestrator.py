@@ -710,12 +710,17 @@ class PredictorOrchestrator:
 
         # Last-resort data-integrity interlock. Prediction continues through
         # contract close; ExecutionManager separately enforces the final-entry
-        # lockout so a late research signal cannot become a late paper entry.
+        # lockout. A spot/BRTI disagreement is allowed only when Engine E has
+        # explicitly released the strict official-BRTI consensus override.
         interlock_reason = None
         if not new_contract.is_official_kalshi or new_contract.strike_source != "KALSHI_OFFICIAL":
             interlock_reason = "official Kalshi contract/strike is unavailable"
         elif not engine_inputs_fresh:
             interlock_reason = "live inputs are stale or degraded"
+        elif not brti_is_fresh:
+            interlock_reason = "official CF Benchmarks BRTI is stale or unavailable"
+        elif ev.brti_conflict and not final.benchmark_override:
+            interlock_reason = "spot and official BRTI disagree across the strike without strict settlement consensus"
         if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
             final = final.model_copy(update={
                 "signal": Signal.WAIT,
