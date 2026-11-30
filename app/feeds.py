@@ -923,6 +923,10 @@ class MarketDataHub:
                         trade = self._parse_binance_agg_trade(data, now)
                         if trade is None:
                             self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                            with self._spot_diagnostics_lock:
+                                self._spot_diagnostics["binance_rejected_trade_count"] = (
+                                    self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
+                                )
                         else:
                             trade_ts, price, qty, buyer_is_maker = trade
                             self.observe_binance_aggregate_trade_id(data.get("a"), trade_ts)
@@ -931,13 +935,23 @@ class MarketDataHub:
                             )
                             if accepted:
                                 last_valid_trade_mono = loop.time()
+                                self._update_spot_diagnostics(last_valid_binance_trade_ts=trade_ts)
                             else:
                                 self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                                with self._spot_diagnostics_lock:
+                                    self._spot_diagnostics["binance_rejected_trade_count"] = (
+                                        self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
+                                    )
                     elif "depth20" in stream:
                         book = self._parse_binance_depth(data, received_at=now)
                         if book is not None:
                             book_ts, bids, asks = book
-                            self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT")
+                            if self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT"):
+                                self._update_spot_diagnostics(
+                                    binance_book_bid_levels=len(bids),
+                                    binance_book_ask_levels=len(asks),
+                                    last_valid_binance_book_ts=book_ts,
+                                )
 
                     # A depth-only connection is not a healthy primary spot
                     # feed. If the book is still moving but valid aggregate
@@ -1792,6 +1806,20 @@ class MarketDataHub:
         spot_status, spot_age = status_for(self.last_spot_ts)
         if spot_status == "LIVE" and self.active_spot_source != "BINANCE_SPOT":
             spot_status = "FALLBACK"
+        spot_diagnostics = self._spot_diagnostics_snapshot()
+        with self._history_lock:
+            trade_integrity = {
+                "trade_stream_source": self.trade_stream_source,
+                "trade_stream_connected_since_ts": self.trade_stream_connected_since_ts,
+                "trade_stream_integrity_ok": self.trade_stream_integrity_ok,
+                "active_spot_source_since_ts": self.active_spot_source_since_ts,
+            }
+            book_levels = {
+                "bid_levels": len(self.bids),
+                "ask_levels": len(self.asks),
+                "book_source": self.last_book_source,
+                "active_spot_source": self.active_spot_source,
+            }
         book_status, book_age = status_for(self.last_book_ts)
         if book_status in ("LIVE", "FALLBACK") and self.active_spot_source and self.last_book_source != self.active_spot_source:
             book_status = "SOURCE_MISMATCH"
@@ -1873,8 +1901,20 @@ class MarketDataHub:
             "auth_configured": bool(settings.kalshi_key_id and self._private_key is not None),
         }
         statuses = [
-            FeedStatus(name="Primary Spot Feed", status=spot_status, last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None, age_seconds=round(spot_age, 2) if spot_age is not None else None, detail=self.active_spot_source),
-            FeedStatus(name="Order Book Depth", status=book_status, last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None, age_seconds=round(book_age, 2) if book_age is not None else None, detail=f"{len(self.bids)} bid / {len(self.asks)} ask levels; source={self.last_book_source}"),
+            FeedStatus(
+                name="Primary Spot Feed", status=spot_status,
+                last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None,
+                age_seconds=round(spot_age, 2) if spot_age is not None else None,
+                detail=f"{self.active_spot_source}; trade stream={trade_integrity['trade_stream_source']}; integrity={'VERIFIED' if trade_integrity['trade_stream_integrity_ok'] else 'UNVERIFIED'}",
+                diagnostics={**spot_diagnostics, **trade_integrity},
+            ),
+            FeedStatus(
+                name="Order Book Depth", status=book_status,
+                last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None,
+                age_seconds=round(book_age, 2) if book_age is not None else None,
+                detail=f"{book_levels['bid_levels']} bid / {book_levels['ask_levels']} ask levels; source={book_levels['book_source']}",
+                diagnostics=book_levels,
+            ),
             FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else "")), diagnostics=kalshi_diagnostics),
             FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail, diagnostics=brti_diagnostics),
         ]
@@ -1889,5 +1929,9 @@ class MarketDataHub:
                 detail += f"; restarts={runtime.get('restart_count', 0)}"
                 if runtime.get("last_error"):
                     detail += f"; last_error={runtime['last_error']}"
-                statuses.append(FeedStatus(name=name, status=runtime.get("state", "STOPPED"), last_updated_iso=None, age_seconds=None, detail=detail))
+                statuses.append(FeedStatus(
+                    name=name, status=runtime.get("state", "STOPPED"),
+                    last_updated_iso=None, age_seconds=None, detail=detail,
+                    diagnostics=spot_diagnostics if name == "Spot Feed Worker" else {},
+                ))
         return statuses
