@@ -2921,4 +2921,3 @@ def test_settlement_win_radar_stats_aggregate_by_source_contract_and_checkpoint(
     assert empty["observations_total"] == 0
     assert empty["official_verified"]["settled_observations"] == 0
     assert empty["price_proxy_separate"]["settled_observations"] == 0
-
