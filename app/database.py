@@ -1577,7 +1577,13 @@ class PredictionLedger:
         result = []
         for row in rows:
             item = dict(row)
-            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            raw_payload = item.pop("payload_json") or "{}"
+            try:
+                item["payload"] = json.loads(raw_payload)
+            except (TypeError, ValueError):
+                # Keep malformed historical rows visible to the evaluator as
+                # rejected observations instead of failing the whole endpoint.
+                item["payload"] = None
             result.append(item)
         return result
 
