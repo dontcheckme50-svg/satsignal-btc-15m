@@ -739,167 +739,210 @@ class PredictionLedger:
     def get_settlement_win_radar_stats(
         self, contract_tickers: Optional[List[str]] = None
     ) -> dict:
-        """Return observation metrics and equal-weight contract/checkpoint metrics.
+        """Return radar metrics using database-side aggregation.
 
-        Optional ticker filtering supports focused diagnostics and isolated
-        tests; the dashboard default remains the full verified/proxy ledger.
-
-        Observation rows are repeated samples from the same 15-minute contract.
-        They remain useful for measuring the probability path, but must not be
-        presented as independent contract outcomes. Contract summaries first
-        aggregate rows within each ticker, then give every ticker equal weight.
+        Observation-level metrics remain descriptive. Contract and checkpoint
+        metrics first aggregate within each contract, then weight contracts
+        equally. Official Kalshi settlements and all proxy settlements (including
+        NULL legacy sources) remain separate.
         """
+        ticker_filter = ""
+        params = ()
+        if contract_tickers is not None:
+            tickers = list(dict.fromkeys(str(t) for t in contract_tickers))
+            if not tickers:
+                ticker_filter = " AND 1=0"
+            else:
+                ticker_filter = " AND contract_ticker IN (" + ",".join("?" for _ in tickers) + ")"
+                params = tuple(tickers)
+
+        base = """
+            FROM settlement_win_radar_observations
+            WHERE settled = 1 AND actual_outcome IN ('UP','DOWN')
+        """ + ticker_filter
         with self._connection() as conn:
-            ticker_filter = ""
-            params = ()
-            if contract_tickers is not None:
-                tickers = list(dict.fromkeys(str(t) for t in contract_tickers))
-                if not tickers:
-                    ticker_filter = " AND 1=0"
-                else:
-                    ticker_filter = " AND contract_ticker IN (" + ",".join("?" for _ in tickers) + ")"
-                    params = tuple(tickers)
-            rows = conn.execute(
-                """SELECT contract_ticker, epoch_ts, seconds_remaining, signal,
-                          brier_score, direction_correct, settlement_source
-                   FROM settlement_win_radar_observations
-                   WHERE settled = 1 AND actual_outcome IN ('UP','DOWN')""" + ticker_filter +
-                " ORDER BY contract_ticker, epoch_ts",
-                params,
-            ).fetchall()
             total = conn.execute(
                 "SELECT COUNT(*) AS count FROM settlement_win_radar_observations WHERE 1=1" + ticker_filter,
                 params,
             ).fetchone()
 
-        scored = [dict(row) for row in rows]
-        official = [r for r in scored if r["settlement_source"] == "KALSHI_VERIFIED"]
-        proxy = [r for r in scored if r["settlement_source"] != "KALSHI_VERIFIED"]
+            observation_rows = conn.execute(
+                """
+                SELECT CASE WHEN settlement_source = 'KALSHI_VERIFIED'
+                            THEN 'official_verified' ELSE 'price_proxy_separate' END AS source,
+                       COUNT(*) AS settled_observations,
+                       COUNT(*) FILTER (WHERE signal IN ('UP','DOWN')) AS directional_calls,
+                       COUNT(direction_correct) FILTER (WHERE signal IN ('UP','DOWN')) AS graded_directional,
+                       COALESCE(SUM(direction_correct) FILTER (
+                           WHERE signal IN ('UP','DOWN') AND direction_correct IS NOT NULL
+                       ), 0) AS directional_correct,
+                       AVG(brier_score) AS brier_score,
+                       COUNT(brier_score) AS brier_samples
+                """ + base + " GROUP BY 1",
+                params,
+            ).fetchall()
 
-        def summarize_observations(items):
-            directional = [r for r in items if r["signal"] in ("UP", "DOWN")]
-            correct = sum(
-                int(r["direction_correct"] or 0) for r in directional
-                if r["direction_correct"] is not None
-            )
-            graded_directional = [
-                r for r in directional if r["direction_correct"] is not None
-            ]
-            briers = [
-                float(r["brier_score"]) for r in items
-                if r["brier_score"] is not None
-            ]
-            return {
-                "settled_observations": len(items),
-                "directional_calls": len(directional),
-                "directional_correct": correct,
-                "directional_incorrect": len(graded_directional) - correct,
-                "directional_accuracy_pct": (
-                    round(correct / len(graded_directional) * 100, 2)
-                    if graded_directional else None
-                ),
-                "brier_score": round(sum(briers) / len(briers), 6) if briers else None,
-                "brier_samples": len(briers),
-            }
-
-        def summarize_contracts(items):
-            by_contract = {}
-            for row in items:
-                by_contract.setdefault(row["contract_ticker"], []).append(row)
-
-            contract_briers = []
-            latest_directional = []
-            for contract_rows in by_contract.values():
-                contract_rows.sort(key=lambda r: (float(r["epoch_ts"]), -float(r["seconds_remaining"])))
-                valid_briers = [
-                    float(r["brier_score"]) for r in contract_rows
-                    if r["brier_score"] is not None
-                ]
-                if valid_briers:
-                    # Each contract contributes one mean, regardless of how
-                    # many 10-second observations happened to be recorded.
-                    contract_briers.append(sum(valid_briers) / len(valid_briers))
-                # Directional accuracy uses the latest READY directional call.
-                latest = next(
-                    (r for r in reversed(contract_rows) if r["signal"] in ("UP", "DOWN")),
-                    None,
+            contract_rows = conn.execute(
+                """
+                WITH base AS (
+                    SELECT CASE WHEN settlement_source = 'KALSHI_VERIFIED'
+                                THEN 'official_verified' ELSE 'price_proxy_separate' END AS source,
+                           contract_ticker, epoch_ts, seconds_remaining, signal,
+                           brier_score, direction_correct
+                    """ + base + """
+                ), per_contract AS (
+                    SELECT source, contract_ticker,
+                           AVG(brier_score) AS contract_brier,
+                           COUNT(brier_score) AS brier_samples
+                    FROM base GROUP BY source, contract_ticker
+                ), ranked_direction AS (
+                    SELECT source, contract_ticker, direction_correct,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY source, contract_ticker
+                               ORDER BY epoch_ts DESC, seconds_remaining ASC
+                           ) AS rn
+                    FROM base WHERE signal IN ('UP','DOWN')
                 )
-                if latest is not None and latest["direction_correct"] is not None:
-                    latest_directional.append(int(latest["direction_correct"]))
+                SELECT p.source, p.contract_ticker, p.contract_brier,
+                       p.brier_samples, d.direction_correct AS latest_direction_correct
+                FROM per_contract p
+                LEFT JOIN ranked_direction d
+                  ON d.source = p.source AND d.contract_ticker = p.contract_ticker AND d.rn = 1
+                """,
+                params,
+            ).fetchall()
 
+            checkpoint_rows = conn.execute(
+                """
+                WITH base AS (
+                    SELECT CASE WHEN settlement_source = 'KALSHI_VERIFIED'
+                                THEN 'official_verified' ELSE 'price_proxy_separate' END AS source,
+                           contract_ticker, epoch_ts, seconds_remaining, signal,
+                           brier_score, direction_correct
+                    """ + base + """
+                ), windows AS (
+                    SELECT '10m' AS checkpoint, 540.0 AS low, 660.0 AS high
+                    UNION ALL SELECT '5m', 240.0, 360.0
+                    UNION ALL SELECT '1m', 0.0, 120.0
+                ), selected AS (
+                    SELECT b.source, b.contract_ticker, w.checkpoint,
+                           b.epoch_ts, b.seconds_remaining, b.signal,
+                           b.brier_score, b.direction_correct
+                    FROM base b JOIN windows w
+                      ON b.seconds_remaining BETWEEN w.low AND w.high
+                ), per_contract AS (
+                    SELECT source, contract_ticker, checkpoint,
+                           AVG(brier_score) AS contract_brier,
+                           COUNT(brier_score) AS brier_samples
+                    FROM selected GROUP BY source, contract_ticker, checkpoint
+                ), ranked_direction AS (
+                    SELECT source, contract_ticker, checkpoint, direction_correct,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY source, contract_ticker, checkpoint
+                               ORDER BY epoch_ts DESC
+                           ) AS rn
+                    FROM selected WHERE signal IN ('UP','DOWN')
+                )
+                SELECT p.source, p.contract_ticker, p.checkpoint,
+                       p.contract_brier, p.brier_samples,
+                       d.direction_correct AS latest_direction_correct
+                FROM per_contract p
+                LEFT JOIN ranked_direction d
+                  ON d.source = p.source AND d.contract_ticker = p.contract_ticker
+                 AND d.checkpoint = p.checkpoint AND d.rn = 1
+                """,
+                params,
+            ).fetchall()
+
+        sources = {
+            "official_verified": {
+                "settled_observations": 0, "directional_calls": 0,
+                "directional_correct": 0, "directional_incorrect": 0,
+                "directional_accuracy_pct": None, "brier_score": None,
+                "brier_samples": 0,
+            },
+            "price_proxy_separate": {
+                "settled_observations": 0, "directional_calls": 0,
+                "directional_correct": 0, "directional_incorrect": 0,
+                "directional_accuracy_pct": None, "brier_score": None,
+                "brier_samples": 0,
+            },
+        }
+        for row in observation_rows:
+            item = dict(row)
+            graded = int(item["graded_directional"] or 0)
+            correct = int(item["directional_correct"] or 0)
+            brier = item["brier_score"]
+            sources[item["source"]].update({
+                "settled_observations": int(item["settled_observations"] or 0),
+                "directional_calls": int(item["directional_calls"] or 0),
+                "directional_correct": correct,
+                "directional_incorrect": graded - correct,
+                "directional_accuracy_pct": round(correct / graded * 100, 2) if graded else None,
+                "brier_score": round(float(brier), 6) if brier is not None else None,
+                "brier_samples": int(item["brier_samples"] or 0),
+            })
+
+        contract_groups = {"official_verified": [], "price_proxy_separate": []}
+        for row in contract_rows:
+            contract_groups[row["source"]].append(dict(row))
+
+        checkpoint_groups = {
+            source: {"10m": [], "5m": [], "1m": []}
+            for source in sources
+        }
+        for row in checkpoint_rows:
+            item = dict(row)
+            checkpoint_groups[item["source"]][item["checkpoint"]].append(item)
+
+        def mean_or_none(values):
+            return round(sum(values) / len(values), 6) if values else None
+
+        def contract_summary(items):
+            briers = [float(r["contract_brier"]) for r in items if r["contract_brier"] is not None]
+            directional = [
+                int(r["latest_direction_correct"]) for r in items
+                if r["latest_direction_correct"] is not None
+            ]
+            settled_contracts = len(items)
             return {
-                "settled_contracts": len(by_contract),
-                "contracts_with_brier": len(contract_briers),
-                "contract_mean_brier_score": (
-                    round(sum(contract_briers) / len(contract_briers), 6)
-                    if contract_briers else None
-                ),
-                "contracts_with_directional_call": len(latest_directional),
-                "latest_directional_correct": sum(latest_directional),
-                "latest_directional_incorrect": len(latest_directional) - sum(latest_directional),
+                "settled_contracts": settled_contracts,
+                "contracts_with_brier": len(briers),
+                "contract_mean_brier_score": mean_or_none(briers),
+                "contracts_with_directional_call": len(directional),
+                "latest_directional_correct": sum(directional),
+                "latest_directional_incorrect": len(directional) - sum(directional),
                 "latest_directional_accuracy_pct": (
-                    round(sum(latest_directional) / len(latest_directional) * 100, 2)
-                    if latest_directional else None
+                    round(sum(directional) / len(directional) * 100, 2) if directional else None
                 ),
-                "calibration_eligible": len(contract_briers) >= 30,
+                "calibration_eligible": len(briers) >= 30,
                 "calibration_status": (
                     "SAMPLE_THRESHOLD_MET_NOT_FITTED"
-                    if len(contract_briers) >= 30 else "INSUFFICIENT_INDEPENDENT_CONTRACTS"
+                    if len(briers) >= 30 else "INSUFFICIENT_INDEPENDENT_CONTRACTS"
                 ),
             }
 
-        def summarize_checkpoint(items, low, high):
-            selected = [
-                r for r in items
-                if low <= float(r["seconds_remaining"]) <= high
+        def checkpoint_summary(items):
+            briers = [float(r["contract_brier"]) for r in items if r["contract_brier"] is not None]
+            directional = [
+                int(r["latest_direction_correct"]) for r in items
+                if r["latest_direction_correct"] is not None
             ]
-            # Aggregate within contract before averaging, preventing a contract
-            # with more samples in a window from receiving extra weight.
-            by_contract = {}
-            for row in selected:
-                by_contract.setdefault(row["contract_ticker"], []).append(row)
-            per_contract_brier = []
-            per_contract_direction = []
-            for contract_rows in by_contract.values():
-                contract_rows.sort(key=lambda r: float(r["epoch_ts"]))
-                values = [
-                    float(r["brier_score"]) for r in contract_rows
-                    if r["brier_score"] is not None
-                ]
-                if values:
-                    per_contract_brier.append(sum(values) / len(values))
-                latest = next(
-                    (r for r in reversed(contract_rows) if r["signal"] in ("UP", "DOWN")),
-                    None,
-                )
-                if latest is not None and latest["direction_correct"] is not None:
-                    per_contract_direction.append(int(latest["direction_correct"]))
-            count = len(per_contract_brier)
-            calls = len(per_contract_direction)
             return {
-                "contracts_with_brier": count,
-                "contract_mean_brier_score": (
-                    round(sum(per_contract_brier) / count, 6) if count else None
-                ),
-                "contracts_with_directional_call": calls,
+                "contracts_with_brier": len(briers),
+                "contract_mean_brier_score": mean_or_none(briers),
+                "contracts_with_directional_call": len(directional),
                 "latest_directional_accuracy_pct": (
-                    round(sum(per_contract_direction) / calls * 100, 2) if calls else None
+                    round(sum(directional) / len(directional) * 100, 2) if directional else None
                 ),
             }
 
-        def summarize_source(items):
-            observation_metrics = summarize_observations(items)
-            # Preserve the original flat observation-level keys for existing
-            # dashboard/API consumers while exposing the new explicit groups.
-            return {
-                **observation_metrics,
-                "observation_level": observation_metrics,
-                "contract_level": summarize_contracts(items),
-                "checkpoint_contract_level": {
-                    "10m": summarize_checkpoint(items, 540.0, 660.0),
-                    "5m": summarize_checkpoint(items, 240.0, 360.0),
-                    "1m": summarize_checkpoint(items, 0.0, 120.0),
-                },
+        for source, metrics in sources.items():
+            metrics["observation_level"] = dict(metrics)
+            metrics["contract_level"] = contract_summary(contract_groups[source])
+            metrics["checkpoint_contract_level"] = {
+                checkpoint: checkpoint_summary(checkpoint_groups[source][checkpoint])
+                for checkpoint in ("10m", "5m", "1m")
             }
 
         return {
@@ -913,8 +956,8 @@ class PredictionLedger:
                 "calibration_minimum_independent_contracts": 30,
                 "calibration_is_fitted": False,
             },
-            "official_verified": summarize_source(official),
-            "price_proxy_separate": summarize_source(proxy),
+            "official_verified": sources["official_verified"],
+            "price_proxy_separate": sources["price_proxy_separate"],
         }
 
     def record_absorption_reversal_observation(
