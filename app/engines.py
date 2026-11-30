@@ -1276,6 +1276,17 @@ class FinalDecisionEngine:
         decision_signal = ev.signal if core_agrees else (
             benchmark_signal if benchmark_override else Signal.WAIT
         )
+        # When the strict BRTI path is active, compare all other confirmed
+        # controls against the selected settlement direction, not against the
+        # conflicting spot/tape vote that this path is explicitly arbitrating.
+        if benchmark_override:
+            early_agrees = not early.active_window or early.signal == benchmark_signal
+            radar_agrees = not radar_confirmed or radar_signal == benchmark_signal
+            kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == benchmark_signal
+            cross_venue_agrees = not cross_venue_confirmed or cross_venue_signal == benchmark_signal
+            radar_conflict = radar_confirmed and not radar_agrees
+            kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
+            cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
         actionable_consensus = (
             (core_agrees or benchmark_override)
             and early_agrees and radar_agrees
