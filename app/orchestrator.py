@@ -52,6 +52,7 @@ class PredictorOrchestrator:
         self.total_cycle_errors: int = 0
         self.last_execution_error: Optional[str] = None
         self.last_settlement_error: Optional[str] = None
+        self.last_checkpoint_error: Optional[str] = None
         self._settlement_task: Optional[asyncio.Task] = None
         # Rotate bounded settlement batches so an old unresolved contract
         # cannot permanently starve newer contracts later in the backlog.
@@ -697,9 +698,14 @@ class PredictorOrchestrator:
         # The 10m/7m/5m checkpoint ledger is independent of the final
         # immutable scoreboard lock. It records only official contracts and
         # never changes the current UP/DOWN/WAIT verdict.
-        self._update_checkpoint_lifecycle(
-            new_contract, final, radar_leadership, ev, ts, record_to_db
-        )
+        try:
+            self._update_checkpoint_lifecycle(
+                new_contract, final, radar_leadership, ev, ts, record_to_db
+            )
+            self.last_checkpoint_error = None
+        except Exception as exc:
+            self.last_checkpoint_error = f"{type(exc).__name__}: {exc}"
+            logger.exception("Checkpoint persistence failed; live prediction cycle continues")
 
         # Publish one actionable verdict across E and F. Keep F's raw model
         # vote separately for diagnostics; never present it as a second
@@ -985,6 +991,7 @@ class PredictorOrchestrator:
             self.consecutive_cycle_errors
             or self.last_execution_error
             or self.last_settlement_error
+            or self.last_checkpoint_error
             or cycle_age is None
             or cycle_age > 5.0
         ):
@@ -1007,6 +1014,7 @@ class PredictorOrchestrator:
             "total_cycle_errors": self.total_cycle_errors,
             "last_execution_error": self.last_execution_error,
             "last_settlement_error": self.last_settlement_error,
+            "last_checkpoint_error": self.last_checkpoint_error,
             "settlement_reconciliation_running": bool(getattr(self, "_settlement_task", None) is not None and not getattr(self, "_settlement_task").done()),
             "market_data_health": "READY" if market_data_ready else "DEGRADED",
             "market_data_ready": market_data_ready,
