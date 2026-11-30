@@ -7,7 +7,7 @@ from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, Evidenc
 from app.win_radar import SettlementWinRadarEngine
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, SettlementWinRadarReport, Signal
+from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, SettlementWinRadarReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,168 @@ class PredictorOrchestrator:
         self._engine_f_lock_candidate_ticker = None
         self._engine_f_lock_candidate = Signal.WAIT
         self._engine_f_lock_candidate_count = 0
+
+    def _update_checkpoint_lifecycle(
+        self,
+        contract: ContractInfo,
+        final,
+        radar_leadership: RadarLeadershipReport,
+        evidence,
+        now: float,
+        record_to_db: bool,
+    ) -> None:
+        """Persist immutable 10m, 7m, and 5m checkpoint records separately from the official lock."""
+        if (
+            not record_to_db
+            or not contract.is_official_kalshi
+            or contract.strike_source != "KALSHI_OFFICIAL"
+            or not contract.ticker.startswith("KXBTC15M")
+        ):
+            return
+        remaining = float(contract.seconds_remaining)
+        if not math.isfinite(remaining) or remaining < settings.final_lockout_seconds:
+            return
+
+        existing_rows = self.ledger.get_checkpoint_predictions(
+            contract_ticker=contract.ticker, limit=10
+        )
+        records = {row["checkpoint_type"]: row for row in existing_rows}
+
+        def persist(
+            checkpoint_type: str,
+            signal: Signal,
+            status: str,
+            rationale: str,
+            reference_signal: Optional[Signal] = None,
+            capture_target_seconds: Optional[float] = None,
+            late_capture: bool = False,
+        ) -> None:
+            payload = {
+                "capture_target_seconds": capture_target_seconds,
+                "late_capture": late_capture,
+                "final": final.model_dump(),
+                "evidence": evidence.model_dump(),
+                "radar_leadership": radar_leadership.model_dump(),
+            }
+            row = self.ledger.record_checkpoint_prediction(
+                contract_ticker=contract.ticker,
+                checkpoint_type=checkpoint_type,
+                timestamp_iso=iso_now(now),
+                epoch_ts=now,
+                strike_price=contract.strike_price,
+                btc_price_at_pred=evidence.live_price,
+                seconds_remaining=round(remaining, 1),
+                signal=signal.value,
+                confidence=final.confidence,
+                up_prob=final.up_probability,
+                down_prob=final.down_probability,
+                status=status,
+                reference_signal=reference_signal.value if reference_signal else None,
+                rationale=rationale,
+                payload=payload,
+            )
+            records[checkpoint_type] = row
+
+        primary = records.get("PRIMARY_10M")
+        if primary is None and 420.0 < remaining <= 600.0:
+            signal = final.signal
+            late = remaining < 585.0
+            status = "LOCKED" if signal in (Signal.UP, Signal.DOWN) else "PASS"
+            if late:
+                status = "LATE_" + status
+            persist(
+                "PRIMARY_10M", signal, status,
+                f"10-minute primary checkpoint captured with {remaining:.1f}s remaining. {final.rationale}",
+                capture_target_seconds=600.0,
+                late_capture=late,
+            )
+            primary = records.get("PRIMARY_10M")
+
+        confirmation = records.get("CONFIRM_7M")
+        if confirmation is None and remaining <= 420.0 and remaining > 300.0:
+            primary_signal = Signal(primary["signal"]) if primary else Signal.WAIT
+            current_signal = final.signal
+            if primary is None:
+                status = "NO_PRIMARY"
+                rationale = "7-minute confirmation window reached without a recorded 10-minute primary checkpoint."
+            elif primary_signal == Signal.WAIT:
+                status = "PRIMARY_PASS"
+                rationale = "Primary checkpoint was WAIT; this 7-minute read is not a confirmation of a directional lock."
+            elif current_signal == primary_signal:
+                status = "CONFIRMED"
+                rationale = f"7-minute confirmation supports the immutable primary {primary_signal.value} checkpoint."
+            elif current_signal in (Signal.UP, Signal.DOWN):
+                status = "REVERSED"
+                rationale = f"7-minute confirmation opposes the immutable primary {primary_signal.value} checkpoint."
+            else:
+                status = "NOT_CONFIRMED"
+                rationale = f"7-minute confirmation is WAIT; primary {primary_signal.value} remains unchanged but unconfirmed."
+            late = remaining < 405.0
+            if late:
+                rationale += f" Confirmation was captured late at {remaining:.1f}s remaining."
+            persist(
+                "CONFIRM_7M", current_signal, status, rationale,
+                reference_signal=primary_signal if primary else None,
+                capture_target_seconds=420.0,
+                late_capture=late,
+            )
+            confirmation = records.get("CONFIRM_7M")
+
+        primary = records.get("PRIMARY_10M")
+        backup = records.get("BACKUP_5M")
+        if backup is None and remaining <= 300.0 and remaining > settings.final_lockout_seconds:
+            primary_signal = Signal(primary["signal"]) if primary else Signal.WAIT
+            confirmation_status = confirmation.get("status") if confirmation else None
+            should_backup = (
+                primary is None
+                or primary_signal == Signal.WAIT
+                or confirmation_status != "CONFIRMED"
+            )
+            if should_backup:
+                if primary is None:
+                    reason = "no primary checkpoint was recorded"
+                    status = "BACKUP_NO_PRIMARY"
+                elif primary_signal == Signal.WAIT:
+                    reason = "the primary checkpoint was PASS/WAIT"
+                    status = "BACKUP_AFTER_PRIMARY_PASS"
+                else:
+                    reason = "the primary checkpoint was not confirmed at seven minutes"
+                    status = "BACKUP_AFTER_UNCONFIRMED_PRIMARY"
+                if final.signal == Signal.WAIT:
+                    status += "_PASS"
+                else:
+                    status += "_LOCKED"
+                late = remaining < 285.0
+                if late:
+                    status = "LATE_" + status
+                persist(
+                    "BACKUP_5M", final.signal, status,
+                    f"5-minute backup captured because {reason}. {final.rationale}",
+                    reference_signal=primary_signal if primary else None,
+                    capture_target_seconds=300.0,
+                    late_capture=late,
+                )
+                backup = records.get("BACKUP_5M")
+
+        primary = records.get("PRIMARY_10M")
+        backup = records.get("BACKUP_5M")
+        reference_signal = Signal(primary["signal"]) if primary else (
+            Signal(backup["signal"]) if backup else Signal.WAIT
+        )
+        reversal_side = radar_leadership.effective_control
+        if (
+            "REVERSAL_WARNING" not in records
+            and reference_signal in (Signal.UP, Signal.DOWN)
+            and radar_leadership.reversal_confirmed
+            and reversal_side in (Signal.UP, Signal.DOWN)
+            and reversal_side != reference_signal
+        ):
+            persist(
+                "REVERSAL_WARNING", reversal_side, "WARNING",
+                f"Emergency reversal warning: confirmed radar control changed against the checkpoint direction {reference_signal.value}.",
+                reference_signal=reference_signal,
+                capture_target_seconds=None,
+            )
 
     def _analyze_radar_diagnostics(
         self,
@@ -532,6 +694,13 @@ class PredictorOrchestrator:
                 "rationale": f"WAIT: {interlock_reason}; no directional prediction is actionable.",
             })
 
+        # The 10m/7m/5m checkpoint ledger is independent of the final
+        # immutable scoreboard lock. It records only official contracts and
+        # never changes the current UP/DOWN/WAIT verdict.
+        self._update_checkpoint_lifecycle(
+            new_contract, final, radar_leadership, ev, ts, record_to_db
+        )
+
         # Publish one actionable verdict across E and F. Keep F's raw model
         # vote separately for diagnostics; never present it as a second
         # competing trade instruction when the arbiter has withheld a verdict.
@@ -689,7 +858,7 @@ class PredictorOrchestrator:
                 "locked_at_iso": stored_forecast_lock["timestamp_iso"],
                 "lock_ticker": stored_forecast_lock["contract_ticker"],
             })
-        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, radar_leadership=radar_leadership, settlement_win_radar=settlement_win_radar, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
+        self.latest_snapshot = DashboardSnapshot(server_time_iso=iso_now(ts), contract=new_contract, feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness, absorption_reversal=absorption_reversal, radar_leadership=radar_leadership, settlement_win_radar=settlement_win_radar, regime=regime, early=early, final=final, engines=engines_summary, forecast=forecast, checkpoint_predictions=[CheckpointPrediction(**row) for row in self.ledger.get_checkpoint_predictions(contract_ticker=new_contract.ticker, limit=10)], checkpoint_scoreboard=[CheckpointScoreboard(**row) for row in self.ledger.get_checkpoint_scoreboard()], scoreboard=self.ledger.get_scoreboard(), recent_predictions=self.ledger.get_recent_predictions(limit=20), recent_trades=self.ledger.get_recent_trades(limit=15))
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:
