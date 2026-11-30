@@ -1582,11 +1582,52 @@ class MarketDataHub:
             else:
                 brti_detail += "; no prior official BRTI tick cached"
 
+        brti_ws_runtime = self._feed_runtime.get("BRTI Feed Worker", {})
+        brti_rest_runtime = self._feed_runtime.get("BRTI REST Fallback Worker", {})
+        brti_diagnostic_text = f"{brti_detail}; {self.brti_rest_detail}".lower()
+        if "http 401" in brti_diagnostic_text or "http 403" in brti_diagnostic_text or "entitlement" in brti_diagnostic_text:
+            entitlement_state = "ACCESS_DENIED"
+        elif "indexlist does not currently include brti" in brti_diagnostic_text:
+            entitlement_state = "INDEX_UNAVAILABLE"
+        elif "subscription error" in brti_diagnostic_text:
+            entitlement_state = "SUBSCRIPTION_REJECTED"
+        elif self._private_key is None or not settings.kalshi_key_id:
+            entitlement_state = "NOT_CONFIGURED"
+        elif self.brti_status == "LIVE":
+            entitlement_state = "AVAILABLE"
+        else:
+            entitlement_state = "UNCONFIRMED"
+        if "subscription acknowledgement" in brti_diagnostic_text:
+            subscription_state = "AWAITING_ACKNOWLEDGEMENT"
+        elif "subscribed to" in brti_diagnostic_text or "confirmed in" in brti_diagnostic_text:
+            subscription_state = "ACKNOWLEDGED"
+        elif "subscription error" in brti_diagnostic_text:
+            subscription_state = "REJECTED"
+        else:
+            subscription_state = "UNKNOWN"
+        brti_diagnostics = {
+            "authoritative_source": "CF_BENCHMARKS_BRTI",
+            "index_id": "BRTI",
+            "websocket_worker_state": brti_ws_runtime.get("state", "STOPPED"),
+            "websocket_restart_count": int(brti_ws_runtime.get("restart_count", 0)),
+            "websocket_last_error": brti_ws_runtime.get("last_error"),
+            "websocket_detail": self.brti_detail,
+            "subscription_state": subscription_state,
+            "entitlement_state": entitlement_state,
+            "rest_worker_state": brti_rest_runtime.get("state", "STOPPED"),
+            "rest_restart_count": int(brti_rest_runtime.get("restart_count", 0)),
+            "rest_last_error": brti_rest_runtime.get("last_error"),
+            "rest_detail": self.brti_rest_detail,
+            "last_official_tick_epoch": self.last_brti_ts or None,
+            "last_official_tick_age_seconds": round(brti_age, 2) if brti_age is not None else None,
+            "official_tick_fresh": brti_status == "LIVE" and self.brti_status == "LIVE",
+            "auth_configured": bool(settings.kalshi_key_id and self._private_key is not None),
+        }
         statuses = [
             FeedStatus(name="Primary Spot Feed", status=spot_status, last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None, age_seconds=round(spot_age, 2) if spot_age is not None else None, detail=self.active_spot_source),
             FeedStatus(name="Order Book Depth", status=book_status, last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None, age_seconds=round(book_age, 2) if book_age is not None else None, detail=f"{len(self.bids)} bid / {len(self.asks)} ask levels; source={self.last_book_source}"),
             FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else ""))),
-            FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail),
+            FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail, diagnostics=brti_diagnostics),
         ]
         for name, runtime in self._feed_runtime.items():
             if runtime.get("restart_count", 0) or runtime.get("state") not in (None, "STOPPED"):
