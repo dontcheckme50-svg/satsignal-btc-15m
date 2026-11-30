@@ -1,6 +1,4 @@
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timezone
-
 import pytest
 
 from app.config import settings
@@ -60,12 +58,13 @@ def test_delayed_kalshi_refresh_uses_non_actionable_proxy_then_adopts_new_offici
     opened = 1_800_000_000.0
     boundary = opened + 900.0
     old = _contract("KXBTC15M-OLD", opened, boundary, 90000.0)
-    hub = _healthy_hub(old, boundary - 1.0, 90010.0)
+    first_ts = boundary - 100.0
+    hub = _healthy_hub(old, first_ts, 90010.0)
     orchestrator = PredictorOrchestrator(hub, ledger)
     orchestrator.final_engine.decide = _up_report
 
     # Establish an old-contract candidate immediately before its close.
-    first = orchestrator.evaluate_once(now=boundary - 1.0)
+    first = orchestrator.evaluate_once(now=first_ts)
     assert first.contract.ticker == old.ticker
     assert orchestrator._directional_lock_candidate_ticker == old.ticker
     assert orchestrator._directional_lock_candidate_count == 1
