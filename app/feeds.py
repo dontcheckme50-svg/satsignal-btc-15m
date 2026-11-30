@@ -224,6 +224,7 @@ class MarketDataHub:
                 "kalshi_contract": self.kalshi_contract,
                 "last_kalshi_ts": self.last_kalshi_ts,
                 "last_kalshi_contract_ts": self.last_kalshi_contract_ts,
+                "last_kalshi_ws_heartbeat_ts": self.last_kalshi_ws_heartbeat_ts,
                 "official_brti_price": self.official_brti_price,
                 "last_brti_ts": self.last_brti_ts,
                 "brti_status": self.brti_status,
@@ -1795,6 +1796,17 @@ class MarketDataHub:
                     backoff_seconds = min(backoff_seconds * 2.0, 20.0)
     def get_feed_statuses(self) -> List[FeedStatus]:
         now = time.time()
+        market_state = self.snapshot_market_state()
+        active_spot_source = market_state["active_spot_source"]
+        last_spot_ts = market_state["last_spot_ts"]
+        last_book_ts = market_state["last_book_ts"]
+        last_book_source = market_state["last_book_source"]
+        last_kalshi_ts = market_state["last_kalshi_ts"]
+        last_brti_ts = market_state["last_brti_ts"]
+        kalshi_contract = market_state["kalshi_contract"]
+        brti_price = market_state["official_brti_price"]
+        current_brti_status = market_state["brti_status"]
+
         def status_for(ts):
             if not ts:
                 return "UNAVAILABLE", None
@@ -1805,45 +1817,44 @@ class MarketDataHub:
                 return "STALE", age
             return "LIVE", age
 
-        spot_status, spot_age = status_for(self.last_spot_ts)
-        if spot_status == "LIVE" and self.active_spot_source != "BINANCE_SPOT":
+        spot_status, spot_age = status_for(last_spot_ts)
+        if spot_status == "LIVE" and active_spot_source != "BINANCE_SPOT":
             spot_status = "FALLBACK"
         spot_diagnostics = self._spot_diagnostics_snapshot()
-        with self._history_lock:
-            trade_integrity = {
-                "trade_stream_source": self.trade_stream_source,
-                "trade_stream_connected_since_ts": self.trade_stream_connected_since_ts,
-                "trade_stream_integrity_ok": self.trade_stream_integrity_ok,
-                "active_spot_source_since_ts": self.active_spot_source_since_ts,
-            }
-            book_levels = {
-                "bid_levels": len(self.bids),
-                "ask_levels": len(self.asks),
-                "book_source": self.last_book_source,
-                "active_spot_source": self.active_spot_source,
-            }
-        book_status, book_age = status_for(self.last_book_ts)
-        if book_status in ("LIVE", "FALLBACK") and self.active_spot_source and self.last_book_source != self.active_spot_source:
+        trade_integrity = {
+            "trade_stream_source": market_state["trade_stream_source"],
+            "trade_stream_connected_since_ts": market_state["trade_stream_connected_since_ts"],
+            "trade_stream_integrity_ok": market_state["trade_stream_integrity_ok"],
+            "active_spot_source_since_ts": market_state["active_spot_source_since_ts"],
+        }
+        book_levels = {
+            "bid_levels": len(market_state["bids"]),
+            "ask_levels": len(market_state["asks"]),
+            "book_source": last_book_source,
+            "active_spot_source": active_spot_source,
+        }
+        book_status, book_age = status_for(last_book_ts)
+        if book_status in ("LIVE", "FALLBACK") and active_spot_source and last_book_source != active_spot_source:
             book_status = "SOURCE_MISMATCH"
-        kalshi_status, kalshi_age = status_for(self.last_kalshi_ts)
-        ws_heartbeat_age = safe_age_seconds(self.last_kalshi_ws_heartbeat_ts, now)
-        if kalshi_status == "LIVE" and (self.kalshi_contract is None or self.kalshi_contract.close_timestamp <= now):
+        kalshi_status, kalshi_age = status_for(last_kalshi_ts)
+        ws_heartbeat_age = safe_age_seconds(market_state["last_kalshi_ws_heartbeat_ts"], now)
+        if kalshi_status == "LIVE" and (kalshi_contract is None or kalshi_contract.close_timestamp <= now):
             kalshi_status = "UNAVAILABLE"
-        brti_status, brti_age = status_for(self.last_brti_ts)
-        if self.brti_status == "UNAVAILABLE" or self.official_brti_price is None or not self.last_brti_ts:
+        brti_status, brti_age = status_for(last_brti_ts)
+        if current_brti_status == "UNAVAILABLE" or brti_price is None or not last_brti_ts:
             brti_status = "UNAVAILABLE"
-        elif brti_status == "LIVE" and self.brti_status != "LIVE":
-            brti_status = self.brti_status
+        elif brti_status == "LIVE" and current_brti_status != "LIVE":
+            brti_status = current_brti_status
 
         brti_detail = self.brti_detail
         if self.brti_rest_detail:
             brti_detail += f"; REST latest-values fallback: {self.brti_rest_detail}"
         if "reconnect" in brti_detail.lower() or "waiting for first tick" in brti_detail.lower():
-            if self.last_brti_ts > 0 and self.official_brti_price is not None:
-                cached_age = safe_age_seconds(self.last_brti_ts, now)
+            if last_brti_ts > 0 and brti_price is not None:
+                cached_age = safe_age_seconds(last_brti_ts, now)
                 if cached_age is not None:
                     brti_detail += (
-                        f"; cached official BRTI value={self.official_brti_price:.2f}; "
+                        f"; cached official BRTI value={brti_price:.2f}; "
                         f"last tick age={cached_age:.2f}s (not a new tick)"
                     )
             else:
@@ -1851,8 +1862,9 @@ class MarketDataHub:
 
         kalshi_ws_runtime = self._feed_runtime.get("Kalshi Ticker WebSocket Worker", {})
         kalshi_diagnostics = {
-            "active_contract_ticker": self.kalshi_contract.ticker if self.kalshi_contract else None,
-            "contract_refresh_age_seconds": round(now - self.last_kalshi_contract_ts, 2) if self.last_kalshi_contract_ts > 0 else None,
+            "active_contract_ticker": kalshi_contract.ticker if kalshi_contract else None,
+            "contract_refresh_age_seconds": round(now - market_state["last_kalshi_contract_ts"], 2)
+            if market_state["last_kalshi_contract_ts"] > 0 else None,
             "quote_snapshot_age_seconds": round(kalshi_age, 2) if kalshi_age is not None else None,
             "quote_snapshot_fresh": kalshi_status == "LIVE",
             "ticker_websocket_worker_state": kalshi_ws_runtime.get("state", "STOPPED"),
@@ -1872,7 +1884,7 @@ class MarketDataHub:
             entitlement_state = "SUBSCRIPTION_REJECTED"
         elif self._private_key is None or not settings.kalshi_key_id:
             entitlement_state = "NOT_CONFIGURED"
-        elif self.brti_status == "LIVE":
+        elif current_brti_status == "LIVE":
             entitlement_state = "AVAILABLE"
         else:
             entitlement_state = "UNCONFIRMED"
@@ -1897,28 +1909,44 @@ class MarketDataHub:
             "rest_restart_count": int(brti_rest_runtime.get("restart_count", 0)),
             "rest_last_error": brti_rest_runtime.get("last_error"),
             "rest_detail": self.brti_rest_detail,
-            "last_official_tick_epoch": self.last_brti_ts or None,
+            "last_official_tick_epoch": last_brti_ts or None,
             "last_official_tick_age_seconds": round(brti_age, 2) if brti_age is not None else None,
-            "official_tick_fresh": brti_status == "LIVE" and self.brti_status == "LIVE",
+            "official_tick_fresh": brti_status == "LIVE" and current_brti_status == "LIVE",
             "auth_configured": bool(settings.kalshi_key_id and self._private_key is not None),
         }
         statuses = [
             FeedStatus(
                 name="Primary Spot Feed", status=spot_status,
-                last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None,
+                last_updated_iso=iso_now(last_spot_ts) if last_spot_ts > 0 else None,
                 age_seconds=round(spot_age, 2) if spot_age is not None else None,
-                detail=f"{self.active_spot_source}; trade stream={trade_integrity['trade_stream_source']}; integrity={'VERIFIED' if trade_integrity['trade_stream_integrity_ok'] else 'UNVERIFIED'}",
+                detail=f"{active_spot_source}; trade stream={trade_integrity['trade_stream_source']}; integrity={'VERIFIED' if trade_integrity['trade_stream_integrity_ok'] else 'UNVERIFIED'}",
                 diagnostics={**spot_diagnostics, **trade_integrity},
             ),
             FeedStatus(
                 name="Order Book Depth", status=book_status,
-                last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None,
+                last_updated_iso=iso_now(last_book_ts) if last_book_ts > 0 else None,
                 age_seconds=round(book_age, 2) if book_age is not None else None,
                 detail=f"{book_levels['bid_levels']} bid / {book_levels['ask_levels']} ask levels; source={book_levels['book_source']}",
                 diagnostics=book_levels,
             ),
-            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else "")), diagnostics=kalshi_diagnostics),
-            FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail, diagnostics=brti_diagnostics),
+            FeedStatus(
+                name="Kalshi KXBTC15M", status=kalshi_status,
+                last_updated_iso=iso_now(last_kalshi_ts) if last_kalshi_ts > 0 else None,
+                age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None,
+                detail=(
+                    self.kalshi_status_detail
+                    + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago"
+                       if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else "")
+                ),
+                diagnostics=kalshi_diagnostics,
+            ),
+            FeedStatus(
+                name="CF Benchmarks BRTI", status=brti_status,
+                last_updated_iso=iso_now(last_brti_ts) if last_brti_ts > 0 else None,
+                age_seconds=round(brti_age, 2) if brti_age is not None else None,
+                detail=brti_detail,
+                diagnostics=brti_diagnostics,
+            ),
         ]
         for name, runtime in self._feed_runtime.items():
             if runtime.get("restart_count", 0) or runtime.get("state") not in (None, "STOPPED"):
