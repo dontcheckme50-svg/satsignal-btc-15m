@@ -217,7 +217,7 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_win_radar_contract_epoch ON settlement_win_radar_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_win_radar_unsettled ON settlement_win_radar_observations(settled);
                 -- Cover the settled radar statistics scan and its contract/time ordering.
-                -- The partial predicate excludes pending rows; INCLUDE keeps the metric
+                -- The partial predicate excludes pending rows and INCLUDE keeps the metric
                 -- columns available for PostgreSQL index-only scans when visibility permits.
                 CREATE INDEX IF NOT EXISTS idx_win_radar_settled_stats
                 ON settlement_win_radar_observations(settlement_source, contract_ticker, epoch_ts, seconds_remaining)
