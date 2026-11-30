@@ -283,6 +283,10 @@ def test_kalshi_market_quote_is_ignored_when_live_inputs_are_stale():
         kalshi_market_signal=Signal.DOWN,
         kalshi_yes_probability=0.30,
         kalshi_quote_spread=0.04,
+        cross_venue_status="READY",
+        cross_venue_signal=Signal.DOWN,
+        cross_venue_venue_count=3,
+        cross_venue_agreement_ratio=0.6667,
     )
 
     final = FinalDecisionEngine().decide(
@@ -293,6 +297,7 @@ def test_kalshi_market_quote_is_ignored_when_live_inputs_are_stale():
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "BLOCKED_INPUTS"
     assert not any("Kalshi Market" in item for item in final.agreement_details)
+    assert not any("Cross-Venue Flow" in item for item in final.agreement_details)
 
 
 
