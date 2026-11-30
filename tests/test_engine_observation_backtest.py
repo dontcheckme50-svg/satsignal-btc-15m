@@ -1,0 +1,268 @@
+import pytest
+
+from app.engine_observation_backtest import evaluate_engine_observations
+
+
+def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP",
+                 final_up=0.8, forecast_model="DOWN", forecast_up=0.3,
+                 source="KALSHI_VERIFIED", settled=1):
+    return {
+        "contract_ticker": ticker,
+        "epoch_ts": float(epoch),
+        "seconds_remaining": float(remaining),
+        "settlement_source": source,
+        "settled": settled,
+        "actual_outcome": outcome,
+        "payload": {
+            "contract": {
+                "ticker": ticker,
+                "is_official_kalshi": True,
+                "strike_source": "KALSHI_OFFICIAL",
+                "strike_price": 100000.0,
+                "open_timestamp": float(close) - 900.0,
+                "close_timestamp": float(close),
+            },
+            "evidence": {"signal": "UP"},
+            "early": {"signal": "UP", "up_prob": 0.75},
+            "final": {"signal": final_signal, "up_probability": final_up},
+            # Forecast display signal may be overwritten by Engine E.
+            "forecast": {"signal": "UP", "model_signal": forecast_model,
+                         "up_probability": forecast_up},
+            "weakness": {"weakness_score": 20.0},
+            "regime": {"regime": "STABLE MARKET"},
+        },
+    }
+
+
+def test_engine_backtest_uses_only_verified_official_settled_contracts():
+    rows = [
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0, source="SPOT_PROXY"),
+        _observation("SYNTH-BTC15M-C", 2400.0, 3000.0, 600.0),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0, settled=0),
+    ]
+    report = evaluate_engine_observations(rows)
+    assert report["accepted_observations"] == 1
+    assert report["rejected_observations"] == 3
+    assert report["independent_contracts"] == 1
+    assert report["walk_forward_status"] == "INSUFFICIENT_CONTRACTS"
+    assert report["walk_forward_summary"] is None
+
+
+def test_engine_backtest_splits_all_observations_by_contract_chronologically():
+    rows = [
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
+        _observation("KXBTC15M-A", 700.0, 1000.0, 300.0),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0),
+        _observation("KXBTC15M-C", 2400.0, 3000.0, 600.0),
+        _observation("KXBTC15M-C", 2700.0, 3000.0, 300.0),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0),
+    ]
+    report = evaluate_engine_observations(rows, holdout_fraction=0.25)
+    assert report["train_contracts"] == ["KXBTC15M-A", "KXBTC15M-B", "KXBTC15M-C"]
+    assert report["holdout_contracts"] == ["KXBTC15M-D"]
+    assert report["models"]["train"]["final"]["observations"] == 5
+    assert report["models"]["holdout"]["final"]["observations"] == 1
+    assert report["walk_forward_status"] == "READY"
+    folds = report["walk_forward_folds"]
+    assert [fold["test_contract"] for fold in folds] == ["KXBTC15M-C", "KXBTC15M-D"]
+    assert folds[0]["prior_contracts"] == ["KXBTC15M-A", "KXBTC15M-B"]
+    assert folds[1]["prior_contracts"] == ["KXBTC15M-A", "KXBTC15M-B", "KXBTC15M-C"]
+    assert all(fold["test_contract"] not in fold["prior_contracts"] for fold in folds)
+    assert report["walk_forward_summary"]["models"]["final"]["observations"] == 3
+
+
+def test_engine_backtest_scores_wait_probabilities_but_not_directional_accuracy():
+    rows = [
+        _observation("KXBTC15M-A", 940.0, 1000.0, 60.0,
+                     outcome="DOWN", final_signal="WAIT", final_up=0.55),
+        _observation("KXBTC15M-B", 1940.0, 2000.0, 60.0,
+                     outcome="UP", final_signal="UP", final_up=0.8),
+        _observation("KXBTC15M-C", 2940.0, 3000.0, 60.0,
+                     outcome="DOWN", final_signal="DOWN", final_up=0.2),
+    ]
+    report = evaluate_engine_observations(rows)
+    train = report["models"]["train"]["final"]
+    assert train["observations"] == 2
+    assert train["probability_observations"] == 2
+    assert train["directional_calls"] == 1
+    assert train["coverage_pct"] == 50.0
+    assert train["brier_score"] == 0.17125
+    assert train["log_loss"] == 0.510826
+    assert train["expected_calibration_error"] == 0.375
+    assert train["calibration_bins"][2]["count"] == 1
+    assert train["calibration_bins"][4]["count"] == 1
+
+
+def test_engine_backtest_uses_forecast_model_signal_not_display_signal():
+    rows = [
+        _observation("KXBTC15M-A", 940.0, 1000.0, 60.0,
+                     outcome="DOWN", forecast_model="DOWN", forecast_up=0.2),
+    ]
+    report = evaluate_engine_observations(rows)
+    forecast = report["models"]["train"]["forecast"]
+    assert forecast["directional_calls"] == 1
+    assert forecast["directional_accuracy_pct"] == 100.0
+
+
+def test_engine_backtest_rejects_post_close_or_contract_mismatched_observations():
+    post_close = _observation("KXBTC15M-A", 1001.0, 1000.0, 0.0)
+    mismatch = _observation("KXBTC15M-B", 100.0, 1000.0, 900.0)
+    mismatch["payload"]["contract"]["ticker"] = "KXBTC15M-OTHER"
+    report = evaluate_engine_observations([post_close, mismatch])
+    assert report["accepted_observations"] == 0
+    assert report["rejected_observations"] == 2
+
+
+def test_engine_backtest_rejects_invalid_holdout_fraction():
+    with pytest.raises(ValueError):
+        evaluate_engine_observations([], holdout_fraction=1.0)
+
+
+
+def test_family_diagnostics_require_fresh_quality_and_never_mark_family_as_vote():
+    rows = [
+        _observation("KXBTC15M-A", 940.0, 1000.0, 60.0, outcome="UP"),
+        _observation("KXBTC15M-B", 1940.0, 2000.0, 60.0, outcome="DOWN"),
+    ]
+    for row, signal in zip(rows, ("UP", "UP")):
+        row["payload"]["evidence"]["evidence_families"] = {
+            "aggressive_flow": {
+                "contract_ticker": row["contract_ticker"],
+                "evaluated_at": row["epoch_ts"],
+                "age_seconds": 1.0,
+                "score": 0.5,
+                "signal": signal,
+                "quality": 0.8,
+                "source": "spot_trade_tape",
+                "independence_group": "AGGRESSOR_FLOW",
+                "components": ["buy_sell_pressure_60s", "trade_delta_60s"],
+            }
+        }
+        row["payload"]["weakness"] = {"family_quality": {"aggressive_flow": 0.7}}
+
+    # A third stale observation is ignored by family attribution.
+    stale = _observation("KXBTC15M-C", 2940.0, 3000.0, 60.0, outcome="DOWN")
+    stale["payload"]["evidence"]["evidence_families"] = {
+        "aggressive_flow": {
+            "contract_ticker": stale["contract_ticker"],
+            "evaluated_at": stale["epoch_ts"],
+            "age_seconds": 75.0,
+            "score": 0.5,
+            "signal": "UP",
+            "quality": 1.0,
+            "source": "spot_trade_tape",
+            "independence_group": "AGGRESSOR_FLOW",
+            "components": ["buy_sell_pressure_60s", "trade_delta_60s"],
+        }
+    }
+
+    report = evaluate_engine_observations(rows + [stale])
+    family = report["family_diagnostics"]["train"]["aggressive_flow"]
+    assert family["observations"] == 2
+    assert family["directional_calls"] == 2
+    assert family["directional_accuracy_pct"] == 50.0
+    assert family["is_independent_vote"] is False
+
+
+
+def test_engine_backtest_rejects_malformed_historical_payloads_without_crashing():
+    malformed_contract = _observation("KXBTC15M-A", 400.0, 1000.0, 600.0)
+    malformed_contract["payload"]["contract"] = "not-an-object"
+    malformed_json = _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0)
+    malformed_json["payload"] = "{not valid json"
+    report = evaluate_engine_observations([malformed_contract, malformed_json])
+    assert report["accepted_observations"] == 0
+    assert report["rejected_observations"] == 2
+
+
+def test_radar_and_absorption_diagnostics_are_scored_separately_from_engine_votes():
+    rows = [
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0, outcome="UP"),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0, outcome="UP"),
+        _observation("KXBTC15M-C", 2400.0, 3000.0, 600.0, outcome="DOWN"),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0, outcome="DOWN"),
+    ]
+    for row in rows:
+        row["payload"]["radar_leadership"] = {
+            "status": "READY",
+            "dominant_aggressor": "UP",
+            "provisional_leader": "UP",
+            "leadership_state": "UP_LEAD",
+            "provisional_quality": 0.8,
+            "effective_control": "UP",
+            "reversal_confirmed": True,
+            "evidence_quality": 0.9,
+            "kalshi_market_status": "READY",
+            "kalshi_market_signal": "UP",
+            "kalshi_yes_probability": 0.75,
+            "kalshi_quote_spread": 0.02,
+            "cross_venue_status": "READY",
+            "cross_venue_signal": "UP",
+            "cross_venue_venue_count": 3,
+            "cross_venue_agreement_ratio": 0.8,
+        }
+        row["payload"]["absorption_reversal"] = {
+            "status": "READY",
+            "reversal_signal": "UP",
+            "reversal_confirmed": True,
+            "trade_sample_quality": 0.9,
+        }
+        row["payload"]["settlement_win_radar"] = {
+            "status": "READY",
+            "signal": "UP",
+            "up_probability": 0.8,
+            "evidence_quality": 0.9,
+        }
+
+    # Engine B/settlement checks may disqualify a reversal; it must not be
+    # scored as a confirmed reversal merely because its signal field is UP.
+    rows[1]["payload"]["radar_leadership"]["reversal_confirmed"] = False
+    rows[1]["payload"]["absorption_reversal"]["reversal_confirmed"] = False
+
+    report = evaluate_engine_observations(rows, holdout_fraction=0.25)
+    radar = report["radar_diagnostics"]["train"]
+
+    assert radar["dominant_aggressor"]["directional_calls"] == 3
+    assert radar["provisional_leader"]["directional_calls"] == 3
+    assert radar["confirmed_control"]["directional_calls"] == 2
+    assert radar["cross_venue_flow"]["directional_calls"] == 3
+    assert radar["kalshi_market"]["directional_calls"] == 3
+    assert radar["confirmed_absorption_reversal"]["directional_calls"] == 2
+    assert radar["official_brti_settlement_radar"]["directional_calls"] == 3
+    assert radar["official_brti_settlement_radar"]["brier_score"] == 0.24
+    assert radar["cross_venue_flow"]["is_independent_vote"] is False
+    assert radar["confirmed_control"]["diagnostic_only"] is True
+
+
+def test_backtest_stratifies_final_performance_by_regime_and_weakness_context():
+    rows = [
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0, outcome="UP", final_signal="UP"),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0, outcome="DOWN", final_signal="UP"),
+        _observation("KXBTC15M-C", 2400.0, 3000.0, 600.0, outcome="DOWN", final_signal="DOWN"),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0, outcome="DOWN", final_signal="WAIT"),
+    ]
+    for row, regime, weakness_score in zip(
+        rows,
+        ("STABLE MARKET", "STABLE MARKET", "SHAKY MARKET", "HIGH-RISK REVERSAL"),
+        (10.0, 15.0, 35.0, 70.0),
+    ):
+        row["payload"]["regime"] = {"regime": regime}
+        row["payload"]["weakness"] = {"weakness_score": weakness_score}
+
+    report = evaluate_engine_observations(rows, holdout_fraction=0.25)
+    context = report["context_diagnostics"]["train"]
+
+    stable = context["by_regime"]["STABLE MARKET"]
+    shaky = context["by_regime"]["SHAKY MARKET"]
+    low_weakness = context["by_weakness_score"]["0-19"]
+    medium_weakness = context["by_weakness_score"]["20-39"]
+
+    assert stable["observations"] == 2
+    assert stable["directional_accuracy_pct"] == 50.0
+    assert shaky["directional_accuracy_pct"] == 100.0
+    assert low_weakness["directional_calls"] == 2
+    assert low_weakness["directional_accuracy_pct"] == 50.0
+    assert medium_weakness["directional_accuracy_pct"] == 100.0
+    assert context["diagnostic_only"] is True
+    assert stable["is_directional_vote"] is False

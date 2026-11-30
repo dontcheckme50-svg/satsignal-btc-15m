@@ -3,10 +3,14 @@ from typing import List, Optional, Tuple
 import numpy as np
 from scipy.stats import norm
 from app.config import settings
+from app.intelligence import (
+    build_evidence_family, clamp_quality, direction_from_probability,
+    direction_from_score, is_usable_evidence_family, opposes,
+)
 from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
 class EvidenceEngine:
-    def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None) -> EvidenceMetrics:
+    def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None, book_age_sec: Optional[float] = None, book_source_matches: bool = True) -> EvidenceMetrics:
         dist = live_price - contract.strike_price
         dist_pct = (dist / contract.strike_price * 100.0) if contract.strike_price > 0 else 0.0
         recent_trades = [t for t in trades if contract.open_timestamp <= t[0] and now - 60.0 <= t[0] <= now]
@@ -149,18 +153,99 @@ class EvidenceEngine:
             and abs(dist / contract.strike_price * 10000.0) >= 0.5
             and abs(float(brti_distance) / contract.strike_price * 10000.0) >= 0.5
         )
-        # Evidence raw_score is deliberately tape/microstructure-only.
-        # Strike distance (including official BRTI) is supplied separately to
-        # FinalDecisionEngine; mixing it here would count location twice.
+        # Build the normalized family observations first. Engine A's composite
+        # score is derived from these same family values that Engine D consumes;
+        # correlated tape, liquidity, and price-response measurements therefore
+        # cannot acquire different weights in the two engines.
+        structure_component = (
+            1.0 if structure == "BULLISH_HH_HL"
+            else -1.0 if structure == "BEARISH_LH_LL" else 0.0
+        )
+        flow_pressure = (buy_pct - sell_pct) / 100.0
+        flow_cvd_component = cvd_bias_score if cvd_history_complete else 0.0
+        flow_score = 0.75 * flow_pressure + 0.25 * flow_cvd_component
+        liquidity_score = 0.65 * obi + 0.35 * large_bias
+        price_response_score = (
+            0.80 * float(np.clip(mom_score / 100.0, -1.0, 1.0))
+            + 0.20 * structure_component
+        )
+        flow_age_seconds = (
+            now - max(t[0] for t in recent_trades) if recent_trades else None
+        )
+        flow_family_quality = (
+            flow_sample_quality * max(0.0, 1.0 - flow_age_seconds / 60.0)
+            if flow_age_seconds is not None else 0.0
+        )
+        liquidity_family_quality = float(
+            (bid_depth + ask_depth) > 0
+            and book_source_matches
+            and book_age_sec is not None
+            and math.isfinite(float(book_age_sec))
+            and 0.0 <= float(book_age_sec) <= settings.stale_feed_threshold_sec
+        )
+        price_response_quality = (
+            1.0 if momentum_30s_available else (
+                0.5 if (
+                    structure_history_sufficient
+                    and latest_observation_age is not None
+                    and 0.0 <= latest_observation_age <= settings.stale_feed_threshold_sec
+                ) else 0.0
+            )
+        )
+        # Keep the legacy 18-point Evidence threshold while deriving the score
+        # from one contribution per family. Dividing this composite by 50 gives
+        # Engine D's matching family logit before its absorption/weakness checks.
         raw_score = float(np.clip(
-            ((buy_pct - 50.0) / 50.0) * 30.0 * flow_sample_quality
-            + (0.65 * obi + 0.35 * large_bias) * 25.0
-            + (mom_score / 100.0) * 25.0
-            + cvd_bias_score * 10.0,
+            40.0 * flow_score * flow_family_quality
+            + 31.25 * price_response_score * price_response_quality
+            + 25.0 * liquidity_score * liquidity_family_quality,
             -80.0, 80.0,
         ))
-        sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
-        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
+        sig = direction_from_score(raw_score, 18.0)
+        settlement_score = math.tanh(float(strike_z)) if strike_z is not None else 0.0
+        evidence_families = {
+            "aggressive_flow": build_evidence_family(
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=flow_age_seconds,
+                horizon_seconds=60.0, score=flow_score,
+                quality=flow_family_quality,
+                source="spot_trade_tape",
+                independence_group="AGGRESSOR_FLOW",
+                components=["buy_sell_pressure_60s", "trade_delta_60s"]
+                + (["contract_cvd"] if cvd_history_complete else []),
+            ),
+            "passive_liquidity": build_evidence_family(
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=book_age_sec,
+                horizon_seconds=0.0, score=liquidity_score,
+                quality=liquidity_family_quality,
+                source="spot_order_book",
+                independence_group="RESTING_LIQUIDITY",
+                components=["orderbook_imbalance", "large_order_bias"],
+            ),
+            "price_response": build_evidence_family(
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=latest_observation_age,
+                horizon_seconds=120.0, score=price_response_score,
+                quality=price_response_quality,
+                source="active_contract_trade_bars",
+                independence_group="PRICE_RESPONSE",
+                components=["momentum_30s", "momentum_120s", "price_structure"],
+            ),
+            "official_settlement_location": build_evidence_family(
+                contract_ticker=contract.ticker, evaluated_at=now,
+                age_seconds=brti_age if brti_valid else None,
+                horizon_seconds=max(0.0, contract.seconds_remaining),
+                score=settlement_score,
+                quality=1.0 if (brti_valid and volatility_history_sufficient) else (
+                    0.5 if brti_valid else 0.0
+                ),
+                source="CF_BENCHMARKS_BRTI",
+                independence_group="OFFICIAL_SETTLEMENT_REFERENCE",
+                components=["official_brti_vs_kalshi_strike", "observed_volatility"],
+            ),
+        }
+        return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid, evidence_families=evidence_families)
 
     @staticmethod
     def _resample_prices_to_seconds(
@@ -254,7 +339,7 @@ class WeaknessEngine:
             flags.append("Official CF Benchmarks BRTI is stale or unavailable; no substitute feed is permitted")
         if not ev.cvd_contract_complete:
             flags.append("Contract CVD history is partial; cumulative flow is diagnostic only")
-        if ev.flow_sample_quality < 0.5:
+        if clamp_quality(ev.flow_sample_quality) < 0.5:
             penalty += 12.0
             flags.append(
                 f"Low trade-flow sample quality ({ev.trade_count_60s} trades / "
@@ -292,7 +377,32 @@ class WeaknessEngine:
             flags.append("Insufficient observed active-contract history for volatility/strike-probability estimation")
         if 46.0 <= ev.buying_pressure_pct <= 54.0 and abs(ev.momentum_score) < 12.0:
             penalty += 15.0; flags.append("Balanced/indecisive order flow")
-        return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, absorption_bias_score=absorption_bias, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad)
+        # Preserve source-specific reliability separately from the aggregate
+        # weakness penalty. This is descriptive metadata for later arbitration,
+        # not an extra directional vote or a new veto.
+        family_quality = {
+            name: clamp_quality(snapshot.quality)
+            for name, snapshot in ev.evidence_families.items()
+        }
+        if "aggressive_flow" in family_quality:
+            family_quality["aggressive_flow"] = min(
+                family_quality["aggressive_flow"],
+                clamp_quality(ev.flow_sample_quality),
+            )
+        if "passive_liquidity" in family_quality and (
+            not book_source_matches
+            or book_age_sec is None
+            or not math.isfinite(float(book_age_sec))
+            or not 0.0 <= float(book_age_sec) <= settings.stale_feed_threshold_sec
+        ):
+            family_quality["passive_liquidity"] = 0.0
+        if "price_response" in family_quality and not (
+            ev.momentum_30s_available or ev.structure_history_sufficient
+        ):
+            family_quality["price_response"] = 0.0
+        if "official_settlement_location" in family_quality and not brti_valid:
+            family_quality["official_settlement_location"] = 0.0
+        return WeaknessReport(weakness_score=round(min(100.0, penalty), 1), flags=flags, absorption_detected=absorption, absorption_bias_score=absorption_bias, volume_divergence=vol_div, momentum_fading=mom_fade, feed_degraded=feed_bad, family_quality=family_quality)
 
 
 class AbsorptionReversalEngine:
@@ -454,7 +564,8 @@ class AbsorptionReversalEngine:
             )
 
         dominance = abs(buy_volume - sell_volume) / total_volume if total_volume > 0 else 0.0
-        flow_direction = 1 if buy_volume > sell_volume else -1 if sell_volume > buy_volume else 0
+        flow_signal = direction_from_score(buy_volume - sell_volume, 1e-12)
+        flow_direction = 1 if flow_signal == Signal.UP else -1 if flow_signal == Signal.DOWN else 0
         trade_quality = min(1.0, trade_count / 12.0)
         volume_quality = min(1.0, total_volume / 0.06)
         trade_coverage = min(1.0, trade_span / 10.0)
@@ -674,11 +785,7 @@ class RadarLeadershipEngine:
                 or not math.isfinite(classified) or classified <= 0.0
             ):
                 continue
-            side = (
-                Signal.UP if ratio >= cls.MIN_CROSS_VENUE_DELTA_RATIO
-                else Signal.DOWN if ratio <= -cls.MIN_CROSS_VENUE_DELTA_RATIO
-                else Signal.WAIT
-            )
+            side = direction_from_score(ratio, cls.MIN_CROSS_VENUE_DELTA_RATIO)
             votes.append((name, ratio, side))
 
         venue_count = len(votes)
@@ -709,9 +816,7 @@ class RadarLeadershipEngine:
         """Return (leader, state, quality) only from a usable 15s tape/price read."""
         from app.models import Signal
 
-        quality = float(np.clip(
-            getattr(absorption, "trade_sample_quality", 0.0) or 0.0, 0.0, 1.0
-        ))
+        quality = clamp_quality(getattr(absorption, "trade_sample_quality", 0.0) or 0.0)
         if (
             getattr(absorption, "status", None) != "READY"
             or quality < RadarLeadershipEngine.MIN_EARLY_SAMPLE_QUALITY
@@ -836,16 +941,12 @@ class RadarLeadershipEngine:
         up_score = float(np.clip(50.0 + control_score / 2.0, 0.0, 100.0))
         down_score = 100.0 - up_score
         margin = up_score - down_score
-        dominant_aggressor = (
-            Signal.UP if aggressor_score > 0.08
-            else Signal.DOWN if aggressor_score < -0.08
-            else Signal.WAIT
-        )
+        dominant_aggressor = direction_from_score(aggressor_score, 0.08)
 
         if reversal_confirmed and absorption.directional_bias in (Signal.UP, Signal.DOWN):
             effective_control = absorption.directional_bias
-        elif abs(margin) >= self.MIN_CONTROL_MARGIN:
-            effective_control = Signal.UP if margin > 0 else Signal.DOWN
+        elif direction_from_score(margin, self.MIN_CONTROL_MARGIN) != Signal.WAIT:
+            effective_control = direction_from_score(margin, self.MIN_CONTROL_MARGIN)
         else:
             effective_control = Signal.WAIT
 
@@ -854,8 +955,11 @@ class RadarLeadershipEngine:
 
         # When the 15-second detector has a valid read, it leads the early
         # display. Otherwise the longer score can provide a provisional read.
-        if provisional == Signal.WAIT and not absorption.absorption_detected and abs(margin) >= self.MIN_PROVISIONAL_MARGIN:
-            provisional = Signal.UP if margin > 0 else Signal.DOWN
+        if (
+            provisional == Signal.WAIT and not absorption.absorption_detected
+            and direction_from_score(margin, self.MIN_PROVISIONAL_MARGIN) != Signal.WAIT
+        ):
+            provisional = direction_from_score(margin, self.MIN_PROVISIONAL_MARGIN)
             leadership_state = "BUILDING"
             provisional_quality = quality
         if effective_control != Signal.WAIT:
@@ -895,6 +999,13 @@ class RegimeEngine:
         prices = [b[1] for b in bars_1s[-180:]]
         chop = self._choppiness_ratio(prices)
         vol_pct = min(100.0, round((ev.volatility_annualized / 1.20) * 100.0, 1))
+        flow_quality = clamp_quality(ev.flow_sample_quality)
+        family_quality = {
+            name: clamp_quality(value)
+            for name, value in weakness.family_quality.items()
+        }
+        if "aggressive_flow" not in family_quality:
+            family_quality["aggressive_flow"] = flow_quality
         if len(prices) < 15 or not ev.volatility_history_sufficient:
             return RegimeReport(
                 regime=MarketRegime.SHAKY,
@@ -902,12 +1013,13 @@ class RegimeEngine:
                 chop_index=round(chop, 3),
                 min_confidence_required=59.0,
                 explanation="Insufficient active-contract price history; stable-market classification is not yet justified.",
+                family_quality=family_quality,
             )
         if weakness.absorption_detected or (ev.volatility_annualized > 0.95 and chop > 0.72) or weakness.weakness_score >= 55.0:
-            return RegimeReport(regime=MarketRegime.HIGH_RISK_REVERSAL, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=66.0, explanation="Elevated reversal/absorption hazard; strict probability hurdle enforced.")
-        if chop > 0.58 or weakness.weakness_score >= 30.0 or ev.volume_ratio < 0.75 or ev.flow_sample_quality < 0.5:
-            return RegimeReport(regime=MarketRegime.SHAKY, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=59.0, explanation="Two-way chop or mixed flow; moderate probability hurdle required.")
-        return RegimeReport(regime=MarketRegime.STABLE, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=54.0, explanation="Clean directional structure with coherent volume and volatility.")
+            return RegimeReport(regime=MarketRegime.HIGH_RISK_REVERSAL, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=66.0, explanation="Elevated reversal/absorption hazard; strict probability hurdle enforced.", family_quality=family_quality)
+        if chop > 0.58 or weakness.weakness_score >= 30.0 or ev.volume_ratio < 0.75 or flow_quality < 0.5:
+            return RegimeReport(regime=MarketRegime.SHAKY, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=59.0, explanation="Two-way chop or mixed flow; moderate probability hurdle required.", family_quality=family_quality)
+        return RegimeReport(regime=MarketRegime.STABLE, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=54.0, explanation="Clean directional structure with coherent volume and volatility.", family_quality=family_quality)
 
     @staticmethod
     def _choppiness_ratio(prices: List[float]) -> float:
@@ -924,25 +1036,70 @@ class EarlyPredictionEngine:
         # FinalDecisionEngine already models distance-to-strike; reusing it here
         # would count the same price-location evidence twice and inflate confidence.
         # Use only short-horizon tape, momentum, order-book and structure evidence.
-        delta_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
-        flow_component = math.tanh(ev.trade_delta_60s / delta_scale) * ev.flow_sample_quality
-        pressure_component = ((ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0) * ev.flow_sample_quality
-        momentum_component = float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
-        structure_component = (
-            1.0 if ev.structure_bias == "BULLISH_HH_HL"
-            else -1.0 if ev.structure_bias == "BEARISH_LH_LL"
-            else 0.0
-        )
-        # Keep the model bounded and symmetric so absent/neutral evidence cannot
-        # create a default UP bias.
-        early_logit = (
-            0.55 * flow_component
-            + 0.35 * pressure_component
-            + 0.40 * momentum_component
-            + 0.20 * structure_component
-            + 0.20 * float(np.clip(ev.orderbook_imbalance, -1.0, 1.0))
-            + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
-        )
+        family_snapshots = ev.evidence_families or {}
+        if family_snapshots:
+            # Production path: consume one normalized contribution per
+            # independent family. Correlated tape metrics and correlated
+            # momentum/structure metrics are not separate additive votes.
+            evaluated_at = contract.close_timestamp - contract.seconds_remaining
+            source_limits = {
+                "aggressive_flow": 60.0,
+                "passive_liquidity": settings.stale_feed_threshold_sec,
+                "price_response": settings.stale_feed_threshold_sec,
+            }
+            family_scores = {}
+            family_qualities = {}
+            for name, source_limit in source_limits.items():
+                snapshot = family_snapshots.get(name)
+                usable = bool(
+                    snapshot is not None
+                    and is_usable_evidence_family(
+                        snapshot,
+                        contract_ticker=contract.ticker,
+                        now=evaluated_at,
+                        max_snapshot_age_seconds=settings.stale_feed_threshold_sec,
+                        max_source_age_seconds=source_limit,
+                    )
+                )
+                family_scores[name] = float(snapshot.score) if usable else 0.0
+                family_qualities[name] = (
+                    clamp_quality(weakness.family_quality.get(name, snapshot.quality))
+                    if usable else 0.0
+                )
+            flow_quality = family_qualities["aggressive_flow"]
+            flow_component = family_scores["aggressive_flow"] * flow_quality
+            price_response_component = family_scores["price_response"] * family_qualities["price_response"]
+            liquidity_component = family_scores["passive_liquidity"] * family_qualities["passive_liquidity"]
+            early_logit = (
+                0.80 * flow_component
+                + 0.625 * price_response_component
+                + 0.50 * liquidity_component
+                + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+            )
+            early_direction_threshold = 0.36
+        else:
+            # Compatibility path for historical/unit-test inputs created
+            # before family snapshots existed. Correlated measurements are
+            # combined into their family contributions before summation.
+            delta_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
+            flow_component = (
+                0.55 * math.tanh(ev.trade_delta_60s / delta_scale)
+                + 0.35 * ((ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0)
+            ) * ev.flow_sample_quality
+            price_response_component = (
+                0.40 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
+                + 0.20 * (
+                    1.0 if ev.structure_bias == "BULLISH_HH_HL"
+                    else -1.0 if ev.structure_bias == "BEARISH_LH_LL" else 0.0
+                )
+            )
+            liquidity_component = 0.20 * float(np.clip(ev.orderbook_imbalance, -1.0, 1.0))
+            flow_quality = clamp_quality(ev.flow_sample_quality)
+            early_logit = (
+                flow_component + price_response_component + liquidity_component
+                + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+            )
+            early_direction_threshold = 1e-9
         # Signed absorption bias is already included above; the weakness score
         # below reduces confidence without erasing the directional response.
         if weakness.momentum_fading:
@@ -953,18 +1110,26 @@ class EarlyPredictionEngine:
         up_prob = round(float(np.clip(norm.cdf(early_logit), 0.05, 0.95)), 4)
         down_prob = round(1.0 - up_prob, 4)
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
-        if weakness.feed_degraded or not ev.momentum_30s_available or ev.flow_sample_quality < 0.5 or confidence < 55.0:
+        if weakness.feed_degraded or not ev.momentum_30s_available or flow_quality < 0.5 or confidence < 55.0:
             sig, rationale = Signal.WAIT, "Early flow sample or 30-second momentum history is insufficient, or market feeds are degraded."
-        elif up_prob > 0.5:
-            sig, rationale = Signal.UP, (
-                f"Independent early tape evidence favors upside "
-                f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
-            )
         else:
-            sig, rationale = Signal.DOWN, (
-                f"Independent early tape evidence favors downside "
-                f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
-            )
+            early_signal = direction_from_score(early_logit, early_direction_threshold)
+            if early_signal == Signal.UP:
+                sig, rationale = Signal.UP, (
+                    f"Early evidence-family balance favors upside "
+                    f"(aggressive flow {flow_component:+.2f}, "
+                    f"price response {price_response_component:+.2f}, "
+                    f"liquidity {liquidity_component:+.2f})."
+                )
+            elif early_signal == Signal.DOWN:
+                sig, rationale = Signal.DOWN, (
+                    f"Early evidence-family balance favors downside "
+                    f"(aggressive flow {flow_component:+.2f}, "
+                    f"price response {price_response_component:+.2f}, "
+                    f"liquidity {liquidity_component:+.2f})."
+                )
+            else:
+                sig, rationale = Signal.WAIT, "Early evidence is neutral inside the shared directional deadband."
         return EarlyPredictionReport(
             active_window=in_early_window, signal=sig, confidence=confidence,
             up_prob=up_prob, down_prob=down_prob, rationale=rationale
@@ -1042,14 +1207,43 @@ class ForecastEngine:
             # estimate its strike probability, retain a separate tape-only
             # research vote. This never substitutes spot/tape for official
             # BRTI actionability and never uses BRTI-trained calibration.
-            flow_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
-            flow_component = math.tanh(ev.trade_delta_60s / flow_scale) * ev.flow_sample_quality
-            raw = (
-                0.45 * (float(ev.raw_score) / 100.0)
-                + 0.25 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
-                + 0.15 * flow_component
-                + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
-            )
+            family_snapshots = ev.evidence_families or {}
+            if family_snapshots:
+                # Production path: use one contribution per validated family.
+                # Do not add raw_score, momentum, delta, or absorption again:
+                # those are already represented by these correlated families.
+                evaluated_at = contract.close_timestamp - contract.seconds_remaining
+                family_limits = {
+                    "aggressive_flow": 60.0,
+                    "price_response": settings.stale_feed_threshold_sec,
+                    "passive_liquidity": settings.stale_feed_threshold_sec,
+                }
+                family_weights = {
+                    "aggressive_flow": 0.45,
+                    "price_response": 0.35,
+                    "passive_liquidity": 0.20,
+                }
+                raw = 0.0
+                for family_name, family_weight in family_weights.items():
+                    snapshot = family_snapshots.get(family_name)
+                    if snapshot is None or not is_usable_evidence_family(
+                        snapshot,
+                        contract_ticker=contract.ticker,
+                        now=evaluated_at,
+                        max_snapshot_age_seconds=settings.stale_feed_threshold_sec,
+                        max_source_age_seconds=family_limits[family_name],
+                        min_quality=0.50,
+                    ):
+                        continue
+                    family_quality = clamp_quality(
+                        weakness.family_quality.get(family_name, snapshot.quality)
+                    )
+                    raw += family_weight * float(snapshot.score) * family_quality
+            else:
+                # Compatibility for pre-family historical/unit-test snapshots:
+                # raw_score is already the combined evidence-family score.
+                # Never add its correlated momentum/flow components again.
+                raw = 0.75 * float(np.clip(ev.raw_score / 100.0, -1.0, 1.0))
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             # BRTI absence is a disclosure/quality penalty, not permission to
             # pretend another price feed is the official benchmark.
@@ -1066,11 +1260,10 @@ class ForecastEngine:
         if directional_research_allowed or (brti_probability_valid and research_inputs_fresh):
             down = round(1.0 - up, 4)
             confidence = round(max(up, down) * 100.0, 1)
-            if up >= 0.56:
-                model_signal = Signal.UP
+            model_signal = direction_from_probability(up, 0.06)
+            if model_signal == Signal.UP:
                 rationale = f"{rationale_prefix} UP ({confidence:.1f}%): observed market evidence."
-            elif up <= 0.44:
-                model_signal = Signal.DOWN
+            elif model_signal == Signal.DOWN:
                 rationale = f"{rationale_prefix} DOWN ({confidence:.1f}%): observed market evidence."
             else:
                 rationale = (
@@ -1219,7 +1412,7 @@ class FinalDecisionEngine:
         if benchmark_confirmed:
             components.append(("Official BRTI Settlement Radar", benchmark_signal))
         if early.active_window:
-            components.append(("Early", early.signal))
+            components.append(("Early family check", early.signal))
         components.append(("Forecast", forecast_signal))
         if radar_confirmed:
             components.append(("Radar Control", radar_signal))
@@ -1229,36 +1422,34 @@ class FinalDecisionEngine:
             components.append(("Cross-Venue Flow", cross_venue_signal))
         component_text = [f"{name}={signal.value}" for name, signal in components]
 
-        # Evidence and Forecast are the core engines. During the configured
-        # early window, Engine D is also required to cast the same directional
-        # vote. A neutral WAIT is insufficient evidence, not silent approval.
-        # Confirmed Radar control is a one-way safety gate: it can withhold a
-        # conflicting direction, but cannot supply a missing directional vote.
+        # Evidence and Forecast are the core independent engines. During the
+        # configured early window, Engine D must agree with Engine A's family
+        # interpretation, but is not counted as a separate directional vote
+        # because both consume the same source families. An early WAIT is
+        # insufficient evidence, not silent approval. Confirmed Radar control
+        # is a one-way safety gate: it can withhold a conflicting direction,
+        # but cannot supply a missing directional vote.
         core_agrees = (
             ev.signal in (Signal.UP, Signal.DOWN)
             and forecast_signal in (Signal.UP, Signal.DOWN)
             and ev.signal == forecast_signal
         )
         early_required_but_neutral = early.active_window and early.signal == Signal.WAIT
-        directional_votes = [
-            signal for signal in (
-                ev.signal,
-                forecast_signal,
-                early.signal if early.active_window else Signal.WAIT,
-                radar_signal if radar_confirmed else Signal.WAIT,
-                kalshi_market_signal if kalshi_market_confirmed else Signal.WAIT,
-                cross_venue_signal if cross_venue_confirmed else Signal.WAIT,
-            )
-            if signal in (Signal.UP, Signal.DOWN)
-        ]
-        has_opposing_votes = len(set(directional_votes)) > 1
-        early_agrees = not early.active_window or early.signal == ev.signal
-        radar_agrees = not radar_confirmed or radar_signal == ev.signal
-        kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == ev.signal
-        cross_venue_agrees = not cross_venue_confirmed or cross_venue_signal == ev.signal
-        radar_conflict = radar_confirmed and not radar_agrees
-        kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
-        cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
+        # Engine D and Engine A consume the same normalized evidence families.
+        # D is therefore a consistency check on the family interpretation, not
+        # an independent directional vote to count a second time.
+        early_agrees = (
+            not early.active_window or early.signal == Signal.WAIT
+            or ev.signal == Signal.WAIT or early.signal == ev.signal
+        )
+        # WAIT is an absence of a directional vote, not an opposing vote.
+        # Optional market/radar controls can veto only a known direction.
+        radar_agrees = not radar_confirmed or not opposes(radar_signal, ev.signal)
+        kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, ev.signal)
+        cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, ev.signal)
+        radar_conflict = radar_confirmed and opposes(radar_signal, ev.signal)
+        kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, ev.signal)
+        cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, ev.signal)
         # Normal consensus requires the tape evidence and Engine F to agree.
         # During a verified spot/BRTI cross-strike disagreement, do not freeze
         # the whole engine: permit a stricter official-settlement path when
@@ -1292,23 +1483,42 @@ class FinalDecisionEngine:
         # controls against the selected settlement direction, not against the
         # conflicting spot/tape vote that this path is explicitly arbitrating.
         if benchmark_override:
-            early_agrees = not early.active_window or early.signal == benchmark_signal
-            radar_agrees = not radar_confirmed or radar_signal == benchmark_signal
-            kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == benchmark_signal
-            cross_venue_agrees = not cross_venue_confirmed or cross_venue_signal == benchmark_signal
-            radar_conflict = radar_confirmed and not radar_agrees
-            kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
-            cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
+            early_agrees = not early.active_window or early.signal == Signal.WAIT or early.signal == benchmark_signal
+            radar_agrees = not radar_confirmed or not opposes(radar_signal, benchmark_signal)
+            kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, benchmark_signal)
+            cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, benchmark_signal)
+            radar_conflict = radar_confirmed and opposes(radar_signal, benchmark_signal)
+            kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, benchmark_signal)
+            cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, benchmark_signal)
+        selected_direction = benchmark_signal if benchmark_override else ev.signal
+        # Evidence and Forecast are the independent core models. Confirmed
+        # Radar, Kalshi, and cross-venue readings are safety controls; they can
+        # withhold a direction but are not counted as independent core votes.
+        has_opposing_votes = (
+            not benchmark_override and opposes(ev.signal, forecast_signal)
+        )
+        control_conflicts = []
+        if radar_conflict:
+            control_conflicts.append("Confirmed Radar Control")
+        if kalshi_market_conflict:
+            control_conflicts.append("Kalshi Market")
+        if cross_venue_conflict:
+            control_conflicts.append("Cross-Venue Flow")
+        early_family_mismatch = bool(
+            early.active_window
+            and early.signal in (Signal.UP, Signal.DOWN)
+            and selected_direction in (Signal.UP, Signal.DOWN)
+            and early.signal != selected_direction
+        )
         actionable_consensus = (
             (core_agrees or benchmark_override)
+            and not early_required_but_neutral
             and early_agrees and radar_agrees
             and kalshi_market_agrees and cross_venue_agrees
         )
 
         if actionable_consensus:
             supporting = ["Evidence", "Forecast"]
-            if early.active_window:
-                supporting.insert(1, "Early")
             if radar_confirmed:
                 supporting.append("confirmed Radar Control")
             if kalshi_market_confirmed:
@@ -1328,13 +1538,32 @@ class FinalDecisionEngine:
                 else:
                     phrase = ", ".join(supporting[:-1]) + ", and " + supporting[-1]
                 details = [phrase + " agree: " + ev.signal.value + "."]
+            if early.active_window:
+                details.append("Early family check aligns: " + early.signal.value + ".")
             agreement = "STRONG_CONSENSUS"
         elif has_opposing_votes:
             agreement = "CONFLICTED"
-            details = ["Opposing directional engine votes; arbiter withheld a directional verdict."]
+            details = [
+                "Independent core models disagree: Evidence="
+                + ev.signal.value + ", Forecast=" + forecast_signal.value
+                + "; arbiter withheld a directional verdict."
+            ]
+            if control_conflicts:
+                details.append("Additional safety-control conflicts: " + ", ".join(control_conflicts) + ".")
+        elif control_conflicts:
+            agreement = "CONTROL_CONFLICT"
+            details = [
+                "A confirmed safety control opposes the selected direction; the control withheld actionability."
+            ]
+            details.extend(control_conflicts)
         elif early_required_but_neutral:
             agreement = "INSUFFICIENT_EARLY_EVIDENCE"
-            details = ["Engine D is active but has no directional vote; all active engines must agree."]
+            details = ["Engine D is active but has no directional family reading; the early consistency check is not satisfied."]
+        elif early_family_mismatch:
+            agreement = "EARLY_FAMILY_MISMATCH"
+            details = [
+                "Engine D's family-weighted reading differs from Engine A's combined evidence direction; this is a consistency mismatch, not an independent opposing vote."
+            ]
         else:
             agreement = "INSUFFICIENT_EVIDENCE"
             details = ["Evidence or Forecast lacks a directional vote; arbiter withheld a verdict."]
@@ -1384,7 +1613,7 @@ class FinalDecisionEngine:
             if cross_venue_conflict:
                 rationale = (
                     f"WAIT: Fresh cross-venue 15s flow consensus is {cross_venue_signal.value}, opposing "
-                    f"the Evidence/Forecast direction {ev.signal.value}; venue disagreement must clear."
+                    f"the Evidence direction {ev.signal.value}; venue disagreement must clear."
                 )
             elif kalshi_market_conflict:
                 rationale = (
@@ -1395,6 +1624,12 @@ class FinalDecisionEngine:
                 rationale = (
                     f"WAIT: Confirmed Radar Control is {radar_signal.value}, opposing "
                     f"the Evidence/Forecast direction {ev.signal.value}; control conflict must clear."
+                )
+            elif early_family_mismatch:
+                rationale = (
+                    f"WAIT: Early family check is {early.signal.value} while Engine A's "
+                    f"combined evidence is {selected_direction.value}; require the two "
+                    "interpretations to converge before a directional verdict."
                 )
             else:
                 rationale = (

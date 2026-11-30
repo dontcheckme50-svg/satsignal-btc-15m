@@ -674,7 +674,7 @@ def test_early_window_neutral_vote_blocks_actionable_direction():
     assert final.agreement_status == "INSUFFICIENT_EARLY_EVIDENCE"
 
 
-def test_early_window_opposing_direction_vetoes_core_consensus():
+def test_early_family_mismatch_vetoes_consensus_without_counting_as_independent_vote():
     from app.engines import FinalDecisionEngine
     from app.models import MarketRegime, RegimeReport
 
@@ -698,7 +698,8 @@ def test_early_window_opposing_direction_vetoes_core_consensus():
     )
 
     assert final.signal == Signal.WAIT
-    assert final.agreement_status == "CONFLICTED"
+    assert final.agreement_status == "EARLY_FAMILY_MISMATCH"
+    assert "not an independent opposing vote" in final.agreement_details[0]
 
 
 def test_arbiter_releases_one_direction_only_when_all_active_engines_align():
@@ -762,6 +763,64 @@ def test_engine_f_keeps_tape_only_research_vote_when_official_brti_is_missing():
     assert report.signal == Signal.UP
     assert "NOT ACTIONABLE" in report.rationale
     assert report.calibration_samples == 0
+
+
+def test_engine_f_tape_only_uses_each_validated_family_once():
+    from app.intelligence import build_evidence_family
+
+    c = contract()
+    evaluated_at = c.close_timestamp - c.seconds_remaining
+    families = {
+        "aggressive_flow": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=evaluated_at,
+            age_seconds=0.2, horizon_seconds=60.0, score=0.8,
+            quality=0.9, source="spot_trade_tape",
+            independence_group="AGGRESSOR_FLOW",
+            components=["buy_sell_pressure_60s", "trade_delta_60s"],
+        ),
+        "price_response": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=evaluated_at,
+            age_seconds=0.2, horizon_seconds=120.0, score=0.7,
+            quality=0.9, source="active_contract_trade_bars",
+            independence_group="PRICE_RESPONSE",
+            components=["momentum_30s", "price_structure"],
+        ),
+        "passive_liquidity": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=evaluated_at,
+            age_seconds=0.2, horizon_seconds=0.0, score=0.5,
+            quality=0.9, source="spot_order_book",
+            independence_group="RESTING_LIQUIDITY",
+            components=["orderbook_imbalance", "large_order_bias"],
+        ),
+    }
+    family_quality = {name: 0.9 for name in families}
+    common = dict(
+        strike_z_score=None,
+        official_brti_price=None,
+        official_brti_age_seconds=None,
+        volatility_history_sufficient=False,
+        evidence_families=families,
+    )
+    positive_raw = evidence(
+        **common, raw_score=80.0, momentum_score=90.0, trade_delta_60s=2.0
+    )
+    misleading_opposite_raw = evidence(
+        **common, raw_score=-80.0, momentum_score=-90.0, trade_delta_60s=-2.0
+    )
+    weak = weakness(family_quality=family_quality)
+
+    first = ForecastEngine().forecast(
+        positive_raw, weak, c, inputs_fresh=False, research_inputs_fresh=True
+    )
+    second = ForecastEngine().forecast(
+        misleading_opposite_raw, weak, c,
+        inputs_fresh=False, research_inputs_fresh=True,
+    )
+
+    assert first.research_mode == "TAPE_ONLY"
+    assert first.model_signal == Signal.UP
+    assert second.model_signal == Signal.UP
+    assert first.up_probability == pytest.approx(second.up_probability)
 
 
 def test_engine_f_does_not_create_research_vote_from_stale_market_inputs():
@@ -1031,3 +1090,191 @@ def test_engine_f_keeps_research_forecast_active_inside_final_entry_lockout():
     assert report.model_signal == Signal.UP
     assert report.research_mode == "OFFICIAL_BRTI"
     assert report.research_eligible is True
+
+
+def test_weakness_engine_exports_family_reliability_without_directional_votes():
+    from app.engines import WeaknessEngine
+    from app.intelligence import build_evidence_family
+
+    def family(name, quality):
+        return build_evidence_family(
+            contract_ticker="TEST-BTC-15M",
+            evaluated_at=1000.0,
+            age_seconds=0.2,
+            horizon_seconds=60.0,
+            score=0.4,
+            quality=quality,
+            source=name,
+            independence_group=name.upper(),
+            components=[name],
+        )
+
+    families = {
+        "aggressive_flow": family("aggressive_flow", 0.8),
+        "passive_liquidity": family("passive_liquidity", 0.9),
+        "price_response": family("price_response", 0.7),
+        "official_settlement_location": family("official_settlement_location", 0.95),
+    }
+    ev = evidence(evidence_families=families)
+    engine = WeaknessEngine()
+
+    fresh = engine.analyze(
+        ev, spot_age_sec=0.2, book_age_sec=0.2,
+        book_source_matches=True, require_official_brti=True,
+    )
+    assert fresh.family_quality == {
+        "aggressive_flow": 0.8,
+        "passive_liquidity": 0.9,
+        "price_response": 0.7,
+        "official_settlement_location": 0.95,
+    }
+
+    mismatched_book = engine.analyze(
+        ev, spot_age_sec=0.2, book_age_sec=0.2,
+        book_source_matches=False, require_official_brti=True,
+    )
+    assert mismatched_book.family_quality["passive_liquidity"] == 0.0
+
+    stale_brti = engine.analyze(
+        evidence(
+            official_brti_age_seconds=99.0,
+            evidence_families=families,
+        ),
+        spot_age_sec=0.2, book_age_sec=0.2,
+        book_source_matches=True, require_official_brti=True,
+    )
+    assert stale_brti.family_quality["official_settlement_location"] == 0.0
+    # Engine B reports reliability only; it does not manufacture a direction.
+    assert not hasattr(fresh, "signal")
+
+
+def test_early_engine_groups_correlated_inputs_into_shared_families():
+    from app.intelligence import build_evidence_family
+
+    c = contract()
+    families = {
+        "aggressive_flow": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=300.0, age_seconds=0.2,
+            horizon_seconds=60.0, score=0.7, quality=0.8,
+            source="spot_trade_tape", independence_group="AGGRESSOR_FLOW",
+            components=["buy_sell_pressure_60s", "trade_delta_60s"],
+        ),
+        "passive_liquidity": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=300.0, age_seconds=0.2,
+            horizon_seconds=0.0, score=-0.2, quality=0.9,
+            source="spot_order_book", independence_group="RESTING_LIQUIDITY",
+            components=["orderbook_imbalance", "large_order_bias"],
+        ),
+        "price_response": build_evidence_family(
+            contract_ticker=c.ticker, evaluated_at=300.0, age_seconds=0.2,
+            horizon_seconds=120.0, score=0.5, quality=0.8,
+            source="active_contract_trade_bars", independence_group="PRICE_RESPONSE",
+            components=["momentum_30s", "price_structure"],
+        ),
+    }
+    shared_quality = {
+        "aggressive_flow": 0.8,
+        "passive_liquidity": 0.9,
+        "price_response": 0.8,
+    }
+    w = weakness(family_quality=shared_quality)
+    bullish_raw = evidence(
+        evidence_families=families,
+        trade_delta_60s=10.0,
+        buying_pressure_pct=90.0,
+        selling_pressure_pct=10.0,
+        momentum_score=60.0,
+        structure_bias="BULLISH_HH_HL",
+        orderbook_imbalance=0.9,
+    )
+    bearish_raw = evidence(
+        evidence_families=families,
+        trade_delta_60s=-10.0,
+        buying_pressure_pct=10.0,
+        selling_pressure_pct=90.0,
+        momentum_score=-60.0,
+        structure_bias="BEARISH_LH_LL",
+        orderbook_imbalance=-0.9,
+    )
+
+    first = EarlyPredictionEngine().analyze(bullish_raw, w, c)
+    second = EarlyPredictionEngine().analyze(bearish_raw, w, c)
+
+    # Once family snapshots exist, raw correlated sub-signals cannot each
+    # amplify the same evidence a second time.
+    assert first.up_prob == second.up_prob
+    assert first.down_prob == second.down_prob
+    assert first.signal == second.signal
+
+
+def test_evidence_and_early_use_matching_family_weights_before_safety_modifiers():
+    from app.engines import EvidenceEngine, EarlyPredictionEngine, WeaknessEngine
+    from app.models import ContractInfo
+
+    now = 1000.0
+    c = ContractInfo(
+        ticker="KXBTC15M-FAMILY-ALIGN",
+        strike_price=100.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=700.0,
+        close_timestamp=1600.0,
+        seconds_remaining=600.0,
+        checkpoint_seconds_remaining=300.0,
+        is_official_kalshi=True,
+    )
+    trades = [
+        (999.0 + i * 0.1, 100.60, 0.02, False)
+        for i in range(10)
+    ]
+    bars = [(940 + i, 100.0 + i * 0.01, 0.01) for i in range(61)]
+    bids = [(100.59, 3.0), (100.58, 2.0)]
+    asks = [(100.61, 1.0), (100.62, 1.0)]
+
+    ev = EvidenceEngine().analyze(
+        now, 100.60, c, trades, bars, bids, asks,
+        book_age_sec=0.1, book_source_matches=True,
+    )
+    weak = WeaknessEngine().analyze(
+        ev, spot_age_sec=0.1, book_age_sec=0.1,
+        book_source_matches=True, require_official_brti=False,
+    )
+    early = EarlyPredictionEngine().analyze(ev, weak, c)
+
+    assert ev.signal == Signal.UP
+    assert early.signal == ev.signal
+
+
+def test_confirmed_radar_control_is_a_safety_veto_not_an_independent_core_vote():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RadarLeadershipReport, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+    radar = RadarLeadershipReport(
+        status="READY",
+        effective_control=Signal.DOWN,
+        reversal_confirmed=True,
+        evidence_quality=0.9,
+        rationale="confirmed downside control",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast,
+        inputs_fresh=True, radar_leadership=radar,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "CONTROL_CONFLICT"
+    assert any("Confirmed Radar Control" in item for item in final.agreement_details)

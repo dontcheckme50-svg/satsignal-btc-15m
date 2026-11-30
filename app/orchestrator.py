@@ -598,6 +598,8 @@ class PredictorOrchestrator:
             trade_flow_history_complete=self.hub.is_trade_flow_window_complete(
                 window_seconds=60.0, now=ts, market_state=market_state
             ),
+            book_age_sec=book_age,
+            book_source_matches=book_source_matches,
         )
         weakness = self.weakness_engine.analyze(
             ev, spot_age, book_age,
@@ -776,6 +778,7 @@ class PredictorOrchestrator:
                 "evidence": ev.model_dump(),
                 "weakness": weakness.model_dump(),
                 "absorption_reversal": absorption_reversal.model_dump(),
+                "settlement_win_radar": settlement_win_radar.model_dump(),
                 # Persist the radar leadership read beside the engine votes so
                 # historical observations can validate whether radar alignment
                 # or confirmed reversal improves decisions before it is allowed
@@ -783,6 +786,9 @@ class PredictorOrchestrator:
                 "radar_leadership": radar_leadership.model_dump(),
                 "regime": regime.model_dump(),
                 "early": early.model_dump(),
+                # Store Engine F's raw research vote separately from the
+                # arbiter-overwritten display signal for leakage-safe scoring.
+                "forecast": forecast.model_dump(),
                 "final": final.model_dump(),
                 "feeds": [feed.model_dump() for feed in self.hub.get_feed_statuses()],
             }

@@ -1,0 +1,580 @@
+"""Leakage-safe scoring for persisted six-engine SATSIGNAL observations.
+
+This is a snapshot evaluator, not a raw-tick replay. It scores only snapshots
+recorded before contract close and joins them to verified official outcomes.
+It never fits weights or changes live decisions.
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections import defaultdict
+from typing import Any, Iterable
+
+
+OFFICIAL_TICKER_PREFIX = "KXBTC15M"
+OFFICIAL_SETTLEMENT_SOURCE = "KALSHI_VERIFIED"
+CHECKPOINT_WINDOWS = {
+    "10m": (540.0, 660.0),
+    "7m": (360.0, 480.0),
+    "5m": (240.0, 360.0),
+    "1m": (0.0, 120.0),
+}
+
+
+def _finite(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _normalise_observation(raw: dict) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    ticker = str(raw.get("contract_ticker") or "")
+    if not ticker.startswith(OFFICIAL_TICKER_PREFIX):
+        return None
+    if raw.get("settlement_source") != OFFICIAL_SETTLEMENT_SOURCE:
+        return None
+    if raw.get("settled") not in (1, True, "1", "true", "TRUE"):
+        return None
+    outcome = str(raw.get("actual_outcome") or "").upper()
+    if outcome not in ("UP", "DOWN"):
+        return None
+    if not all(_finite(raw.get(k)) for k in ("epoch_ts", "seconds_remaining")):
+        return None
+    epoch = float(raw["epoch_ts"])
+    remaining = float(raw["seconds_remaining"])
+    if epoch <= 0.0 or remaining < 0.0:
+        return None
+    payload = raw.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(payload, dict):
+        return None
+    contract = payload.get("contract") or {}
+    if not isinstance(contract, dict):
+        return None
+    if (
+        contract.get("ticker") != ticker
+        or contract.get("is_official_kalshi") is not True
+        or contract.get("strike_source") != "KALSHI_OFFICIAL"
+        or not _finite(contract.get("strike_price"))
+        or not _finite(contract.get("close_timestamp"))
+        or not _finite(contract.get("open_timestamp"))
+    ):
+        return None
+    if _finite(raw.get("locked_strike_price")) and not math.isclose(
+        float(contract["strike_price"]), float(raw["locked_strike_price"]),
+        rel_tol=0.0, abs_tol=0.01,
+    ):
+        return None
+    opened, closed = float(contract["open_timestamp"]), float(contract["close_timestamp"])
+    if not opened <= epoch < closed:
+        return None
+    # Remaining time is stored rounded to one decimal; allow a small clock
+    # tolerance but reject snapshots that appear to belong to another cycle.
+    if abs((closed - epoch) - remaining) > 2.0:
+        return None
+    return {
+        "contract_ticker": ticker,
+        "epoch_ts": epoch,
+        "seconds_remaining": remaining,
+        "close_timestamp": closed,
+        "actual_outcome": outcome,
+        "payload": payload,
+    }
+
+
+def _model_snapshot(row: dict, model: str) -> dict | None:
+    payload = row["payload"]
+    if model == "evidence":
+        section, signal_key, probability_key = payload.get("evidence"), "signal", None
+    elif model == "early":
+        section, signal_key, probability_key = payload.get("early"), "signal", "up_prob"
+    elif model == "final":
+        section, signal_key, probability_key = payload.get("final"), "signal", "up_probability"
+    elif model == "forecast":
+        section, signal_key, probability_key = payload.get("forecast"), "model_signal", "up_probability"
+    else:
+        return None
+    if not isinstance(section, dict):
+        return None
+    signal = str(section.get(signal_key) or "").upper()
+    if signal not in ("UP", "DOWN", "WAIT"):
+        return None
+    probability = section.get(probability_key) if probability_key else None
+    if probability_key and (
+        not _finite(probability) or not 0.0 <= float(probability) <= 1.0
+    ):
+        probability = None
+    return {"signal": signal, "up_probability": float(probability) if probability is not None else None}
+
+
+def _score_model(rows: list[dict], model: str) -> dict:
+    by_contract: dict[str, list[tuple[dict, dict]]] = defaultdict(list)
+    for row in rows:
+        snapshot = _model_snapshot(row, model)
+        if snapshot is not None:
+            by_contract[row["contract_ticker"]].append((row, snapshot))
+    contract_briers, contract_log_losses, calls, contract_accuracy = [], [], [], []
+    reliability_bins = [
+        {"lower": index / 5.0, "upper": (index + 1) / 5.0,
+         "count": 0, "predicted_sum": 0.0, "observed_sum": 0.0}
+        for index in range(5)
+    ]
+    observations = probability_observations = 0
+    for contract_rows in by_contract.values():
+        local_briers, local_log_losses, local_calls = [], [], []
+        for row, snapshot in contract_rows:
+            observations += 1
+            actual_up = 1.0 if row["actual_outcome"] == "UP" else 0.0
+            probability = snapshot["up_probability"]
+            if probability is not None:
+                probability_observations += 1
+                score = (probability - actual_up) ** 2
+                local_briers.append(score)
+                clipped = min(1.0 - 1e-6, max(1e-6, probability))
+                local_log_losses.append(
+                    -(actual_up * math.log(clipped)
+                      + (1.0 - actual_up) * math.log(1.0 - clipped))
+                )
+                bin_index = min(4, int(probability * 5.0))
+                bucket = reliability_bins[bin_index]
+                bucket["count"] += 1
+                bucket["predicted_sum"] += probability
+                bucket["observed_sum"] += actual_up
+            if snapshot["signal"] in ("UP", "DOWN"):
+                correct = int(snapshot["signal"] == row["actual_outcome"])
+                calls.append(correct)
+                local_calls.append(correct)
+        if local_briers:
+            contract_briers.append(sum(local_briers) / len(local_briers))
+            contract_log_losses.append(sum(local_log_losses) / len(local_log_losses))
+        if local_calls:
+            contract_accuracy.append(sum(local_calls) / len(local_calls))
+
+    total_probabilities = sum(bucket["count"] for bucket in reliability_bins)
+    expected_calibration_error = 0.0
+    calibration_output = []
+    for bucket in reliability_bins:
+        count = bucket["count"]
+        mean_predicted = bucket["predicted_sum"] / count if count else None
+        observed_rate = bucket["observed_sum"] / count if count else None
+        gap = abs(mean_predicted - observed_rate) if count else None
+        if count and total_probabilities:
+            expected_calibration_error += (count / total_probabilities) * gap
+        calibration_output.append({
+            "lower_bound": bucket["lower"],
+            "upper_bound": bucket["upper"],
+            "count": count,
+            "mean_predicted_up": round(mean_predicted, 4) if mean_predicted is not None else None,
+            "observed_up_rate": round(observed_rate, 4) if observed_rate is not None else None,
+            "absolute_calibration_gap": round(gap, 4) if gap is not None else None,
+        })
+    return {
+        "observations": observations,
+        "contracts": len(by_contract),
+        "probability_observations": probability_observations,
+        "brier_score": round(sum(contract_briers) / len(contract_briers), 6) if contract_briers else None,
+        "log_loss": round(sum(contract_log_losses) / len(contract_log_losses), 6) if contract_log_losses else None,
+        "expected_calibration_error": round(expected_calibration_error, 6)
+        if total_probabilities else None,
+        "calibration_bins": calibration_output,
+        "directional_calls": len(calls),
+        "coverage_pct": round(len(calls) / observations * 100.0, 2) if observations else None,
+        "directional_accuracy_pct": round(sum(calls) / len(calls) * 100.0, 2) if calls else None,
+        "contract_balanced_directional_accuracy_pct": (
+            round(sum(contract_accuracy) / len(contract_accuracy) * 100.0, 2)
+            if contract_accuracy else None
+        ),
+    }
+
+
+
+def _score_families(rows: list[dict], min_quality: float = 0.50) -> dict:
+    """Score diagnostic family directions without combining them into a vote."""
+    by_family: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    qualities: dict[str, list[float]] = defaultdict(list)
+    observations: dict[str, int] = defaultdict(int)
+    for row in rows:
+        evidence = row["payload"].get("evidence") or {}
+        if not isinstance(evidence, dict):
+            continue
+        families = evidence.get("evidence_families") or {}
+        if not isinstance(families, dict):
+            continue
+        weakness = row["payload"].get("weakness") or {}
+        effective_quality = (
+            weakness.get("family_quality") or {}
+            if isinstance(weakness, dict) else {}
+        )
+        for name, family in families.items():
+            if not isinstance(family, dict):
+                continue
+            if family.get("contract_ticker") != row["contract_ticker"]:
+                continue
+            if not _finite(family.get("quality")) or not _finite(family.get("evaluated_at")):
+                continue
+            if abs(float(family["evaluated_at"]) - row["epoch_ts"]) > 1.0:
+                continue
+            source_age = family.get("age_seconds")
+            source_limits = {
+                "aggressive_flow": 60.0,
+                "passive_liquidity": 5.0,
+                "price_response": 5.0,
+                "official_settlement_location": 5.0,
+            }
+            if name in source_limits and (
+                not _finite(source_age) or not 0.0 <= float(source_age) <= source_limits[name]
+            ):
+                continue
+            quality = max(0.0, min(1.0, float(family["quality"])))
+            if name in effective_quality and _finite(effective_quality[name]):
+                quality = min(quality, max(0.0, min(1.0, float(effective_quality[name]))))
+            observations[name] += 1
+            qualities[name].append(quality)
+            signal = str(family.get("signal") or "").upper()
+            if quality >= min_quality and signal in ("UP", "DOWN"):
+                by_family[name][row["contract_ticker"]].append(
+                    int(signal == row["actual_outcome"])
+                )
+    result = {}
+    for name in sorted(set(observations) | set(by_family)):
+        contract_rates = [
+            sum(calls) / len(calls)
+            for calls in by_family[name].values() if calls
+        ]
+        calls = sum(len(values) for values in by_family[name].values())
+        result[name] = {
+            "observations": observations[name],
+            "directional_calls": calls,
+            "mean_quality": round(sum(qualities[name]) / len(qualities[name]), 4)
+            if qualities[name] else None,
+            "directional_accuracy_pct": round(
+                sum(sum(values) for values in by_family[name].values()) / calls * 100.0, 2
+            ) if calls else None,
+            "contract_balanced_accuracy_pct": round(
+                sum(contract_rates) / len(contract_rates) * 100.0, 2
+            ) if contract_rates else None,
+            "minimum_quality_for_scoring": min_quality,
+            "is_independent_vote": False,
+        }
+    return result
+
+
+
+def _score_diagnostic_component(
+    rows: list[dict],
+    *,
+    section_name: str,
+    signal_key: str,
+    quality_fn,
+    eligible_fn,
+    probability_key: str | None = None,
+    min_quality: float = 0.50,
+) -> dict:
+    """Score a diagnostic read independently, without declaring it a vote."""
+    by_contract: dict[str, list[int]] = defaultdict(list)
+    contract_briers: dict[str, list[float]] = defaultdict(list)
+    qualities: list[float] = []
+    observations = directional_calls = 0
+    for row in rows:
+        section = row["payload"].get(section_name)
+        if not isinstance(section, dict):
+            continue
+        observations += 1
+        try:
+            quality = float(quality_fn(section))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(quality):
+            continue
+        quality = max(0.0, min(1.0, quality))
+        qualities.append(quality)
+        try:
+            eligible = bool(eligible_fn(section))
+        except (TypeError, ValueError, OverflowError):
+            eligible = False
+        if quality < min_quality or not eligible:
+            continue
+        signal = str(section.get(signal_key) or "").upper()
+        if signal not in ("UP", "DOWN"):
+            continue
+        directional_calls += 1
+        by_contract[row["contract_ticker"]].append(
+            int(signal == row["actual_outcome"])
+        )
+        if probability_key:
+            probability = section.get(probability_key)
+            if _finite(probability) and 0.0 <= float(probability) <= 1.0:
+                actual_up = 1.0 if row["actual_outcome"] == "UP" else 0.0
+                contract_briers[row["contract_ticker"]].append(
+                    (float(probability) - actual_up) ** 2
+                )
+    contract_rates = [
+        sum(values) / len(values) for values in by_contract.values() if values
+    ]
+    brier_rates = [
+        sum(values) / len(values) for values in contract_briers.values() if values
+    ]
+    return {
+        "observations": observations,
+        "directional_calls": directional_calls,
+        "coverage_pct": round(directional_calls / observations * 100.0, 2)
+        if observations else None,
+        "directional_accuracy_pct": round(
+            sum(sum(values) for values in by_contract.values()) / directional_calls * 100.0, 2
+        ) if directional_calls else None,
+        "contract_balanced_accuracy_pct": round(
+            sum(contract_rates) / len(contract_rates) * 100.0, 2
+        ) if contract_rates else None,
+        "brier_score": round(sum(brier_rates) / len(brier_rates), 6)
+        if brier_rates else None,
+        "mean_quality": round(sum(qualities) / len(qualities), 4)
+        if qualities else None,
+        "minimum_quality_for_scoring": min_quality,
+        "is_independent_vote": False,
+        "diagnostic_only": True,
+    }
+
+
+def _score_radar_diagnostics(rows: list[dict]) -> dict:
+    """Measure radar/absorption/BRTI diagnostics without promoting them to votes."""
+    return {
+        "dominant_aggressor": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="dominant_aggressor",
+            quality_fn=lambda x: x.get("evidence_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY",
+        ),
+        "provisional_leader": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="provisional_leader",
+            quality_fn=lambda x: x.get("provisional_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY"
+            and x.get("leadership_state") != "NO_CLEAR_LEADER",
+        ),
+        "confirmed_control": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="effective_control",
+            quality_fn=lambda x: x.get("evidence_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY"
+            and x.get("reversal_confirmed") is True,
+        ),
+        "cross_venue_flow": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="cross_venue_signal",
+            quality_fn=lambda x: x.get("cross_venue_agreement_ratio", 0.0),
+            eligible_fn=lambda x: x.get("cross_venue_status") == "READY"
+            and int(x.get("cross_venue_venue_count") or 0) >= 2,
+            min_quality=0.66,
+        ),
+        "kalshi_market": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="kalshi_market_signal",
+            quality_fn=lambda x: (
+                1.0 if _finite(x.get("kalshi_quote_spread"))
+                and 0.0 <= float(x["kalshi_quote_spread"]) <= 0.08 else 0.0
+            ),
+            eligible_fn=lambda x: x.get("kalshi_market_status") == "READY",
+            probability_key="kalshi_yes_probability",
+        ),
+        "confirmed_absorption_reversal": _score_diagnostic_component(
+            rows, section_name="absorption_reversal", signal_key="reversal_signal",
+            quality_fn=lambda x: x.get("trade_sample_quality", 0.0),
+            eligible_fn=lambda x: x.get("reversal_confirmed") is True,
+        ),
+        "official_brti_settlement_radar": _score_diagnostic_component(
+            rows, section_name="settlement_win_radar", signal_key="signal",
+            quality_fn=lambda x: x.get("evidence_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY",
+            probability_key="up_probability",
+            min_quality=0.60,
+        ),
+    }
+
+
+
+
+def _score_context(rows: list[dict]) -> dict:
+    """Stratify final outcomes by Engine B/C context; context is not a vote."""
+    by_regime: dict[str, list[dict]] = defaultdict(list)
+    by_weakness: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        payload = row["payload"]
+        regime = payload.get("regime") or {}
+        if isinstance(regime, dict):
+            regime_name = str(regime.get("regime") or "UNKNOWN")
+        else:
+            regime_name = "UNKNOWN"
+        by_regime[regime_name].append(row)
+
+        weakness = payload.get("weakness") or {}
+        score = weakness.get("weakness_score") if isinstance(weakness, dict) else None
+        if not _finite(score):
+            continue
+        value = float(score)
+        if value < 20.0:
+            band = "0-19"
+        elif value < 40.0:
+            band = "20-39"
+        elif value < 60.0:
+            band = "40-59"
+        else:
+            band = "60-100"
+        by_weakness[band].append(row)
+
+    def summarise(groups: dict[str, list[dict]]) -> dict:
+        output = {}
+        for name, subset in sorted(groups.items()):
+            metrics = _score_model(subset, "final")
+            output[name] = {
+                "observations": metrics["observations"],
+                "contracts": metrics["contracts"],
+                "directional_calls": metrics["directional_calls"],
+                "coverage_pct": metrics["coverage_pct"],
+                "directional_accuracy_pct": metrics["directional_accuracy_pct"],
+                "contract_balanced_accuracy_pct": metrics["contract_balanced_directional_accuracy_pct"],
+                "brier_score": metrics["brier_score"],
+                "is_directional_vote": False,
+            }
+        return output
+
+    return {
+        "by_regime": summarise(by_regime),
+        "by_weakness_score": summarise(by_weakness),
+        "diagnostic_only": True,
+    }
+
+
+def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
+    """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
+
+    Every snapshot for a contract remains in one partition. Newest contracts
+    are held out. WAIT remains in Brier scoring when a probability is present,
+    but does not count as a directional call. B and C are reported as context,
+    not incorrectly treated as directional predictors.
+    """
+    if not _finite(holdout_fraction) or not 0.0 < float(holdout_fraction) < 1.0:
+        raise ValueError("holdout_fraction must be greater than 0 and less than 1")
+    accepted, rejected = [], 0
+    for raw in rows:
+        row = _normalise_observation(raw)
+        if row is None:
+            rejected += 1
+        else:
+            accepted.append(row)
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    for row in accepted:
+        by_contract[row["contract_ticker"]].append(row)
+    contract_order = sorted(
+        by_contract,
+        key=lambda ticker: (
+            by_contract[ticker][0]["close_timestamp"], ticker
+        ),
+    )
+    if len(contract_order) >= 2:
+        holdout_count = max(1, math.ceil(len(contract_order) * float(holdout_fraction)))
+        holdout_contract_order = contract_order[-holdout_count:]
+        train_contract_order = contract_order[:-holdout_count]
+        holdout_contracts = set(holdout_contract_order)
+        train_contracts = set(train_contract_order)
+        split_status = "CHRONOLOGICAL_CONTRACT_HOLDOUT"
+    else:
+        holdout_contract_order = []
+        train_contract_order = list(contract_order)
+        holdout_contracts, train_contracts = set(), set(contract_order)
+        split_status = "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT"
+
+    partitions = {
+        "train": [r for r in accepted if r["contract_ticker"] in train_contracts],
+        "holdout": [r for r in accepted if r["contract_ticker"] in holdout_contracts],
+    }
+    model_names = ("evidence", "early", "final", "forecast")
+    walk_forward_folds = []
+    walk_forward_contracts = contract_order[2:] if len(contract_order) >= 3 else []
+    for index, test_ticker in enumerate(walk_forward_contracts, start=2):
+        test_rows = [r for r in accepted if r["contract_ticker"] == test_ticker]
+        walk_forward_folds.append({
+            "fold": len(walk_forward_folds) + 1,
+            "prior_contracts": contract_order[:index],
+            "test_contract": test_ticker,
+            "models": {
+                model: _score_model(test_rows, model) for model in model_names
+            },
+        })
+    walk_forward_rows = [
+        row for row in accepted
+        if row["contract_ticker"] in set(walk_forward_contracts)
+    ]
+    report = {
+        "evaluation_type": "PERSISTED_ENGINE_OBSERVATION_SCORING",
+        "historical_tick_replay": False,
+        "settlement_source": OFFICIAL_SETTLEMENT_SOURCE,
+        "accepted_observations": len(accepted),
+        "rejected_observations": rejected,
+        "independent_contracts": len(contract_order),
+        "split_status": split_status,
+        "walk_forward_status": "READY" if walk_forward_folds else "INSUFFICIENT_CONTRACTS",
+        "walk_forward_folds": walk_forward_folds,
+        "walk_forward_summary": {
+            "prior_contracts_required": 2,
+            "test_contracts": walk_forward_contracts,
+            "models": {
+                model: _score_model(walk_forward_rows, model)
+                for model in model_names
+            },
+            "family_diagnostics": _score_families(walk_forward_rows),
+            "radar_diagnostics": _score_radar_diagnostics(walk_forward_rows),
+            "context_diagnostics": _score_context(walk_forward_rows),
+        } if walk_forward_folds else None,
+        "holdout_contracts": holdout_contract_order,
+        "train_contracts": train_contract_order,
+        "chronological_contract_order": contract_order,
+        "models": {
+            partition: {
+                model: _score_model(partition_rows, model)
+                for model in model_names
+            }
+            for partition, partition_rows in partitions.items()
+        },
+        "family_diagnostics": {
+            partition: _score_families(partition_rows)
+            for partition, partition_rows in partitions.items()
+        },
+        "radar_diagnostics": {
+            partition: _score_radar_diagnostics(partition_rows)
+            for partition, partition_rows in partitions.items()
+        },
+        "context_diagnostics": {
+            partition: _score_context(partition_rows)
+            for partition, partition_rows in partitions.items()
+        },
+        "checkpoint_metrics": {},
+        "context": {
+            "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
+            "forecast_uses_model_signal_not_arbiter_overwritten_display_signal": True,
+            "probability_brier_and_log_loss_are_contract_balanced": True,
+            "calibration_bins_are_snapshot_weighted_descriptive_diagnostics": True,
+        },
+        "limitations": [
+            "Repeated 30-second snapshots within a contract are correlated and are not independent samples.",
+            "Calibration-bin gaps are descriptive; use contract-balanced Brier/log-loss and holdout results for model comparisons.",
+            "Only persisted snapshots attached to verified official settlements are scored.",
+            "This is not a raw-tick replay and cannot recreate observations that were never stored.",
+            "Older observations without a persisted raw Engine F model vote are excluded from Engine F metrics.",
+            "No model weights or probability calibration are fitted by this evaluator.",
+            "Results are descriptive until the independent contract sample is sufficiently large.",
+        ],
+    }
+    for checkpoint, (low, high) in CHECKPOINT_WINDOWS.items():
+        subset = [r for r in accepted if low <= r["seconds_remaining"] <= high]
+        report["checkpoint_metrics"][checkpoint] = {
+            "models": {
+                model: _score_model(subset, model) for model in model_names
+            },
+            "families": _score_families(subset),
+            "radar": _score_radar_diagnostics(subset),
+            "context": _score_context(subset),
+        }
+    return report

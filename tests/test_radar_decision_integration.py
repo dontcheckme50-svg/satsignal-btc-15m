@@ -63,7 +63,7 @@ def test_confirmed_radar_control_opposing_consensus_withholds_direction():
 
     assert baseline.signal == Signal.UP
     assert opposing.signal == Signal.WAIT
-    assert opposing.agreement_status == "CONFLICTED"
+    assert opposing.agreement_status == "CONTROL_CONFLICT"
     assert "Confirmed Radar Control is DOWN" in opposing.rationale
 
 
@@ -241,7 +241,7 @@ def test_fresh_kalshi_market_conflict_withholds_otherwise_directional_verdict():
     final = _decide(market_opposes)
 
     assert final.signal == Signal.WAIT
-    assert final.agreement_status == "CONFLICTED"
+    assert final.agreement_status == "CONTROL_CONFLICT"
     assert "Fresh Kalshi YES quote implies DOWN" in final.rationale
 
 
@@ -382,7 +382,7 @@ def test_fresh_cross_venue_conflict_withholds_otherwise_directional_verdict():
     final = _decide(cross_venue_opposes)
 
     assert final.signal == Signal.WAIT
-    assert final.agreement_status == "CONFLICTED"
+    assert final.agreement_status == "CONTROL_CONFLICT"
     assert "Fresh cross-venue 15s flow consensus is DOWN" in final.rationale
 
 
@@ -558,3 +558,75 @@ def test_final_decision_keeps_directional_analysis_active_inside_final_entry_loc
 
     assert final.signal == Signal.UP
     assert final.agreement_status == "STRONG_CONSENSUS"
+
+
+
+def test_wait_is_neutral_when_cross_venue_has_a_direction():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={"signal": Signal.WAIT})
+    forecast = forecast.model_copy(update={
+        "signal": Signal.WAIT, "model_signal": Signal.WAIT,
+        "confidence": 52.0, "up_probability": 0.52, "down_probability": 0.48,
+    })
+    cross_venue = RadarLeadershipReport(
+        cross_venue_status="READY", cross_venue_signal=Signal.UP,
+        cross_venue_venue_count=2, cross_venue_agreement_ratio=1.0,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {},
+        forecast=forecast, inputs_fresh=True, radar_leadership=cross_venue,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+    assert not any("opposing the Evidence direction WAIT" in item for item in final.agreement_details)
+    assert "one or more required engines lack" in final.rationale.lower()
+
+
+def test_wait_is_neutral_when_kalshi_market_has_a_direction():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={"signal": Signal.WAIT})
+    forecast = forecast.model_copy(update={
+        "signal": Signal.WAIT, "model_signal": Signal.WAIT,
+        "confidence": 52.0, "up_probability": 0.52, "down_probability": 0.48,
+    })
+    market = RadarLeadershipReport(
+        kalshi_market_status="READY", kalshi_market_signal=Signal.DOWN,
+        kalshi_yes_probability=0.30, kalshi_quote_spread=0.03,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {},
+        forecast=forecast, inputs_fresh=True, radar_leadership=market,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
+    assert "opposing the Evidence direction WAIT" not in final.rationale
+
+
+def test_opposition_requires_two_actual_directional_sides():
+    from app.intelligence import has_opposing_directional_votes, opposes
+
+    assert not opposes(Signal.UP, Signal.WAIT)
+    assert not opposes(Signal.WAIT, Signal.DOWN)
+    assert not has_opposing_directional_votes([Signal.WAIT, Signal.UP])
+    assert has_opposing_directional_votes([Signal.UP, Signal.WAIT, Signal.DOWN])
+
+
+def test_early_window_wait_remains_a_required_checkpoint_not_an_opposing_vote():
+    evidence, weakness, regime, _early, contract, forecast = _inputs()
+    early = EarlyPredictionReport(
+        active_window=True, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="early sample is neutral",
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {},
+        forecast=forecast, inputs_fresh=True,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "INSUFFICIENT_EARLY_EVIDENCE"
+    assert not any("opposing" in item.lower() for item in final.agreement_details)
