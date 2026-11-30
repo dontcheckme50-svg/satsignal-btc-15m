@@ -1175,17 +1175,13 @@ class MarketDataHub:
                                     if parsed is None:
                                         continue
                                     _, source_ts, quotes = parsed
-                                    latest = self.kalshi_contract
-                                    if latest is None or latest.ticker != contract.ticker:
-                                        break
-                                    updates = latest.model_dump()
-                                    updates.update(quotes)
-                                    updated_contract = ContractInfo(**updates)
                                     with self._history_lock:
                                         current = self.kalshi_contract
                                         if current is None or current.ticker != contract.ticker:
                                             break
-                                        self.kalshi_contract = updated_contract
+                                        updates = current.model_dump()
+                                        updates.update(quotes)
+                                        self.kalshi_contract = ContractInfo(**updates)
                                         self.last_kalshi_ts = source_ts
                                         self.kalshi_status_detail = (
                                             f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
