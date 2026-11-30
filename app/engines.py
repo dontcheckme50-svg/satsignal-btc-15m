@@ -559,6 +559,10 @@ class RadarLeadershipEngine:
 
     MIN_KALSHI_DIRECTIONAL_PROBABILITY = 0.60
     MAX_KALSHI_QUOTE_SPREAD = 0.08
+    MIN_CROSS_VENUE_AGE_SEC = 5.0
+    MIN_CROSS_VENUE_TRADES_15S = 3
+    MIN_CROSS_VENUE_DELTA_RATIO = 0.12
+    MIN_CROSS_VENUE_AGREEMENT = 2.0 / 3.0
     MIN_SAMPLE_QUALITY = 0.45
     MIN_EARLY_SAMPLE_QUALITY = 0.35
     MIN_REVERSAL_SAMPLE_QUALITY = 0.45
@@ -603,6 +607,72 @@ class RadarLeadershipEngine:
             "kalshi_market_signal": signal,
             "kalshi_yes_probability": round(probability, 4) if probability is not None else None,
             "kalshi_quote_spread": round(spread, 4) if spread is not None else None,
+        }
+
+    @classmethod
+    def _cross_venue_flow_read(cls, snapshot: Optional[dict]) -> dict:
+        """Build a one-vote-per-venue 15s trade-flow consensus; never sum venue volumes."""
+        if not isinstance(snapshot, dict):
+            return {
+                "cross_venue_status": "UNAVAILABLE",
+                "cross_venue_signal": Signal.WAIT,
+                "cross_venue_venue_count": 0,
+                "cross_venue_agreement_ratio": 0.0,
+                "cross_venue_median_delta_ratio": None,
+                "cross_venue_sources": [],
+            }
+
+        votes = []
+        for venue in snapshot.get("venues", []):
+            if not isinstance(venue, dict):
+                continue
+            name = str(venue.get("venue") or "UNKNOWN")
+            flow = venue.get("trade_flow") or {}
+            age = flow.get("latest_trade_age_seconds")
+            window = (flow.get("windows") or {}).get("15") or {}
+            ratio = window.get("delta_ratio")
+            count = window.get("trade_count", 0)
+            classified = window.get("classified_volume_btc", 0.0)
+            try:
+                age, ratio = float(age), float(ratio)
+                count, classified = int(count), float(classified)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if (
+                not math.isfinite(age) or age < 0.0 or age > cls.MIN_CROSS_VENUE_AGE_SEC
+                or not math.isfinite(ratio) or not -1.0 <= ratio <= 1.0
+                or count < cls.MIN_CROSS_VENUE_TRADES_15S
+                or not math.isfinite(classified) or classified <= 0.0
+            ):
+                continue
+            side = (
+                Signal.UP if ratio >= cls.MIN_CROSS_VENUE_DELTA_RATIO
+                else Signal.DOWN if ratio <= -cls.MIN_CROSS_VENUE_DELTA_RATIO
+                else Signal.WAIT
+            )
+            votes.append((name, ratio, side))
+
+        venue_count = len(votes)
+        up_count = sum(1 for _, _, side in votes if side == Signal.UP)
+        down_count = sum(1 for _, _, side in votes if side == Signal.DOWN)
+        signal = Signal.WAIT
+        winning_count = max(up_count, down_count)
+        agreement = winning_count / venue_count if venue_count else 0.0
+        if (
+            venue_count >= 2
+            and winning_count >= 2
+            and agreement >= cls.MIN_CROSS_VENUE_AGREEMENT
+        ):
+            signal = Signal.UP if up_count > down_count else Signal.DOWN
+        return {
+            "cross_venue_status": "READY" if venue_count >= 2 else "INSUFFICIENT_VENUES",
+            "cross_venue_signal": signal,
+            "cross_venue_venue_count": venue_count,
+            "cross_venue_agreement_ratio": round(agreement, 4),
+            "cross_venue_median_delta_ratio": (
+                round(float(np.median([ratio for _, ratio, _ in votes])), 4) if votes else None
+            ),
+            "cross_venue_sources": [name for name, _, _ in votes],
         }
 
     @staticmethod
@@ -652,6 +722,7 @@ class RadarLeadershipEngine:
         ev: EvidenceMetrics,
         absorption: "AbsorptionReversalReport",
         contract: ContractInfo,
+        multi_exchange_snapshot: Optional[dict] = None,
     ) -> RadarLeadershipReport:
         from app.models import RadarLeadershipReport
 
@@ -662,6 +733,7 @@ class RadarLeadershipEngine:
             )
 
         market_read = self._kalshi_market_read(contract)
+        cross_venue_read = self._cross_venue_flow_read(multi_exchange_snapshot)
         provisional, leadership_state, provisional_quality = self._early_read(absorption)
         quality = float(np.clip(ev.flow_sample_quality, 0.0, 1.0))
         if quality < self.MIN_SAMPLE_QUALITY or not ev.momentum_30s_available:
@@ -678,6 +750,7 @@ class RadarLeadershipEngine:
                         "confirmed control is still waiting for the longer evidence window."
                     ),
                     **market_read,
+                    **cross_venue_read,
                 )
             return RadarLeadershipReport(
                 status="INSUFFICIENT_HISTORY",
@@ -687,6 +760,7 @@ class RadarLeadershipEngine:
                 absorption_state=getattr(absorption, "classification", "UNKNOWN"),
                 rationale="No reliable early leader yet: the 15-second tape/price sample is insufficient or inconclusive, and the longer evidence window is still warming.",
                 **market_read,
+                **cross_venue_read,
             )
 
         signed_pressure = (ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0
@@ -783,6 +857,7 @@ class RadarLeadershipEngine:
             evidence_quality=round(quality, 3),
             rationale=rationale,
             **market_read,
+            **cross_venue_read,
         )
 
 class RegimeEngine:
@@ -1068,6 +1143,18 @@ class FinalDecisionEngine:
         if kalshi_market_confirmed:
             kalshi_market_signal = radar_leadership.kalshi_market_signal
 
+        cross_venue_signal = Signal.WAIT
+        cross_venue_confirmed = bool(
+            inputs_fresh
+            and radar_leadership is not None
+            and radar_leadership.cross_venue_status == "READY"
+            and radar_leadership.cross_venue_signal in (Signal.UP, Signal.DOWN)
+            and radar_leadership.cross_venue_venue_count >= 2
+            and radar_leadership.cross_venue_agreement_ratio >= RadarLeadershipEngine.MIN_CROSS_VENUE_AGREEMENT
+        )
+        if cross_venue_confirmed:
+            cross_venue_signal = radar_leadership.cross_venue_signal
+
         components = [("Evidence", ev.signal)]
         if early.active_window:
             components.append(("Early", early.signal))
@@ -1076,6 +1163,8 @@ class FinalDecisionEngine:
             components.append(("Radar Control", radar_signal))
         if kalshi_market_confirmed:
             components.append(("Kalshi Market", kalshi_market_signal))
+        if cross_venue_confirmed:
+            components.append(("Cross-Venue Flow", cross_venue_signal))
         component_text = [f"{name}={signal.value}" for name, signal in components]
 
         # Evidence and Forecast are the core engines. During the configured
@@ -1096,6 +1185,7 @@ class FinalDecisionEngine:
                 early.signal if early.active_window else Signal.WAIT,
                 radar_signal if radar_confirmed else Signal.WAIT,
                 kalshi_market_signal if kalshi_market_confirmed else Signal.WAIT,
+                cross_venue_signal if cross_venue_confirmed else Signal.WAIT,
             )
             if signal in (Signal.UP, Signal.DOWN)
         ]
@@ -1103,9 +1193,14 @@ class FinalDecisionEngine:
         early_agrees = not early.active_window or early.signal == ev.signal
         radar_agrees = not radar_confirmed or radar_signal == ev.signal
         kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == ev.signal
+        cross_venue_agrees = not cross_venue_confirmed or cross_venue_signal == ev.signal
         radar_conflict = radar_confirmed and not radar_agrees
         kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
-        actionable_consensus = core_agrees and early_agrees and radar_agrees and kalshi_market_agrees
+        cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
+        actionable_consensus = (
+            core_agrees and early_agrees and radar_agrees
+            and kalshi_market_agrees and cross_venue_agrees
+        )
 
         if actionable_consensus:
             supporting = ["Evidence", "Forecast"]
@@ -1115,6 +1210,8 @@ class FinalDecisionEngine:
                 supporting.append("confirmed Radar Control")
             if kalshi_market_confirmed:
                 supporting.append("fresh Kalshi Market")
+            if cross_venue_confirmed:
+                supporting.append("cross-venue Flow")
             if len(supporting) == 2:
                 phrase = supporting[0] + " and " + supporting[1]
             else:
@@ -1183,7 +1280,12 @@ class FinalDecisionEngine:
         elif contract.seconds_remaining <= settings.final_lockout_seconds:
             rationale = "WAIT: Final settlement averaging window active; no late directional entry."
         elif not actionable_consensus:
-            if kalshi_market_conflict:
+            if cross_venue_conflict:
+                rationale = (
+                    f"WAIT: Fresh cross-venue 15s flow consensus is {cross_venue_signal.value}, opposing "
+                    f"the Evidence/Forecast direction {ev.signal.value}; venue disagreement must clear."
+                )
+            elif kalshi_market_conflict:
                 rationale = (
                     f"WAIT: Fresh Kalshi YES quote implies {kalshi_market_signal.value}, opposing "
                     f"the Evidence/Forecast direction {ev.signal.value}; market conflict must clear."
