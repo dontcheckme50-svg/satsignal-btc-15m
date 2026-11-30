@@ -5,7 +5,8 @@ from scipy.stats import norm
 from app.config import settings
 from app.intelligence import (
     build_evidence_family, clamp_quality, direction_from_probability,
-    direction_from_score, has_opposing_directional_votes, opposes,
+    direction_from_score, has_opposing_directional_votes,
+    is_usable_evidence_family, opposes,
 )
 from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
@@ -1012,25 +1013,68 @@ class EarlyPredictionEngine:
         # FinalDecisionEngine already models distance-to-strike; reusing it here
         # would count the same price-location evidence twice and inflate confidence.
         # Use only short-horizon tape, momentum, order-book and structure evidence.
-        delta_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
-        flow_component = math.tanh(ev.trade_delta_60s / delta_scale) * ev.flow_sample_quality
-        pressure_component = ((ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0) * ev.flow_sample_quality
-        momentum_component = float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
-        structure_component = (
-            1.0 if ev.structure_bias == "BULLISH_HH_HL"
-            else -1.0 if ev.structure_bias == "BEARISH_LH_LL"
-            else 0.0
-        )
-        # Keep the model bounded and symmetric so absent/neutral evidence cannot
-        # create a default UP bias.
-        early_logit = (
-            0.55 * flow_component
-            + 0.35 * pressure_component
-            + 0.40 * momentum_component
-            + 0.20 * structure_component
-            + 0.20 * float(np.clip(ev.orderbook_imbalance, -1.0, 1.0))
-            + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
-        )
+        family_snapshots = ev.evidence_families or {}
+        if family_snapshots:
+            # Production path: consume one normalized contribution per
+            # independent family. Correlated tape metrics and correlated
+            # momentum/structure metrics are not separate additive votes.
+            evaluated_at = contract.close_timestamp - contract.seconds_remaining
+            source_limits = {
+                "aggressive_flow": 60.0,
+                "passive_liquidity": settings.stale_feed_threshold_sec,
+                "price_response": settings.stale_feed_threshold_sec,
+            }
+            family_scores = {}
+            family_qualities = {}
+            for name, source_limit in source_limits.items():
+                snapshot = family_snapshots.get(name)
+                usable = bool(
+                    snapshot is not None
+                    and is_usable_evidence_family(
+                        snapshot,
+                        contract_ticker=contract.ticker,
+                        now=evaluated_at,
+                        max_snapshot_age_seconds=settings.stale_feed_threshold_sec,
+                        max_source_age_seconds=source_limit,
+                    )
+                )
+                family_scores[name] = float(snapshot.score) if usable else 0.0
+                family_qualities[name] = (
+                    clamp_quality(weakness.family_quality.get(name, snapshot.quality))
+                    if usable else 0.0
+                )
+            flow_quality = family_qualities["aggressive_flow"]
+            flow_component = family_scores["aggressive_flow"] * flow_quality
+            price_response_component = family_scores["price_response"] * family_qualities["price_response"]
+            liquidity_component = family_scores["passive_liquidity"] * family_qualities["passive_liquidity"]
+            early_logit = (
+                0.90 * flow_component
+                + 0.60 * price_response_component
+                + 0.20 * liquidity_component
+                + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+            )
+        else:
+            # Compatibility path for historical/unit-test inputs created
+            # before family snapshots existed. Correlated measurements are
+            # combined into their family contributions before summation.
+            delta_scale = max(0.75, abs(ev.trade_delta_60s) + 0.75)
+            flow_component = (
+                0.55 * math.tanh(ev.trade_delta_60s / delta_scale)
+                + 0.35 * ((ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0)
+            ) * ev.flow_sample_quality
+            price_response_component = (
+                0.40 * float(np.clip(ev.momentum_score / 100.0, -1.0, 1.0))
+                + 0.20 * (
+                    1.0 if ev.structure_bias == "BULLISH_HH_HL"
+                    else -1.0 if ev.structure_bias == "BEARISH_LH_LL" else 0.0
+                )
+            )
+            liquidity_component = 0.20 * float(np.clip(ev.orderbook_imbalance, -1.0, 1.0))
+            flow_quality = clamp_quality(ev.flow_sample_quality)
+            early_logit = (
+                flow_component + price_response_component + liquidity_component
+                + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+            )
         # Signed absorption bias is already included above; the weakness score
         # below reduces confidence without erasing the directional response.
         if weakness.momentum_fading:
@@ -1041,7 +1085,7 @@ class EarlyPredictionEngine:
         up_prob = round(float(np.clip(norm.cdf(early_logit), 0.05, 0.95)), 4)
         down_prob = round(1.0 - up_prob, 4)
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
-        if weakness.feed_degraded or not ev.momentum_30s_available or clamp_quality(ev.flow_sample_quality) < 0.5 or confidence < 55.0:
+        if weakness.feed_degraded or not ev.momentum_30s_available or flow_quality < 0.5 or confidence < 55.0:
             sig, rationale = Signal.WAIT, "Early flow sample or 30-second momentum history is insufficient, or market feeds are degraded."
         else:
             early_signal = direction_from_score(early_logit, 1e-9)
