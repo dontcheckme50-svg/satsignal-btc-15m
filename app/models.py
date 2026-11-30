@@ -184,6 +184,9 @@ class FinalDecisionReport(BaseModel):
     down_probability: float
     agreement_status: str
     agreement_details: List[str] = Field(default_factory=list)
+    # True only when the strict OFFICIAL_BRTI Engine-F + Settlement-Radar
+    # arbitration path resolved a spot/BRTI cross-strike disagreement.
+    benchmark_override: bool = False
     rationale: str
 
 class ForecastReport(BaseModel):

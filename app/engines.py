@@ -3,7 +3,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 from scipy.stats import norm
 from app.config import settings
-from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, Signal, WeaknessReport
+from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
 class EvidenceEngine:
     def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None) -> EvidenceMetrics:
@@ -1006,10 +1006,12 @@ class ForecastEngine:
         )
         brti_probability_valid = brti_feed_valid and z is not None and ev.volatility_history_sufficient
         directional_research_allowed = False
+        # Prediction/research continues through the full active contract.
+        # The paper execution layer separately enforces the final-entry lockout.
         contract_valid = bool(
             contract.is_official_kalshi
             and contract.strike_source == "KALSHI_OFFICIAL"
-            and contract.seconds_remaining > settings.final_lockout_seconds
+            and contract.seconds_remaining > 0.0
         )
 
         # Keep Engine F's independent research calculation alive when the
@@ -1119,6 +1121,7 @@ class FinalDecisionEngine:
         forecast: Optional[ForecastReport] = None,
         inputs_fresh: bool = False,
         radar_leadership: Optional[RadarLeadershipReport] = None,
+        settlement_win_radar: Optional[SettlementWinRadarReport] = None,
     ) -> FinalDecisionReport:
         z_terminal = (
             float(ev.strike_z_score)
@@ -1145,6 +1148,36 @@ class FinalDecisionEngine:
             down_prob = round(1.0 - up_prob, 4)
 
         forecast_signal = forecast.signal if forecast is not None else Signal.WAIT
+        # The settlement radar is an independent BRTI-only confirmation model.
+        # It may help arbitrate a spot/tape-vs-BRTI basis disagreement, but only
+        # when Engine F is also in OFFICIAL_BRTI mode and both models agree.
+        benchmark_signal = Signal.WAIT
+        benchmark_probability = 0.5
+        benchmark_confirmed = bool(
+            settlement_win_radar is not None
+            and settlement_win_radar.status == "READY"
+            and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
+            and settlement_win_radar.evidence_quality >= 0.60
+            and settlement_win_radar.brti_price is not None
+            and settlement_win_radar.strike_price is not None
+            and math.isclose(
+                float(settlement_win_radar.strike_price),
+                float(contract.strike_price),
+                rel_tol=0.0,
+                abs_tol=0.01,
+            )
+        )
+        if benchmark_confirmed:
+            benchmark_signal = settlement_win_radar.signal
+            benchmark_probability = (
+                settlement_win_radar.up_probability
+                if benchmark_signal == Signal.UP
+                else settlement_win_radar.down_probability
+            )
+            benchmark_confirmed = benchmark_probability >= 0.58
+            if not benchmark_confirmed:
+                benchmark_signal = Signal.WAIT
+
         # Radar is a conservative control check, not another independent score.
         # Only a READY, adequate-quality confirmed absorption reversal participates.
         # A provisional leader or unconfirmed absorption must never veto a
@@ -1183,6 +1216,8 @@ class FinalDecisionEngine:
             cross_venue_signal = radar_leadership.cross_venue_signal
 
         components = [("Evidence", ev.signal)]
+        if benchmark_confirmed:
+            components.append(("Official BRTI Settlement Radar", benchmark_signal))
         if early.active_window:
             components.append(("Early", early.signal))
         components.append(("Forecast", forecast_signal))
@@ -1224,8 +1259,49 @@ class FinalDecisionEngine:
         radar_conflict = radar_confirmed and not radar_agrees
         kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
         cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
+        # Normal consensus requires the tape evidence and Engine F to agree.
+        # During a verified spot/BRTI cross-strike disagreement, do not freeze
+        # the whole engine: permit a stricter official-settlement path when
+        # Engine F's OFFICIAL_BRTI model and the independent BRTI-only radar
+        # agree, and the calibrated final probability independently clears the
+        # regime hurdle. This does not let spot or a synthetic feed replace BRTI.
+        benchmark_model_agrees = bool(
+            benchmark_confirmed
+            and forecast is not None
+            and forecast.research_mode == "OFFICIAL_BRTI"
+            and forecast.research_eligible
+            and forecast.confidence >= 60.0
+            and forecast_signal == benchmark_signal
+        )
+        benchmark_direction_probability = (
+            up_prob if benchmark_signal == Signal.UP
+            else down_prob if benchmark_signal == Signal.DOWN
+            else 0.5
+        )
+        benchmark_override = bool(
+            ev.brti_conflict
+            and benchmark_model_agrees
+            and benchmark_direction_probability >= max(
+                0.60, regime.min_confidence_required / 100.0
+            )
+        )
+        decision_signal = ev.signal if core_agrees else (
+            benchmark_signal if benchmark_override else Signal.WAIT
+        )
+        # When the strict BRTI path is active, compare all other confirmed
+        # controls against the selected settlement direction, not against the
+        # conflicting spot/tape vote that this path is explicitly arbitrating.
+        if benchmark_override:
+            early_agrees = not early.active_window or early.signal == benchmark_signal
+            radar_agrees = not radar_confirmed or radar_signal == benchmark_signal
+            kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == benchmark_signal
+            cross_venue_agrees = not cross_venue_confirmed or cross_venue_signal == benchmark_signal
+            radar_conflict = radar_confirmed and not radar_agrees
+            kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
+            cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
         actionable_consensus = (
-            core_agrees and early_agrees and radar_agrees
+            (core_agrees or benchmark_override)
+            and early_agrees and radar_agrees
             and kalshi_market_agrees and cross_venue_agrees
         )
 
@@ -1239,12 +1315,20 @@ class FinalDecisionEngine:
                 supporting.append("fresh Kalshi Market")
             if cross_venue_confirmed:
                 supporting.append("cross-venue Flow")
-            if len(supporting) == 2:
+            if benchmark_override and not core_agrees:
+                supporting = ["Engine F official-BRTI model", "Official BRTI Settlement Radar"]
                 phrase = supporting[0] + " and " + supporting[1]
+                details = [
+                    phrase + " independently agree: " + benchmark_signal.value + ".",
+                    "Spot/tape direction differs across the strike; official BRTI remains the settlement reference.",
+                ]
             else:
-                phrase = ", ".join(supporting[:-1]) + ", and " + supporting[-1]
+                if len(supporting) == 2:
+                    phrase = supporting[0] + " and " + supporting[1]
+                else:
+                    phrase = ", ".join(supporting[:-1]) + ", and " + supporting[-1]
+                details = [phrase + " agree: " + ev.signal.value + "."]
             agreement = "STRONG_CONSENSUS"
-            details = [phrase + " agree: " + ev.signal.value + "."]
         elif has_opposing_votes:
             agreement = "CONFLICTED"
             details = ["Opposing directional engine votes; arbiter withheld a directional verdict."]
@@ -1289,12 +1373,6 @@ class FinalDecisionEngine:
         elif not volatility_probability_ready:
             agreement = "BLOCKED_VOLATILITY_HISTORY"
             details = ["Official BRTI is fresh, but active-contract volatility history is insufficient for a directional probability."] + component_text
-        elif ev.brti_conflict:
-            agreement = "BLOCKED_BENCHMARK_CONFLICT"
-            details = ["Engine votes are diagnostic only: spot and official BRTI disagree across the strike."] + component_text
-        elif contract.seconds_remaining <= settings.final_lockout_seconds:
-            agreement = "BLOCKED_FINAL_WINDOW"
-            details = ["Directional decisions are disabled during the final settlement window."] + component_text
 
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
             rationale = "WAIT: Verified official Kalshi contract and strike unavailable."
@@ -1302,10 +1380,6 @@ class FinalDecisionEngine:
             rationale = "WAIT: Live inputs are stale or degraded (or missing); official BRTI cannot be substituted."
         elif not volatility_probability_ready:
             rationale = "WAIT: Official BRTI is available, but observed active-contract volatility history is insufficient."
-        elif ev.brti_conflict:
-            rationale = "WAIT: Primary spot and official BRTI disagree across the contract strike."
-        elif contract.seconds_remaining <= settings.final_lockout_seconds:
-            rationale = "WAIT: Final settlement averaging window active; no late directional entry."
         elif not actionable_consensus:
             if cross_venue_conflict:
                 rationale = (
@@ -1330,12 +1404,22 @@ class FinalDecisionEngine:
                 )
         elif confidence < regime.min_confidence_required:
             rationale = f"WAIT: Calibrated probability {confidence}% is below the {regime.regime.value} hurdle ({regime.min_confidence_required}%)."
-        elif ev.signal == Signal.UP and up_prob > 0.5:
+        elif decision_signal == Signal.UP and up_prob > 0.5:
             final_sig = Signal.UP
-            rationale = f"UP ({confidence:.1f}% model probability): Evidence and Engine F align using official BRTI."
-        elif ev.signal == Signal.DOWN and down_prob > 0.5:
+            rationale = (
+                f"UP ({confidence:.1f}% model probability): "
+                "Evidence and Engine F align using official BRTI."
+                if core_agrees else
+                f"UP ({confidence:.1f}% model probability): Engine F and the official-BRTI Settlement Radar agree; spot/tape divergence is disclosed."
+            )
+        elif decision_signal == Signal.DOWN and down_prob > 0.5:
             final_sig = Signal.DOWN
-            rationale = f"DOWN ({confidence:.1f}% model probability): Evidence and Engine F align using official BRTI."
+            rationale = (
+                f"DOWN ({confidence:.1f}% model probability): "
+                "Evidence and Engine F align using official BRTI."
+                if core_agrees else
+                f"DOWN ({confidence:.1f}% model probability): Engine F and the official-BRTI Settlement Radar agree; spot/tape divergence is disclosed."
+            )
         else:
             rationale = "WAIT: Consensus direction is not supported by the calibrated official-BRTI probability."
 
@@ -1346,5 +1430,10 @@ class FinalDecisionEngine:
             down_probability=down_prob,
             agreement_status=agreement,
             agreement_details=details,
+            benchmark_override=bool(
+                benchmark_override
+                and final_sig == benchmark_signal
+                and agreement == "STRONG_CONSENSUS"
+            ),
             rationale=rationale,
         )

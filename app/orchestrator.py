@@ -705,21 +705,22 @@ class PredictorOrchestrator:
             forecast=forecast_model,
             inputs_fresh=engine_inputs_fresh,
             radar_leadership=radar_leadership,
+            settlement_win_radar=settlement_win_radar,
         )
 
-        # Last-resort actionability interlock: even if a downstream engine
-        # raises a directional signal incorrectly, degraded inputs, BRTI/spot
-        # conflict, a proxy contract, or the settlement lockout cannot appear
-        # as an actionable dashboard verdict.
+        # Last-resort data-integrity interlock. Prediction continues through
+        # contract close; ExecutionManager separately enforces the final-entry
+        # lockout. A spot/BRTI disagreement is allowed only when Engine E has
+        # explicitly released the strict official-BRTI consensus override.
         interlock_reason = None
         if not new_contract.is_official_kalshi or new_contract.strike_source != "KALSHI_OFFICIAL":
             interlock_reason = "official Kalshi contract/strike is unavailable"
         elif not engine_inputs_fresh:
             interlock_reason = "live inputs are stale or degraded"
-        elif ev.brti_conflict:
-            interlock_reason = "spot and official BRTI disagree across the strike"
-        elif new_contract.seconds_remaining <= settings.final_lockout_seconds:
-            interlock_reason = "final settlement averaging window is active"
+        elif not brti_is_fresh:
+            interlock_reason = "official CF Benchmarks BRTI is stale or unavailable"
+        elif ev.brti_conflict and not final.benchmark_override:
+            interlock_reason = "spot and official BRTI disagree across the strike without strict settlement consensus"
         if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
             final = final.model_copy(update={
                 "signal": Signal.WAIT,
@@ -809,13 +810,27 @@ class PredictorOrchestrator:
             brti_cohort = "DISAGREE"
 
         # Official directional locks require two consecutive evaluations
-        # agreeing on the same direction. WAIT, a reversal, or rollover resets
-        # confirmation. At the final-entry cutoff, an unconfirmed direction
-        # becomes a single immutable WAIT lock.
+        # agreeing on the same direction and a fresh official BRTI reference.
+        # A spot/BRTI cross-strike conflict is lock-eligible only when the
+        # FinalDecisionEngine explicitly records its strict Engine-F + BRTI
+        # Settlement-Radar consensus. Research output remains visible even
+        # when the immutable official lock is not yet authorized.
+        strict_brti_consensus = bool(
+            final.benchmark_override
+            and final.agreement_status == "STRONG_CONSENSUS"
+        )
+        official_brti_lock_eligible = bool(
+            brti_is_fresh
+            and (not ev.brti_conflict or strict_brti_consensus)
+        )
         if record_to_db:
             if not new_contract.is_official_kalshi or self.ledger.has_official_prediction_lock(new_contract.ticker):
                 self._reset_directional_lock_candidate()
-            elif final.signal in (Signal.UP, Signal.DOWN) and engine_inputs_fresh:
+            elif (
+                final.signal in (Signal.UP, Signal.DOWN)
+                and engine_inputs_fresh
+                and official_brti_lock_eligible
+            ):
                 if (
                     self._directional_lock_candidate_ticker == new_contract.ticker
                     and self._directional_lock_candidate == final.signal
@@ -830,6 +845,7 @@ class PredictorOrchestrator:
 
             confirmed_direction = (
                 engine_inputs_fresh
+                and official_brti_lock_eligible
                 and new_contract.is_official_kalshi
                 and self._directional_lock_candidate_ticker == new_contract.ticker
                 and self._directional_lock_candidate in (Signal.UP, Signal.DOWN)
