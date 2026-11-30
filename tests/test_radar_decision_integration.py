@@ -189,17 +189,17 @@ def test_kalshi_yes_quote_is_read_as_market_implied_up_probability():
     up = RadarLeadershipEngine().analyze(
         evidence, absorption, contract.model_copy(update={
             "yes_bid_dollars": 0.68, "yes_ask_dollars": 0.72,
-        }),
+        }), kalshi_quote_age_sec=0.5,
     )
     down = RadarLeadershipEngine().analyze(
         evidence, absorption, contract.model_copy(update={
             "yes_bid_dollars": 0.28, "yes_ask_dollars": 0.32,
-        }),
+        }), kalshi_quote_age_sec=0.5,
     )
     neutral = RadarLeadershipEngine().analyze(
         evidence, absorption, contract.model_copy(update={
             "yes_bid_dollars": 0.48, "yes_ask_dollars": 0.52,
-        }),
+        }), kalshi_quote_age_sec=0.5,
     )
 
     assert up.kalshi_market_status == "READY"
@@ -218,7 +218,7 @@ def test_wide_or_missing_kalshi_quotes_are_not_used_as_market_direction():
     wide = RadarLeadershipEngine().analyze(
         evidence, absorption, contract.model_copy(update={
             "yes_bid_dollars": 0.20, "yes_ask_dollars": 0.29,
-        }),
+        }), kalshi_quote_age_sec=0.5,
     )
     missing = RadarLeadershipEngine().analyze(evidence, absorption, contract)
 
@@ -268,7 +268,7 @@ def test_invalid_kalshi_quote_is_rejected():
         AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"),
         contract.model_copy(update={
             "yes_bid_dollars": 0.80, "yes_ask_dollars": 0.20,
-        }),
+        }), kalshi_quote_age_sec=0.5,
     )
 
     assert report.kalshi_market_status == "INVALID_QUOTES"
@@ -330,7 +330,7 @@ def test_cross_venue_consensus_uses_one_vote_per_venue_not_raw_volume():
 
     report = RadarLeadershipEngine().analyze(
         evidence, AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"),
-        contract, multi_exchange_snapshot=snapshot,
+        contract, multi_exchange_snapshot=snapshot, kalshi_quote_age_sec=0.5,
     )
 
     assert report.cross_venue_status == "READY"
@@ -390,3 +390,22 @@ def test_aligned_cross_venue_consensus_is_included_in_final_agreement():
 
     assert final.signal == Signal.UP
     assert "cross-venue Flow" in final.agreement_details[0]
+
+
+
+def test_stale_kalshi_quote_is_displayed_but_not_used_as_a_veto():
+    from app.engines import RadarLeadershipEngine
+    from app.models import AbsorptionReversalReport
+
+    evidence, _weakness, _regime, _early, contract, _forecast = _inputs()
+    report = RadarLeadershipEngine().analyze(
+        evidence,
+        AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"),
+        contract.model_copy(update={
+            "yes_bid_dollars": 0.20, "yes_ask_dollars": 0.22,
+        }),
+        kalshi_quote_age_sec=8.0,
+    )
+
+    assert report.kalshi_market_status == "STALE"
+    assert report.kalshi_market_signal == Signal.WAIT
