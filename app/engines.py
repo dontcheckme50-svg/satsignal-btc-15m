@@ -549,18 +549,61 @@ class AbsorptionReversalEngine:
 
 
 class RadarLeadershipEngine:
-    """Early developing-lead radar, kept separate from confirmed control.
+    """Trade-flow leadership plus a separate, spread-checked Kalshi market read.
 
     The 15-second absorption/reversal observation can publish a provisional
-    leader before the slower 60-second evidence window is mature. It never
-    changes Evidence, Forecast, FinalDecision, prediction locks, or execution.
+    leader before the slower 60-second evidence window is mature. Confirmed
+    control and a fresh, decisive Kalshi quote may only withhold a conflicting
+    Engine E verdict; neither can originate a direction or change evidence scores.
     """
 
+    MIN_KALSHI_DIRECTIONAL_PROBABILITY = 0.60
+    MAX_KALSHI_QUOTE_SPREAD = 0.15
     MIN_SAMPLE_QUALITY = 0.45
     MIN_EARLY_SAMPLE_QUALITY = 0.35
     MIN_REVERSAL_SAMPLE_QUALITY = 0.45
     MIN_CONTROL_MARGIN = 12.0
     MIN_PROVISIONAL_MARGIN = 8.0
+
+    @classmethod
+    def _kalshi_market_read(cls, contract: ContractInfo) -> dict:
+        """Read the YES quote as implied UP probability; reject missing/wide quotes."""
+        try:
+            bid = float(contract.yes_bid_dollars)
+            ask = float(contract.yes_ask_dollars)
+        except (TypeError, ValueError, OverflowError):
+            return {
+                "kalshi_market_status": "UNAVAILABLE",
+                "kalshi_market_signal": Signal.WAIT,
+                "kalshi_yes_probability": None,
+                "kalshi_quote_spread": None,
+            }
+        if (
+            not math.isfinite(bid) or not math.isfinite(ask)
+            or bid < 0.0 or ask > 1.0 or bid > ask
+        ):
+            status = "INVALID_QUOTES"
+            probability = spread = None
+            signal = Signal.WAIT
+        else:
+            spread = ask - bid
+            probability = (bid + ask) / 2.0
+            if spread > cls.MAX_KALSHI_QUOTE_SPREAD:
+                status = "WIDE_SPREAD"
+                signal = Signal.WAIT
+            else:
+                status = "READY"
+                signal = (
+                    Signal.UP if probability >= cls.MIN_KALSHI_DIRECTIONAL_PROBABILITY
+                    else Signal.DOWN if probability <= 1.0 - cls.MIN_KALSHI_DIRECTIONAL_PROBABILITY
+                    else Signal.WAIT
+                )
+        return {
+            "kalshi_market_status": status,
+            "kalshi_market_signal": signal,
+            "kalshi_yes_probability": round(probability, 4) if probability is not None else None,
+            "kalshi_quote_spread": round(spread, 4) if spread is not None else None,
+        }
 
     @staticmethod
     def _early_read(absorption):
@@ -618,6 +661,7 @@ class RadarLeadershipEngine:
                 rationale="Leadership research requires the active official Kalshi BTC 15-minute contract.",
             )
 
+        market_read = self._kalshi_market_read(contract)
         provisional, leadership_state, provisional_quality = self._early_read(absorption)
         quality = float(np.clip(ev.flow_sample_quality, 0.0, 1.0))
         if quality < self.MIN_SAMPLE_QUALITY or not ev.momentum_30s_available:
@@ -633,6 +677,7 @@ class RadarLeadershipEngine:
                         f"{provisional.value} is developing from the recent 15-second trade/price response; "
                         "confirmed control is still waiting for the longer evidence window."
                     ),
+                    **market_read,
                 )
             return RadarLeadershipReport(
                 status="INSUFFICIENT_HISTORY",
@@ -641,6 +686,7 @@ class RadarLeadershipEngine:
                 evidence_quality=round(quality, 3),
                 absorption_state=getattr(absorption, "classification", "UNKNOWN"),
                 rationale="No reliable early leader yet: the 15-second tape/price sample is insufficient or inconclusive, and the longer evidence window is still warming.",
+                **market_read,
             )
 
         signed_pressure = (ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0
@@ -736,6 +782,7 @@ class RadarLeadershipEngine:
             reversal_confirmed=reversal_confirmed,
             evidence_quality=round(quality, 3),
             rationale=rationale,
+            **market_read,
         )
 
 class RegimeEngine:
@@ -1011,12 +1058,24 @@ class FinalDecisionEngine:
         if radar_confirmed:
             radar_signal = radar_leadership.effective_control
 
+        kalshi_market_signal = Signal.WAIT
+        kalshi_market_confirmed = bool(
+            inputs_fresh
+            and radar_leadership is not None
+            and radar_leadership.kalshi_market_status == "READY"
+            and radar_leadership.kalshi_market_signal in (Signal.UP, Signal.DOWN)
+        )
+        if kalshi_market_confirmed:
+            kalshi_market_signal = radar_leadership.kalshi_market_signal
+
         components = [("Evidence", ev.signal)]
         if early.active_window:
             components.append(("Early", early.signal))
         components.append(("Forecast", forecast_signal))
         if radar_confirmed:
             components.append(("Radar Control", radar_signal))
+        if kalshi_market_confirmed:
+            components.append(("Kalshi Market", kalshi_market_signal))
         component_text = [f"{name}={signal.value}" for name, signal in components]
 
         # Evidence and Forecast are the core engines. During the configured
@@ -1036,27 +1095,32 @@ class FinalDecisionEngine:
                 forecast_signal,
                 early.signal if early.active_window else Signal.WAIT,
                 radar_signal if radar_confirmed else Signal.WAIT,
+                kalshi_market_signal if kalshi_market_confirmed else Signal.WAIT,
             )
             if signal in (Signal.UP, Signal.DOWN)
         ]
         has_opposing_votes = len(set(directional_votes)) > 1
         early_agrees = not early.active_window or early.signal == ev.signal
         radar_agrees = not radar_confirmed or radar_signal == ev.signal
+        kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == ev.signal
         radar_conflict = radar_confirmed and not radar_agrees
-        actionable_consensus = core_agrees and early_agrees and radar_agrees
+        kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
+        actionable_consensus = core_agrees and early_agrees and radar_agrees and kalshi_market_agrees
 
-        if actionable_consensus and early.active_window and radar_confirmed:
+        if actionable_consensus:
+            supporting = ["Evidence", "Forecast"]
+            if early.active_window:
+                supporting.insert(1, "Early")
+            if radar_confirmed:
+                supporting.append("confirmed Radar Control")
+            if kalshi_market_confirmed:
+                supporting.append("fresh Kalshi Market")
+            if len(supporting) == 2:
+                phrase = supporting[0] + " and " + supporting[1]
+            else:
+                phrase = ", ".join(supporting[:-1]) + ", and " + supporting[-1]
             agreement = "STRONG_CONSENSUS"
-            details = ["Evidence, Early, Forecast, and confirmed Radar Control agree: " + ev.signal.value + "."]
-        elif actionable_consensus and early.active_window:
-            agreement = "STRONG_CONSENSUS"
-            details = ["Evidence, Early, and Forecast engines agree: " + ev.signal.value + "."]
-        elif actionable_consensus and radar_confirmed:
-            agreement = "STRONG_CONSENSUS"
-            details = ["Evidence, Forecast, and confirmed Radar Control agree: " + ev.signal.value + "."]
-        elif actionable_consensus:
-            agreement = "STRONG_CONSENSUS"
-            details = ["Evidence and Forecast agree: " + ev.signal.value + "."]
+            details = [phrase + " agree: " + ev.signal.value + "."]
         elif has_opposing_votes:
             agreement = "CONFLICTED"
             details = ["Opposing directional engine votes; arbiter withheld a directional verdict."]
@@ -1119,7 +1183,12 @@ class FinalDecisionEngine:
         elif contract.seconds_remaining <= settings.final_lockout_seconds:
             rationale = "WAIT: Final settlement averaging window active; no late directional entry."
         elif not actionable_consensus:
-            if radar_conflict:
+            if kalshi_market_conflict:
+                rationale = (
+                    f"WAIT: Fresh Kalshi YES quote implies {kalshi_market_signal.value}, opposing "
+                    f"the Evidence/Forecast direction {ev.signal.value}; market conflict must clear."
+                )
+            elif radar_conflict:
                 rationale = (
                     f"WAIT: Confirmed Radar Control is {radar_signal.value}, opposing "
                     f"the Evidence/Forecast direction {ev.signal.value}; control conflict must clear."
