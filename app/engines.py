@@ -952,21 +952,22 @@ class EarlyPredictionEngine:
         up_prob = round(float(np.clip(norm.cdf(early_logit), 0.05, 0.95)), 4)
         down_prob = round(1.0 - up_prob, 4)
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
-        if weakness.feed_degraded or not ev.momentum_30s_available or ev.flow_sample_quality < 0.5 or confidence < 55.0:
+        if weakness.feed_degraded or not ev.momentum_30s_available or clamp_quality(ev.flow_sample_quality) < 0.5 or confidence < 55.0:
             sig, rationale = Signal.WAIT, "Early flow sample or 30-second momentum history is insufficient, or market feeds are degraded."
-        elearly_signal = direction_from_score(early_logit, 1e-9)
-        if early_signal == Signal.UP:
-            sig, rationale = Signal.UP, (
-                f"Independent early tape evidence favors upside "
-                f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
-            )
-        elif early_signal == Signal.DOWN:
-            sig, rationale = Signal.DOWN, (
-                f"Independent early tape evidence favors downside "
-                f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
-            )
         else:
-            sig, rationale = Signal.WAIT, "Early evidence is neutral inside the shared directional deadband."
+            early_signal = direction_from_score(early_logit, 1e-9)
+            if early_signal == Signal.UP:
+                sig, rationale = Signal.UP, (
+                    f"Independent early tape evidence favors upside "
+                    f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
+                )
+            elif early_signal == Signal.DOWN:
+                sig, rationale = Signal.DOWN, (
+                    f"Independent early tape evidence favors downside "
+                    f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
+                )
+            else:
+                sig, rationale = Signal.WAIT, "Early evidence is neutral inside the shared directional deadband."
         return EarlyPredictionReport(
             active_window=in_early_window, signal=sig, confidence=confidence,
             up_prob=up_prob, down_prob=down_prob, rationale=rationale
