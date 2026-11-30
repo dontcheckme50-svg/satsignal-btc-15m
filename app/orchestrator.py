@@ -579,7 +579,7 @@ class PredictorOrchestrator:
             synthetic_benchmark_age_sec=float(synthetic_age) if synthetic_eligible else None,
             synthetic_benchmark_eligible=synthetic_eligible,
             cvd_history_complete=self.hub.is_contract_cvd_history_complete(
-                new_contract.open_timestamp, now=ts
+                new_contract.open_timestamp, now=ts, market_state=market_state
             ),
             trade_flow_history_complete=self.hub.is_trade_flow_window_complete(
                 window_seconds=60.0, now=ts
