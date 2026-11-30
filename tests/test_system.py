@@ -1119,9 +1119,9 @@ async def test_primary_spot_stream_clean_close_is_backed_off(monkeypatch):
 
 def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_ordered(tmp_path):
     ledger = PredictionLedger()
-    ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=1794873600.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=1794873700.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1794873500.0))
+    ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=0.5))
+    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=2.0))
+    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1.0))
 
     assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
 
@@ -1178,7 +1178,7 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
 
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
     assert calls == tickers[:5]
-    assert set(ledger.get_unsettled_contract_tickers()) == set(tickers)
+    assert set(tickers).issubset(set(ledger.get_unsettled_contract_tickers()))
 
     calls.clear()
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")

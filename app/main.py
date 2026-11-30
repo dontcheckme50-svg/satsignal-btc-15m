@@ -432,6 +432,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
       <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are uncalibrated model estimates. Verified Kalshi settlements are recorded separately to measure accuracy and Brier score.</div>
     </div>
+    <div class="card" id="checkpoint-lifecycle">
+      <h3>10m / 7m / 5m Checkpoint Ledger</h3>
+      <div class="rationale">These research checkpoints are recorded separately from the official immutable prediction lock. A 5-minute backup is recorded only when the primary was passed or not confirmed.</div>
+      <div id="checkpoint-scoreboard" class="kv">Waiting for checkpoint records.</div>
+      <div id="checkpoint-records" class="rationale">No checkpoint recorded for this contract yet.</div>
+    </div>
     <div class="card">
       <h3>Order Flow & Microstructure</h3>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--up)">Buying Pressure</span><span id="buy-pct">50%</span></div><div class="bar-track"><div id="buy-bar" class="bar-fill-up" style="width:50%"></div></div></div>
@@ -589,8 +595,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("countdown").textContent = fmtClock(remaining);
     document.getElementById("cp-countdown").textContent = fmtClock(checkpointRemaining);
   }
+  function renderCheckpointPanel(predictions, scoreboard) {
+    const scoreEl = document.getElementById("checkpoint-scoreboard");
+    const recordsEl = document.getElementById("checkpoint-records");
+    const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup", REVERSAL_WARNING:"Reversal Warning"};
+    const scores = Array.isArray(scoreboard) ? scoreboard : [];
+    scoreEl.textContent = scores.length
+      ? scores.map(row => {
+          const accuracy = row.accuracy_pct == null ? "--" : Number(row.accuracy_pct).toFixed(1) + "%";
+          return (labels[row.checkpoint_type] || row.checkpoint_type)
+            + ": " + row.wins + "W / " + row.losses + "L / " + row.passes + " Pass / "
+            + row.pending + " Pending · " + accuracy;
+        }).join(" | ")
+      : "No settled checkpoint history yet.";
+    const rows = Array.isArray(predictions) ? predictions : [];
+    recordsEl.textContent = rows.length
+      ? rows.map(row => {
+          const remaining = Number(row.seconds_remaining);
+          const ageText = Number.isFinite(remaining) ? Math.round(remaining) + "s remaining" : "";
+          return (labels[row.checkpoint_type] || row.checkpoint_type) + ": "
+            + row.signal + " · " + row.status + " · " + ageText
+            + (row.won === true ? " · WON" : row.won === false ? " · LOST" : row.settled ? " · PASS/UNGRADED" : " · PENDING");
+        }).join("\n")
+      : "No checkpoint recorded for this contract yet.";
+  }
   function updateUI(d) {
     if (!d || !d.contract) return;
+    renderCheckpointPanel(d.checkpoint_predictions, d.checkpoint_scoreboard);
     document.getElementById("server-time").textContent = d.server_time_iso;
     contractCloseEpochMs = Number(d.contract.close_timestamp) * 1000;
     contractOpenEpochMs = Number(d.contract.open_timestamp) * 1000;

@@ -83,6 +83,10 @@ The synthetic price reference is a supplemental shadow observer only. It require
 - Official settlement reconciliation runs separately from the prediction loop, processes a bounded oldest-first batch with limited concurrency, and is cancelled cleanly at shutdown.
 - Shadow trade flow rejects malformed/non-finite trades and does not duplicate primary Binance data into its independent comparison venue.
 
+## Checkpoint ledger
+
+Official KXBTC15M contracts receive an immutable 10-minute primary checkpoint, a separate 7-minute confirmation, and a conditional 5-minute backup when the primary was passed or not confirmed. A confirmed radar reversal is recorded as a separate warning; it does not rewrite the primary checkpoint or the official final lock. Checkpoint records are settled against the verified contract outcome and reported in the dashboard's per-checkpoint scoreboard. WAIT records remain passes/ungraded rather than losses. These records live in the dedicated PostgreSQL checkpoint ledger.
+
 ## Tests
 
 Tests require `TEST_DATABASE_URL` to point to a dedicated disposable PostgreSQL test database. The test bootstrap routes the suite to this URL and clears the SATSIGNAL ledger tables before each test. Never point it at the production Supabase database.

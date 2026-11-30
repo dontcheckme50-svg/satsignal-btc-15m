@@ -296,6 +296,40 @@ class Scoreboard(BaseModel):
     total_trades: int = 0
     daily_loss_locked: bool = False
 
+class CheckpointPrediction(BaseModel):
+    id: int
+    contract_ticker: str
+    checkpoint_type: str
+    timestamp_iso: str
+    epoch_ts: float
+    strike_price: float
+    btc_price_at_pred: float
+    seconds_remaining: float
+    signal: Signal
+    confidence: float
+    up_prob: float
+    down_prob: float
+    status: str
+    reference_signal: Optional[Signal] = None
+    rationale: str = ""
+    settled: bool = False
+    settlement_source: Optional[str] = None
+    settlement_price: Optional[float] = None
+    actual_outcome: Optional[Signal] = None
+    won: Optional[bool] = None
+    payload: dict = Field(default_factory=dict)
+
+
+class CheckpointScoreboard(BaseModel):
+    checkpoint_type: str
+    total: int = 0
+    passes: int = 0
+    pending: int = 0
+    wins: int = 0
+    losses: int = 0
+    accuracy_pct: Optional[float] = None
+
+
 class DashboardSnapshot(BaseModel):
     server_time_iso: str
     contract: ContractInfo
@@ -310,6 +344,8 @@ class DashboardSnapshot(BaseModel):
     absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
     radar_leadership: RadarLeadershipReport = Field(default_factory=RadarLeadershipReport)
     settlement_win_radar: SettlementWinRadarReport = Field(default_factory=SettlementWinRadarReport)
+    checkpoint_predictions: List[CheckpointPrediction] = Field(default_factory=list)
+    checkpoint_scoreboard: List[CheckpointScoreboard] = Field(default_factory=list)
     scoreboard: Scoreboard
     recent_predictions: List[PredictionRecord]
     recent_trades: List[TradeRecord]
