@@ -229,3 +229,26 @@ def test_regime_engine_carries_family_quality_without_changing_regime_rules():
     assert report.regime == MarketRegime.STABLE
     assert report.family_quality == weakness.family_quality
     assert report.min_confidence_required == 54.0
+
+
+def test_evidence_family_builder_sanitizes_malformed_metadata_neutrally():
+    from app.intelligence import build_evidence_family
+
+    family = build_evidence_family(
+        contract_ticker="KXBTC15M-INVALID",
+        evaluated_at=float("nan"),
+        age_seconds=-1.0,
+        horizon_seconds=float("nan"),
+        score=None,
+        quality=float("nan"),
+        source="unknown",
+        independence_group="UNKNOWN",
+        components=None,
+    )
+    assert family.evaluated_at == 0.0
+    assert family.age_seconds is None
+    assert family.horizon_seconds == 0.0
+    assert family.score == 0.0
+    assert family.signal == Signal.WAIT
+    assert family.quality == 0.0
+    assert family.components == []
