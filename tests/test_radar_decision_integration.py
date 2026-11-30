@@ -298,6 +298,7 @@ def test_kalshi_market_quote_is_ignored_when_live_inputs_are_stale():
 
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "BLOCKED_INPUTS"
+    assert final.benchmark_override is False
     assert not any("Kalshi Market" in item for item in final.agreement_details)
     assert not any("Cross-Venue Flow" in item for item in final.agreement_details)
 
@@ -479,6 +480,7 @@ def test_official_brti_consensus_can_arbitrate_spot_conflict():
 
     assert final.signal == Signal.DOWN
     assert final.agreement_status == "STRONG_CONSENSUS"
+    assert final.benchmark_override is True
     assert any("Official BRTI Settlement Radar=DOWN" in item for item in final.agreement_details)
     assert "spot/tape divergence is disclosed" in final.rationale
 
@@ -508,6 +510,7 @@ def test_spot_conflict_without_official_brti_model_and_radar_agreement_still_wai
 
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "CONFLICTED"
+    assert final.benchmark_override is False
     assert final.agreement_status != "BLOCKED_BENCHMARK_CONFLICT"
 
 
