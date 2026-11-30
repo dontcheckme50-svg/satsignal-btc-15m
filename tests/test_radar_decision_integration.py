@@ -175,6 +175,7 @@ def test_orchestrator_supplies_live_radar_report_to_final_engine(monkeypatch):
 
     assert snapshot is not None
     assert captured["radar_leadership"] is leadership
+    assert "settlement_win_radar" in captured
     assert captured["multi_exchange_snapshot"]["timestamp"] == now
     assert "venues" in captured["multi_exchange_snapshot"]
 
@@ -534,3 +535,17 @@ def test_official_brti_conflict_override_does_not_bypass_stale_input_guard():
 
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "BLOCKED_INPUTS"
+
+
+def test_final_decision_keeps_directional_analysis_active_inside_final_entry_lockout():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    late_contract = contract.model_copy(update={"seconds_remaining": 30.0})
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, late_contract, {"evidence": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+
+    assert final.signal == Signal.UP
+    assert final.agreement_status == "STRONG_CONSENSUS"
