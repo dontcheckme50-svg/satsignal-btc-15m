@@ -1368,11 +1368,13 @@ class FinalDecisionEngine:
             components.append(("Cross-Venue Flow", cross_venue_signal))
         component_text = [f"{name}={signal.value}" for name, signal in components]
 
-        # Evidence and Forecast are the core engines. During the configured
-        # early window, Engine D is also required to cast the same directional
-        # vote. A neutral WAIT is insufficient evidence, not silent approval.
-        # Confirmed Radar control is a one-way safety gate: it can withhold a
-        # conflicting direction, but cannot supply a missing directional vote.
+        # Evidence and Forecast are the core independent engines. During the
+        # configured early window, Engine D must agree with Engine A's family
+        # interpretation, but is not counted as a separate directional vote
+        # because both consume the same source families. An early WAIT is
+        # insufficient evidence, not silent approval. Confirmed Radar control
+        # is a one-way safety gate: it can withhold a conflicting direction,
+        # but cannot supply a missing directional vote.
         core_agrees = (
             ev.signal in (Signal.UP, Signal.DOWN)
             and forecast_signal in (Signal.UP, Signal.DOWN)
