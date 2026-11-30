@@ -166,6 +166,32 @@ class MarketDataHub:
         }
         self._last_brti_value = None
         self._last_brti_source_ts = None
+        self._spot_diagnostics_lock = RLock()
+        self._spot_diagnostics = {
+            "active_stream": "NONE",
+            "binance_attempts": 0,
+            "coinbase_attempts": 0,
+            "binance_failures": 0,
+            "coinbase_failures": 0,
+            "source_switches": 0,
+            "last_switch_ts": None,
+            "last_binance_error": None,
+            "last_coinbase_error": None,
+            "last_attempt_duration_seconds": None,
+            "last_valid_binance_trade_ts": None,
+            "last_valid_coinbase_trade_ts": None,
+            "coinbase_level2_snapshot_ts": None,
+            "coinbase_level2_update_count": 0,
+            "coinbase_rejected_trade_count": 0,
+        }
+
+    def _update_spot_diagnostics(self, **values) -> None:
+        with self._spot_diagnostics_lock:
+            self._spot_diagnostics.update(values)
+
+    def _spot_diagnostics_snapshot(self) -> dict:
+        with self._spot_diagnostics_lock:
+            return dict(self._spot_diagnostics)
 
     def snapshot_trade_history(self):
         with self._history_lock:
@@ -833,29 +859,44 @@ class MarketDataHub:
 
     async def _spot_stream_loop(self) -> None:
         use_coinbase = False
-        next_primary_retry = 0.0
         while self._running:
+            source = "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT"
+            started = time.monotonic()
+            with self._spot_diagnostics_lock:
+                self._spot_diagnostics["active_stream"] = source
+                key = "coinbase_attempts" if use_coinbase else "binance_attempts"
+                self._spot_diagnostics[key] += 1
             try:
-                if not use_coinbase:
-                    await self._run_binance_ws()
-                    if self._running:
-                        raise RuntimeError("Binance websocket closed")
-                else:
+                if use_coinbase:
                     await self._run_coinbase_ws()
                     if self._running:
-                        raise RuntimeError("Coinbase websocket closed")
+                        raise RuntimeError("Coinbase WebSocket closed without a shutdown request")
+                else:
+                    await self._run_binance_ws()
+                    if self._running:
+                        raise RuntimeError("Binance WebSocket closed without a shutdown request")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                message = str(exc)
-                now = time.monotonic()
-                if not use_coinbase:
-                    # Any primary failure triggers fallback; once the fallback
-                    # session ends, immediately retry primary on the next cycle.
-                    use_coinbase = True
-                    next_primary_retry = now
-                else:
-                    use_coinbase = False
+                elapsed = round(time.monotonic() - started, 3)
+                message = f"{type(exc).__name__}: {exc}"
+                with self._spot_diagnostics_lock:
+                    self._spot_diagnostics["last_attempt_duration_seconds"] = elapsed
+                    if use_coinbase:
+                        self._spot_diagnostics["coinbase_failures"] += 1
+                        self._spot_diagnostics["last_coinbase_error"] = message
+                        use_coinbase = False
+                    else:
+                        self._spot_diagnostics["binance_failures"] += 1
+                        self._spot_diagnostics["last_binance_error"] = message
+                        use_coinbase = True
+                    self._spot_diagnostics["source_switches"] += 1
+                    self._spot_diagnostics["last_switch_ts"] = time.time()
+                    self._spot_diagnostics["active_stream"] = (
+                        "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT"
+                    )
+                logger.warning("SATSignal spot stream %s failed; switching to %s: %s",
+                               source, "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT", message)
                 await asyncio.sleep(1.5)
 
     async def _run_binance_ws(self) -> None:
@@ -913,31 +954,160 @@ class MarketDataHub:
             finally:
                 self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
+    @staticmethod
+    def _coinbase_subscription_confirmed(message: dict) -> bool:
+        if not isinstance(message, dict) or message.get("type") != "subscriptions":
+            return False
+        channels = message.get("channels")
+        if not isinstance(channels, list):
+            return False
+        confirmed = set()
+        for channel in channels:
+            if not isinstance(channel, dict):
+                continue
+            product_ids = channel.get("product_ids")
+            if isinstance(product_ids, list) and "BTC-USD" in product_ids:
+                confirmed.add(channel.get("name"))
+        return {"level2", "matches", "heartbeat"}.issubset(confirmed)
+
+    @staticmethod
+    def _parse_coinbase_level2_snapshot(message: dict):
+        if not isinstance(message, dict) or message.get("type") != "snapshot" or message.get("product_id") != "BTC-USD":
+            return None
+        bids, asks = {}, {}
+        for raw_side, target in (("bids", bids), ("asks", asks)):
+            levels = message.get(raw_side)
+            if not isinstance(levels, list):
+                return None
+            for level in levels:
+                if not isinstance(level, (list, tuple)) or len(level) < 2:
+                    continue
+                try:
+                    price, qty = float(level[0]), float(level[1])
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
+                    target[price] = qty
+        if not bids or not asks or max(bids) >= min(asks):
+            return None
+        return bids, asks
+
+    @staticmethod
+    def _apply_coinbase_level2_changes(bids: dict, asks: dict, message: dict):
+        if not isinstance(message, dict) or message.get("type") != "l2update" or message.get("product_id") != "BTC-USD":
+            return None
+        next_bids, next_asks = dict(bids), dict(asks)
+        changes = message.get("changes")
+        if not isinstance(changes, list):
+            return None
+        applied = 0
+        for change in changes:
+            if not isinstance(change, (list, tuple)) or len(change) != 3:
+                continue
+            side, raw_price, raw_qty = change
+            try:
+                price, qty = float(raw_price), float(raw_qty)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            side = str(side or "").lower()
+            if side not in ("buy", "sell") or not math.isfinite(price) or price <= 0 or not math.isfinite(qty):
+                continue
+            target = next_bids if side == "buy" else next_asks
+            if qty <= 0:
+                target.pop(price, None)
+            else:
+                target[price] = qty
+            applied += 1
+        if not applied or not next_bids or not next_asks or max(next_bids) >= min(next_asks):
+            return None
+        return next_bids, next_asks
+
     async def _run_coinbase_ws(self) -> None:
-        sub = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["matches", "ticker"]}
+        # Use real Level 2 depth, not the one-level ticker channel. Matches
+        # supplies aggressor flow; heartbeat confirms the subscribed stream
+        # remains connected. Coinbase-derived CVD stays explicitly unverified.
+        sub = {
+            "type": "subscribe",
+            "product_ids": ["BTC-USD"],
+            "channels": ["level2", "matches", "heartbeat"],
+        }
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
             self.mark_trade_stream_connected("COINBASE_FALLBACK")
             try:
                 await ws.send(json.dumps(sub))
-                async for raw in ws:
-                    if not self._running: break
+                subscribed = False
+                book_ready = False
+                while self._running:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=7.0)
+                    if raw is None:
+                        raise RuntimeError("Coinbase WebSocket closed cleanly")
                     msg, now = json.loads(raw), time.time()
-                    if msg.get("type") == "match":
+                    typ = msg.get("type")
+                    if typ == "error":
+                        raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
+                    if typ == "subscriptions":
+                        if not self._coinbase_subscription_confirmed(msg):
+                            raise RuntimeError("Coinbase did not confirm BTC-USD level2, matches, and heartbeat")
+                        subscribed = True
+                        self._update_spot_diagnostics(active_stream="COINBASE_FALLBACK")
+                        continue
+                    if not subscribed or msg.get("product_id") != "BTC-USD":
+                        continue
+                    if typ == "heartbeat":
+                        self._update_spot_diagnostics(coinbase_last_heartbeat_ts=now)
+                        continue
+                    if typ == "snapshot":
+                        parsed = self._parse_coinbase_level2_snapshot(msg)
+                        if parsed is None:
+                            raise RuntimeError("Coinbase returned an invalid/crossed BTC-USD Level 2 snapshot")
+                        bids, asks = parsed
+                        if not self.ingest_book(
+                            now, list(bids.items()), list(asks.items()), "COINBASE_FALLBACK"
+                        ):
+                            raise RuntimeError("Coinbase Level 2 snapshot was rejected by market-state validation")
+                        book_ready = True
+                        self._update_spot_diagnostics(
+                            coinbase_level2_snapshot_ts=now,
+                            coinbase_level2_bid_levels=len(bids),
+                            coinbase_level2_ask_levels=len(asks),
+                        )
+                        continue
+                    if typ == "l2update":
+                        if not book_ready:
+                            raise RuntimeError("Coinbase Level 2 update arrived before its initial snapshot")
+                        state = self.snapshot_market_state()
+                        bids = dict(state["bids"])
+                        asks = dict(state["asks"])
+                        updated = self._apply_coinbase_level2_changes(bids, asks, msg)
+                        if updated is None:
+                            raise RuntimeError("Coinbase Level 2 update was malformed or produced a crossed/empty book")
+                        next_bids, next_asks = updated
+                        if not self.ingest_book(
+                            now, list(next_bids.items()), list(next_asks.items()), "COINBASE_FALLBACK"
+                        ):
+                            raise RuntimeError("Coinbase Level 2 update was rejected by market-state validation")
+                        self._update_spot_diagnostics(
+                            coinbase_level2_update_count=self._spot_diagnostics_snapshot()["coinbase_level2_update_count"] + 1,
+                            coinbase_level2_bid_levels=len(next_bids),
+                            coinbase_level2_ask_levels=len(next_asks),
+                        )
+                        continue
+                    if typ == "match":
                         trade = self._parse_coinbase_match(msg, now)
                         if trade is None:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            with self._spot_diagnostics_lock:
+                                self._spot_diagnostics["coinbase_rejected_trade_count"] += 1
+                            continue
+                        trade_ts, price, qty, buyer_is_maker = trade
+                        if self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK"):
+                            self._update_spot_diagnostics(last_valid_coinbase_trade_ts=trade_ts)
                         else:
-                            trade_ts, price, qty, buyer_is_maker = trade
-                            self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
-                    elif msg.get("type") == "ticker":
-                        parsed_book = self._coinbase_ticker_book(msg)
-                        if parsed_book is not None:
-                            book_ts = self._parse_exchange_timestamp(msg.get("time"))
-                            if book_ts is not None:
-                                self.ingest_book(
-                                    book_ts, parsed_book[0], parsed_book[1],
-                                    "COINBASE_FALLBACK",
-                                )
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            with self._spot_diagnostics_lock:
+                                self._spot_diagnostics["coinbase_rejected_trade_count"] += 1
+                if self._running and not book_ready:
+                    raise RuntimeError("Coinbase stream ended before a valid Level 2 snapshot")
             finally:
                 self.mark_trade_stream_disconnected("COINBASE_FALLBACK")
 
