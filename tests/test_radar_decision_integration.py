@@ -1,7 +1,8 @@
 from app.engines import FinalDecisionEngine
 from app.models import (
     ContractInfo, EarlyPredictionReport, EvidenceMetrics, ForecastReport,
-    MarketRegime, RadarLeadershipReport, RegimeReport, Signal, WeaknessReport,
+    MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport,
+    Signal, WeaknessReport,
 )
 
 
@@ -434,3 +435,102 @@ def test_kalshi_no_quotes_can_supply_the_complementary_yes_probability():
     assert report.kalshi_market_status == "READY"
     assert report.kalshi_yes_probability == 0.70
     assert report.kalshi_market_signal == Signal.UP
+
+
+def test_official_brti_consensus_can_arbitrate_spot_conflict():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={
+        "signal": Signal.UP,
+        "brti_conflict": True,
+        "live_price": 100020.0,
+        "distance_from_strike": 20.0,
+        "official_brti_price": 99980.0,
+        "brti_distance_from_strike": -20.0,
+        "strike_z_score": -2.0,
+    })
+    weakness = WeaknessReport(weakness_score=20.0)
+    forecast = forecast.model_copy(update={
+        "signal": Signal.DOWN,
+        "model_signal": Signal.DOWN,
+        "research_mode": "OFFICIAL_BRTI",
+        "confidence": 80.0,
+        "up_probability": 0.20,
+        "down_probability": 0.80,
+    })
+    settlement_radar = SettlementWinRadarReport(
+        status="READY",
+        signal=Signal.DOWN,
+        up_probability=0.25,
+        down_probability=0.75,
+        confidence=90.0,
+        evidence_quality=0.90,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+        settlement_win_radar=settlement_radar,
+    )
+
+    assert final.signal == Signal.DOWN
+    assert final.agreement_status == "STRONG_CONSENSUS"
+    assert any("Official BRTI Settlement Radar=DOWN" in item for item in final.agreement_details)
+    assert "spot/tape divergence is disclosed" in final.rationale
+
+
+def test_spot_conflict_without_official_brti_model_and_radar_agreement_still_waits():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={
+        "signal": Signal.UP,
+        "brti_conflict": True,
+        "strike_z_score": -2.0,
+    })
+    forecast = forecast.model_copy(update={
+        "signal": Signal.DOWN,
+        "model_signal": Signal.DOWN,
+        "research_mode": "OFFICIAL_BRTI",
+        "up_probability": 0.20,
+        "down_probability": 0.80,
+    })
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "CONFLICTED"
+    assert final.agreement_status != "BLOCKED_BENCHMARK_CONFLICT"
+
+
+def test_official_brti_conflict_override_does_not_bypass_stale_input_guard():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={
+        "signal": Signal.UP,
+        "brti_conflict": True,
+        "strike_z_score": -2.0,
+    })
+    forecast = forecast.model_copy(update={
+        "signal": Signal.DOWN,
+        "model_signal": Signal.DOWN,
+        "research_mode": "OFFICIAL_BRTI",
+        "up_probability": 0.20,
+        "down_probability": 0.80,
+    })
+    settlement_radar = SettlementWinRadarReport(
+        status="READY", signal=Signal.DOWN,
+        up_probability=0.25, down_probability=0.75,
+        evidence_quality=0.90,
+    )
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast,
+        inputs_fresh=False,
+        settlement_win_radar=settlement_radar,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "BLOCKED_INPUTS"
