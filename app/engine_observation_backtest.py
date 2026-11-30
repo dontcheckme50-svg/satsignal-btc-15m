@@ -57,6 +57,8 @@ def _normalise_observation(raw: dict) -> dict | None:
     if not isinstance(payload, dict):
         return None
     contract = payload.get("contract") or {}
+    if not isinstance(contract, dict):
+        return None
     if (
         contract.get("ticker") != ticker
         or contract.get("is_official_kalshi") is not True
@@ -114,7 +116,7 @@ def _model_snapshot(row: dict, model: str) -> dict | None:
 
 
 def _score_model(rows: list[dict], model: str) -> dict:
-    by_contract: dict[str, list[dict]] = defaultdict(list)
+    by_contract: dict[str, list[tuple[dict, dict]]] = defaultdict(list)
     for row in rows:
         snapshot = _model_snapshot(row, model)
         if snapshot is not None:
@@ -163,11 +165,16 @@ def _score_families(rows: list[dict], min_quality: float = 0.50) -> dict:
     observations: dict[str, int] = defaultdict(int)
     for row in rows:
         evidence = row["payload"].get("evidence") or {}
+        if not isinstance(evidence, dict):
+            continue
         families = evidence.get("evidence_families") or {}
         if not isinstance(families, dict):
             continue
         weakness = row["payload"].get("weakness") or {}
-        effective_quality = weakness.get("family_quality") or {}
+        effective_quality = (
+            weakness.get("family_quality") or {}
+            if isinstance(weakness, dict) else {}
+        )
         for name, family in families.items():
             if not isinstance(family, dict):
                 continue
