@@ -1308,6 +1308,7 @@ class FinalDecisionEngine:
             cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, benchmark_signal)
         actionable_consensus = (
             (core_agrees or benchmark_override)
+            and not early_required_but_neutral
             and early_agrees and radar_agrees
             and kalshi_market_agrees and cross_venue_agrees
         )
