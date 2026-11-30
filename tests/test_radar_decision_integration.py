@@ -549,3 +549,17 @@ def test_final_decision_keeps_directional_analysis_active_inside_final_entry_loc
 
     assert final.signal == Signal.UP
     assert final.agreement_status == "STRONG_CONSENSUS"
+
+
+def test_final_prediction_is_not_disabled_by_paper_entry_lockout():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    late_contract = contract.model_copy(update={"seconds_remaining": 30.0})
+
+    final = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, late_contract, {"evidence": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+
+    assert final.signal == Signal.UP
+    assert final.agreement_status == "STRONG_CONSENSUS"
