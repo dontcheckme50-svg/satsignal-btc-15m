@@ -4,9 +4,8 @@ import numpy as np
 from scipy.stats import norm
 from app.config import settings
 from app.intelligence import (
-    clamp_quality, direction_from_probability, direction_from_score,
-    build_evidence_family, clamp_quality, direction_from_probability, direction_from_score,
-    has_opposing_directional_votes, opposes,
+    build_evidence_family, clamp_quality, direction_from_probability,
+    direction_from_score, has_opposing_directional_votes, opposes,
 )
 from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
