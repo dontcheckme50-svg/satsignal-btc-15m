@@ -96,6 +96,8 @@ class EvidenceMetrics(BaseModel):
 
 class WeaknessReport(BaseModel):
     weakness_score: float
+    # Source-specific reliability estimates consumed by later arbitration.
+    family_quality: Dict[str, float] = Field(default_factory=dict)
     flags: List[str] = Field(default_factory=list)
     absorption_detected: bool = False
     # Signed pressure-response divergence: +1 = sellers absorbed by bids
