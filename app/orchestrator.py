@@ -244,13 +244,14 @@ class PredictorOrchestrator:
         evidence,
         multi_exchange_snapshot: Optional[dict] = None,
         kalshi_quote_age_sec: Optional[float] = None,
+        trade_history: Optional[List[tuple]] = None,
     ):
         """Run bounded, fail-open radar diagnostics without risking core signals."""
         # The detector needs two adjacent 15-second windows only. Avoid copying
         # and rescanning the entire 50,000-trade feed buffer on every cycle.
         cutoff = now - (2.0 * self.absorption_reversal_engine.WINDOW_SECONDS)
         recent_trades = []
-        trade_history = self.hub.snapshot_trade_history()
+        trade_history = trade_history if trade_history is not None else self.hub.snapshot_trade_history()
         for trade in reversed(trade_history):
             try:
                 trade_ts = float(trade[0])
@@ -611,6 +612,7 @@ class PredictorOrchestrator:
             ts, new_contract, spot_age, observed_bars, ev,
             multi_exchange_snapshot=multi_reference,
             kalshi_quote_age_sec=kalshi_age,
+            trade_history=trade_history,
         )
         # Independent settlement-outcome radar: official BRTI path + strike +
         # remaining time only. It is intentionally not passed to Engine E/F.
