@@ -1138,8 +1138,8 @@ class PredictorOrchestrator:
 
     def _publish_scoreboard_snapshot(
         self, evaluated_snapshot: DashboardSnapshot, scoreboard,
-        recent_predictions, recent_trades, checkpoint_predictions,
-        checkpoint_scoreboard,
+        recent_predictions, recent_trades, checkpoint_predictions=None,
+        checkpoint_scoreboard=None,
     ) -> DashboardSnapshot:
         """Refresh all dashboard history without overwriting a newer market snapshot."""
         with self._state_lock:
@@ -1149,13 +1149,16 @@ class PredictorOrchestrator:
                 # dashboard backward to the older cycle's snapshot.
                 return current
             base = current if current is not None else evaluated_snapshot
-            published = base.model_copy(update={
+            history_update = {
                 "scoreboard": scoreboard,
                 "recent_predictions": recent_predictions,
                 "recent_trades": recent_trades,
-                "checkpoint_predictions": checkpoint_predictions,
-                "checkpoint_scoreboard": checkpoint_scoreboard,
-            })
+            }
+            if checkpoint_predictions is not None:
+                history_update["checkpoint_predictions"] = checkpoint_predictions
+            if checkpoint_scoreboard is not None:
+                history_update["checkpoint_scoreboard"] = checkpoint_scoreboard
+            published = base.model_copy(update=history_update)
             self.latest_snapshot = published
             return published
 
