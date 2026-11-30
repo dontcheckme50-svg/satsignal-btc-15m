@@ -151,11 +151,13 @@ def test_orchestrator_supplies_live_radar_report_to_final_engine(monkeypatch):
         status="READY", effective_control=Signal.UP,
         absorption_state="NONE", evidence_quality=0.90,
     )
-    monkeypatch.setattr(
-        orchestrator, "_analyze_radar_diagnostics",
-        lambda *_args: (AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"), leadership),
-    )
     captured = {}
+
+    def capture_diagnostics(*_args, **kwargs):
+        captured["multi_exchange_snapshot"] = kwargs.get("multi_exchange_snapshot")
+        return AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"), leadership
+
+    monkeypatch.setattr(orchestrator, "_analyze_radar_diagnostics", capture_diagnostics)
 
     def capture_decision(*_args, **kwargs):
         captured.update(kwargs)
@@ -170,6 +172,8 @@ def test_orchestrator_supplies_live_radar_report_to_final_engine(monkeypatch):
 
     assert snapshot is not None
     assert captured["radar_leadership"] is leadership
+    assert captured["multi_exchange_snapshot"]["timestamp"] == now
+    assert "venues" in captured["multi_exchange_snapshot"]
 
 
 
