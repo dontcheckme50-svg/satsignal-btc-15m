@@ -491,6 +491,22 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
         "holdout": [r for r in accepted if r["contract_ticker"] in holdout_contracts],
     }
     model_names = ("evidence", "early", "final", "forecast")
+    walk_forward_folds = []
+    walk_forward_contracts = contract_order[2:] if len(contract_order) >= 3 else []
+    for index, test_ticker in enumerate(walk_forward_contracts, start=2):
+        test_rows = [r for r in accepted if r["contract_ticker"] == test_ticker]
+        walk_forward_folds.append({
+            "fold": len(walk_forward_folds) + 1,
+            "prior_contracts": contract_order[:index],
+            "test_contract": test_ticker,
+            "models": {
+                model: _score_model(test_rows, model) for model in model_names
+            },
+        })
+    walk_forward_rows = [
+        row for row in accepted
+        if row["contract_ticker"] in set(walk_forward_contracts)
+    ]
     report = {
         "evaluation_type": "PERSISTED_ENGINE_OBSERVATION_SCORING",
         "historical_tick_replay": False,
@@ -499,6 +515,19 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
         "rejected_observations": rejected,
         "independent_contracts": len(contract_order),
         "split_status": split_status,
+        "walk_forward_status": "READY" if walk_forward_folds else "INSUFFICIENT_CONTRACTS",
+        "walk_forward_folds": walk_forward_folds,
+        "walk_forward_summary": {
+            "prior_contracts_required": 2,
+            "test_contracts": walk_forward_contracts,
+            "models": {
+                model: _score_model(walk_forward_rows, model)
+                for model in model_names
+            },
+            "family_diagnostics": _score_families(walk_forward_rows),
+            "radar_diagnostics": _score_radar_diagnostics(walk_forward_rows),
+            "context_diagnostics": _score_context(walk_forward_rows),
+        } if walk_forward_folds else None,
         "holdout_contracts": holdout_contract_order,
         "train_contracts": train_contract_order,
         "chronological_contract_order": contract_order,
