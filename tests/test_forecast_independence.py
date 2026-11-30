@@ -1184,3 +1184,39 @@ def test_evidence_and_early_use_matching_family_weights_before_safety_modifiers(
 
     assert ev.signal == Signal.UP
     assert early.signal == ev.signal
+
+
+def test_confirmed_radar_control_is_a_safety_veto_not_an_independent_core_vote():
+    from app.engines import FinalDecisionEngine
+    from app.models import MarketRegime, RadarLeadershipReport, RegimeReport
+
+    c = contract()
+    ev = evidence(signal=Signal.UP, strike_z_score=1.8, raw_score=35.0)
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="outside early window",
+    )
+    forecast = ForecastReport(
+        signal=Signal.UP, confidence=90.0,
+        up_probability=0.90, down_probability=0.10,
+    )
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE, volatility_percentile=20.0,
+        chop_index=0.2, min_confidence_required=54.0, explanation="test",
+    )
+    radar = RadarLeadershipReport(
+        status="READY",
+        effective_control=Signal.DOWN,
+        reversal_confirmed=True,
+        evidence_quality=0.9,
+        rationale="confirmed downside control",
+    )
+
+    final = FinalDecisionEngine().decide(
+        ev, weakness(), regime, early, c, {}, forecast=forecast,
+        inputs_fresh=True, radar_leadership=radar,
+    )
+
+    assert final.signal == Signal.WAIT
+    assert final.agreement_status == "CONTROL_CONFLICT"
+    assert any("Confirmed Radar Control" in item for item in final.agreement_details)
