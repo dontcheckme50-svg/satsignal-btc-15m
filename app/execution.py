@@ -39,7 +39,8 @@ class ExecutionManager:
         # A prediction snapshot can be delayed across a 15-minute rollover.
         # Require the live feed's current contract to match the complete identity
         # of the snapshot before considering a paper entry.
-        active_market = self.hub.kalshi_contract
+        market_state = self.hub.snapshot_market_state()
+        active_market = market_state["kalshi_contract"]
         if (
             active_market is None
             or active_market.ticker != contract.ticker
@@ -58,31 +59,31 @@ class ExecutionManager:
             return None
         if (active_market.close_timestamp - execution_now) < settings.final_lockout_seconds:
             return None
-        spot_age = safe_age_seconds(self.hub.last_spot_ts, execution_now)
-        kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, execution_now)
+        spot_age = safe_age_seconds(market_state["last_spot_ts"], execution_now)
+        kalshi_age = safe_age_seconds(market_state["last_kalshi_ts"], execution_now)
         if spot_age is None or not 0.0 <= spot_age <= settings.stale_feed_threshold_sec:
             return None
-        book_age = safe_age_seconds(self.hub.last_book_ts, execution_now)
+        book_age = safe_age_seconds(market_state["last_book_ts"], execution_now)
         book_source_matches = bool(
-            self.hub.active_spot_source
-            and self.hub.last_book_source == self.hub.active_spot_source
+            market_state["active_spot_source"]
+            and market_state["last_book_source"] == market_state["active_spot_source"]
         )
         if (
             book_age is None
             or not 0.0 <= book_age <= settings.stale_feed_threshold_sec
             or not book_source_matches
-            or not self.hub.bids
-            or not self.hub.asks
+            or not market_state["bids"]
+            or not market_state["asks"]
         ):
             return None
         if kalshi_age is None or not 0.0 <= kalshi_age <= 12.0:
             return None
-        brti_age = safe_age_seconds(self.hub.last_brti_ts, execution_now)
+        brti_age = safe_age_seconds(market_state["last_brti_ts"], execution_now)
         if (
-            self.hub.brti_status != "LIVE"
-            or self.hub.official_brti_price is None
-            or not math.isfinite(float(self.hub.official_brti_price))
-            or float(self.hub.official_brti_price) <= 0
+            market_state["brti_status"] != "LIVE"
+            or market_state["official_brti_price"] is None
+            or not math.isfinite(float(market_state["official_brti_price"]))
+            or float(market_state["official_brti_price"]) <= 0
             or brti_age is None
             or not 0.0 <= brti_age <= settings.stale_feed_threshold_sec
         ):
