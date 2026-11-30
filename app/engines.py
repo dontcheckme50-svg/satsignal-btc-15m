@@ -570,7 +570,9 @@ class RadarLeadershipEngine:
     MIN_PROVISIONAL_MARGIN = 8.0
 
     @classmethod
-    def _kalshi_market_read(cls, contract: ContractInfo) -> dict:
+    def _kalshi_market_read(
+        cls, contract: ContractInfo, quote_age_sec: Optional[float] = None
+    ) -> dict:
         """Read the YES quote as implied UP probability; reject missing/wide quotes."""
         try:
             bid = float(contract.yes_bid_dollars)
@@ -594,6 +596,14 @@ class RadarLeadershipEngine:
             probability = (bid + ask) / 2.0
             if spread > cls.MAX_KALSHI_QUOTE_SPREAD:
                 status = "WIDE_SPREAD"
+                signal = Signal.WAIT
+            elif (
+                quote_age_sec is None
+                or not math.isfinite(float(quote_age_sec))
+                or float(quote_age_sec) < 0.0
+                or float(quote_age_sec) > settings.stale_feed_threshold_sec
+            ):
+                status = "STALE"
                 signal = Signal.WAIT
             else:
                 status = "READY"
@@ -733,6 +743,7 @@ class RadarLeadershipEngine:
         absorption: "AbsorptionReversalReport",
         contract: ContractInfo,
         multi_exchange_snapshot: Optional[dict] = None,
+        kalshi_quote_age_sec: Optional[float] = None,
     ) -> RadarLeadershipReport:
         from app.models import RadarLeadershipReport
 
@@ -742,7 +753,7 @@ class RadarLeadershipEngine:
                 rationale="Leadership research requires the active official Kalshi BTC 15-minute contract.",
             )
 
-        market_read = self._kalshi_market_read(contract)
+        market_read = self._kalshi_market_read(contract, kalshi_quote_age_sec)
         cross_venue_read = self._cross_venue_flow_read(multi_exchange_snapshot)
         provisional, leadership_state, provisional_quality = self._early_read(absorption)
         quality = float(np.clip(ev.flow_sample_quality, 0.0, 1.0))
