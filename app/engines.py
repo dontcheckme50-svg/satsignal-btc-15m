@@ -172,7 +172,7 @@ class EvidenceEngine:
             1.0 if structure == "BULLISH_HH_HL"
             else -1.0 if structure == "BEARISH_LH_LL" else 0.0
         )
-        flow_pressure = ((buy_pct - sell_pct) / 100.0) * flow_sample_quality
+        flow_pressure = (buy_pct - sell_pct) / 100.0
         flow_score = 0.80 * flow_pressure + 0.20 * cvd_bias_score
         liquidity_score = 0.65 * obi + 0.35 * large_bias
         price_response_score = (
@@ -205,7 +205,11 @@ class EvidenceEngine:
                 age_seconds=latest_observation_age,
                 horizon_seconds=120.0, score=price_response_score,
                 quality=1.0 if momentum_30s_available else (
-                    0.5 if structure_history_sufficient else 0.0
+                    0.5 if (
+                        structure_history_sufficient
+                        and latest_observation_age is not None
+                        and 0.0 <= latest_observation_age <= settings.stale_feed_threshold_sec
+                    ) else 0.0
                 ),
                 source="active_contract_trade_bars",
                 independence_group="PRICE_RESPONSE",
