@@ -183,3 +183,44 @@ def test_evidence_family_validation_rejects_stale_future_and_cross_contract_data
     assert not is_usable_evidence_family(
         family, **{**common, "min_quality": 0.95}
     )
+
+
+
+def test_regime_engine_carries_family_quality_without_changing_regime_rules():
+    from app.engines import RegimeEngine
+    from app.models import EvidenceMetrics, MarketRegime, WeaknessReport
+
+    evidence = EvidenceMetrics(
+        live_price=100.0,
+        distance_from_strike=1.0,
+        distance_pct=1.0,
+        buying_pressure_pct=65.0,
+        selling_pressure_pct=35.0,
+        trade_delta_60s=1.0,
+        cvd_contract=1.0,
+        volume_ratio=1.0,
+        momentum_score=20.0,
+        volatility_annualized=0.5,
+        orderbook_imbalance=0.4,
+        large_order_bias=0.3,
+        structure_bias="BULLISH_HH_HL",
+        raw_score=25.0,
+        signal=Signal.UP,
+        flow_sample_quality=0.8,
+        volatility_history_sufficient=True,
+    )
+    weakness = WeaknessReport(
+        weakness_score=0.0,
+        family_quality={
+            "aggressive_flow": 0.8,
+            "passive_liquidity": 0.7,
+            "price_response": 0.9,
+        },
+    )
+    bars = [(float(i), 100.0 + i * 0.01, 0.1) for i in range(30)]
+
+    report = RegimeEngine().analyze(evidence, weakness, bars)
+
+    assert report.regime == MarketRegime.STABLE
+    assert report.family_quality == weakness.family_quality
+    assert report.min_confidence_required == 54.0
