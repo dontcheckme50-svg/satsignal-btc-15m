@@ -962,7 +962,11 @@ class PredictorOrchestrator:
         self.latest_snapshot = snap.model_copy(update={"forecast": updated_forecast})
         return row
 
-    def _schedule_settlement_reconciliation(self, current_ticker: str, fallback_price: float) -> None:
+    def _schedule_settlement_reconciliation(
+        self, current_ticker: str, fallback_price: Optional[float] = None
+    ) -> None:
+        if fallback_price is None:
+            fallback_price = getattr(self.hub, "live_price", None) or 0.0
         # Settlement is independent of spot-feed health. Count every worker
         # loop, including loops that cannot produce a prediction snapshot.
         self._reconcile_cycle_counter += 1
