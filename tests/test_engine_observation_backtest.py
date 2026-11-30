@@ -35,10 +35,10 @@ def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP
 
 def test_engine_backtest_uses_only_verified_official_settled_contracts():
     rows = [
-        _observation("KXBTC15M-A", 100.0, 1000.0, 0.0),
-        _observation("KXBTC15M-B", 1100.0, 2000.0, 0.0, source="SPOT_PROXY"),
-        _observation("SYNTH-BTC15M-C", 2100.0, 3000.0, 0.0),
-        _observation("KXBTC15M-D", 3100.0, 4000.0, 0.0, settled=0),
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0, source="SPOT_PROXY"),
+        _observation("SYNTH-BTC15M-C", 2400.0, 3000.0, 600.0),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0, settled=0),
     ]
     report = evaluate_engine_observations(rows)
     assert report["accepted_observations"] == 1
@@ -48,12 +48,12 @@ def test_engine_backtest_uses_only_verified_official_settled_contracts():
 
 def test_engine_backtest_splits_all_observations_by_contract_chronologically():
     rows = [
-        _observation("KXBTC15M-A", 100.0, 1000.0, 600.0),
-        _observation("KXBTC15M-A", 400.0, 1000.0, 300.0),
-        _observation("KXBTC15M-B", 1100.0, 2000.0, 600.0),
-        _observation("KXBTC15M-C", 2100.0, 3000.0, 600.0),
-        _observation("KXBTC15M-C", 2400.0, 3000.0, 300.0),
-        _observation("KXBTC15M-D", 3100.0, 4000.0, 600.0),
+        _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
+        _observation("KXBTC15M-A", 700.0, 1000.0, 300.0),
+        _observation("KXBTC15M-B", 1400.0, 2000.0, 600.0),
+        _observation("KXBTC15M-C", 2400.0, 3000.0, 600.0),
+        _observation("KXBTC15M-C", 2700.0, 3000.0, 300.0),
+        _observation("KXBTC15M-D", 3400.0, 4000.0, 600.0),
     ]
     report = evaluate_engine_observations(rows, holdout_fraction=0.25)
     assert report["train_contracts"] == ["KXBTC15M-A", "KXBTC15M-B", "KXBTC15M-C"]
@@ -64,9 +64,9 @@ def test_engine_backtest_splits_all_observations_by_contract_chronologically():
 
 def test_engine_backtest_scores_wait_probabilities_but_not_directional_accuracy():
     rows = [
-        _observation("KXBTC15M-A", 100.0, 1000.0, 60.0,
+        _observation("KXBTC15M-A", 940.0, 1000.0, 60.0,
                      outcome="DOWN", final_signal="WAIT", final_up=0.55),
-        _observation("KXBTC15M-B", 1100.0, 2000.0, 60.0,
+        _observation("KXBTC15M-B", 1940.0, 2000.0, 60.0,
                      outcome="UP", final_signal="UP", final_up=0.8),
     ]
     report = evaluate_engine_observations(rows)
@@ -79,7 +79,7 @@ def test_engine_backtest_scores_wait_probabilities_but_not_directional_accuracy(
 
 def test_engine_backtest_uses_forecast_model_signal_not_display_signal():
     rows = [
-        _observation("KXBTC15M-A", 100.0, 1000.0, 60.0,
+        _observation("KXBTC15M-A", 940.0, 1000.0, 60.0,
                      outcome="DOWN", forecast_model="DOWN", forecast_up=0.2),
     ]
     report = evaluate_engine_observations(rows)
@@ -91,6 +91,7 @@ def test_engine_backtest_uses_forecast_model_signal_not_display_signal():
 def test_engine_backtest_rejects_post_close_or_contract_mismatched_observations():
     post_close = _observation("KXBTC15M-A", 1001.0, 1000.0, 0.0)
     mismatch = _observation("KXBTC15M-B", 100.0, 1000.0, 900.0)
+    mismatch["payload"]["contract"]["ticker"] = "KXBTC15M-OTHER"
     report = evaluate_engine_observations([post_close, mismatch])
     assert report["accepted_observations"] == 0
     assert report["rejected_observations"] == 2
