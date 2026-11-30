@@ -1,5 +1,6 @@
 import ast
 import inspect
+import textwrap
 from threading import RLock
 
 from app.models import ContractInfo, DashboardSnapshot, Scoreboard
@@ -28,7 +29,7 @@ def _snapshot(ticker):
 
 
 def test_evaluation_does_not_load_dashboard_history_from_database():
-    tree = ast.parse(inspect.getsource(PredictorOrchestrator._evaluate_once_unlocked))
+    tree = ast.parse(textwrap.dedent(inspect.getsource(PredictorOrchestrator._evaluate_once_unlocked)))
     history_methods = {
         "get_scoreboard",
         "get_recent_predictions",
