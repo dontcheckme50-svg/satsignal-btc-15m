@@ -458,7 +458,8 @@ class AbsorptionReversalEngine:
             )
 
         dominance = abs(buy_volume - sell_volume) / total_volume if total_volume > 0 else 0.0
-        flow_direction = 1 if buy_volume > sell_volume else -1 if sell_volume > buy_volume else 0
+        flow_signal = direction_from_score(buy_volume - sell_volume, 1e-12)
+        flow_direction = 1 if flow_signal == Signal.UP else -1 if flow_signal == Signal.DOWN else 0
         trade_quality = min(1.0, trade_count / 12.0)
         volume_quality = min(1.0, total_volume / 0.06)
         trade_coverage = min(1.0, trade_span / 10.0)
@@ -838,8 +839,8 @@ class RadarLeadershipEngine:
 
         if reversal_confirmed and absorption.directional_bias in (Signal.UP, Signal.DOWN):
             effective_control = absorption.directional_bias
-        elif abs(margin) >= self.MIN_CONTROL_MARGIN:
-            effective_control = Signal.UP if margin > 0 else Signal.DOWN
+        elif direction_from_score(margin, self.MIN_CONTROL_MARGIN) != Signal.WAIT:
+            effective_control = direction_from_score(margin, self.MIN_CONTROL_MARGIN)
         else:
             effective_control = Signal.WAIT
 
@@ -848,8 +849,11 @@ class RadarLeadershipEngine:
 
         # When the 15-second detector has a valid read, it leads the early
         # display. Otherwise the longer score can provide a provisional read.
-        if provisional == Signal.WAIT and not absorption.absorption_detected and abs(margin) >= self.MIN_PROVISIONAL_MARGIN:
-            provisional = Signal.UP if margin > 0 else Signal.DOWN
+        if (
+            provisional == Signal.WAIT and not absorption.absorption_detected
+            and direction_from_score(margin, self.MIN_PROVISIONAL_MARGIN) != Signal.WAIT
+        ):
+            provisional = direction_from_score(margin, self.MIN_PROVISIONAL_MARGIN)
             leadership_state = "BUILDING"
             provisional_quality = quality
         if effective_control != Signal.WAIT:
@@ -889,6 +893,7 @@ class RegimeEngine:
         prices = [b[1] for b in bars_1s[-180:]]
         chop = self._choppiness_ratio(prices)
         vol_pct = min(100.0, round((ev.volatility_annualized / 1.20) * 100.0, 1))
+        flow_quality = clamp_quality(ev.flow_sample_quality)
         if len(prices) < 15 or not ev.volatility_history_sufficient:
             return RegimeReport(
                 regime=MarketRegime.SHAKY,
@@ -899,7 +904,7 @@ class RegimeEngine:
             )
         if weakness.absorption_detected or (ev.volatility_annualized > 0.95 and chop > 0.72) or weakness.weakness_score >= 55.0:
             return RegimeReport(regime=MarketRegime.HIGH_RISK_REVERSAL, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=66.0, explanation="Elevated reversal/absorption hazard; strict probability hurdle enforced.")
-        if chop > 0.58 or weakness.weakness_score >= 30.0 or ev.volume_ratio < 0.75 or ev.flow_sample_quality < 0.5:
+        if chop > 0.58 or weakness.weakness_score >= 30.0 or ev.volume_ratio < 0.75 or flow_quality < 0.5:
             return RegimeReport(regime=MarketRegime.SHAKY, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=59.0, explanation="Two-way chop or mixed flow; moderate probability hurdle required.")
         return RegimeReport(regime=MarketRegime.STABLE, volatility_percentile=vol_pct, chop_index=round(chop, 3), min_confidence_required=54.0, explanation="Clean directional structure with coherent volume and volatility.")
 
@@ -949,16 +954,19 @@ class EarlyPredictionEngine:
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
         if weakness.feed_degraded or not ev.momentum_30s_available or ev.flow_sample_quality < 0.5 or confidence < 55.0:
             sig, rationale = Signal.WAIT, "Early flow sample or 30-second momentum history is insufficient, or market feeds are degraded."
-        elif up_prob > 0.5:
+        elearly_signal = direction_from_score(early_logit, 1e-9)
+        if early_signal == Signal.UP:
             sig, rationale = Signal.UP, (
                 f"Independent early tape evidence favors upside "
                 f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
             )
-        else:
+        elif early_signal == Signal.DOWN:
             sig, rationale = Signal.DOWN, (
                 f"Independent early tape evidence favors downside "
                 f"(60s delta {ev.trade_delta_60s:+.3f}, momentum {ev.momentum_score:+.1f})."
             )
+        else:
+            sig, rationale = Signal.WAIT, "Early evidence is neutral inside the shared directional deadband."
         return EarlyPredictionReport(
             active_window=in_early_window, signal=sig, confidence=confidence,
             up_prob=up_prob, down_prob=down_prob, rationale=rationale
