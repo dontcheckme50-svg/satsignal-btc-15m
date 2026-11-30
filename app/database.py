@@ -1277,66 +1277,81 @@ class PredictionLedger:
             ]
 
     def get_scoreboard(self) -> Scoreboard:
+        """Build scoreboard metrics with bounded PostgreSQL aggregates."""
         with self._connection() as conn:
-            totals = conn.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN settled = 0 THEN 1 ELSE 0 END) AS pending, SUM(CASE WHEN final_signal = 'WAIT' THEN 1 ELSE 0 END) AS waits FROM predictions WHERE is_official_lock = 1").fetchone()
-            settled_rows = conn.execute("SELECT up_prob, actual_outcome, final_won, main_won, early_won FROM predictions WHERE settled = 1 AND is_official_lock = 1").fetchall()
-            def calc_acc(col: str) -> tuple[int, int, int, float]:
-                # WAIT signals are deliberately excluded from directional accuracy.
-                vals = [r[col] for r in settled_rows if r[col] is not None]
-                if not vals: return 0, 0, 0, 0.0
-                wins = sum(int(v) for v in vals)
-                losses = len(vals) - wins
-                return len(vals), wins, losses, round((wins / len(vals)) * 100.0, 2)
-            f_n, f_wins, f_losses, f_acc = calc_acc("final_won")
-            m_n, m_wins, m_losses, m_acc = calc_acc("main_won")
-            e_n, e_wins, e_losses, e_acc = calc_acc("early_won")
-            forecast_rows = conn.execute(
-                "SELECT won, forecast_mode, kalshi_yes_probability, actual_outcome FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"
-            ).fetchall()
-            def calc_forecast(mode: Optional[str] = None) -> tuple[int, int, int, float]:
-                rows = [r for r in forecast_rows if mode is None or r["forecast_mode"] == mode]
-                wins = sum(int(r["won"]) for r in rows)
-                losses = len(rows) - wins
-                return len(rows), wins, losses, round((wins / len(rows)) * 100.0, 2) if rows else 0.0
-            ff_n, ff_wins, ff_losses, ff_acc = calc_forecast()
-            fb_n, fb_wins, fb_losses, fb_acc = calc_forecast("OFFICIAL_BRTI")
-            ft_n, ft_wins, ft_losses, ft_acc = calc_forecast("TAPE_ONLY")
-            market_rows = [
-                r for r in forecast_rows
-                if r["kalshi_yes_probability"] is not None
-                and r["actual_outcome"] in ("UP", "DOWN")
-                and abs(float(r["kalshi_yes_probability"]) - 0.5) >= 0.05
-            ]
-            market_wins = sum(
-                1 for r in market_rows
-                if (float(r["kalshi_yes_probability"]) > 0.5) == (r["actual_outcome"] == "UP")
-            )
-            market_losses = len(market_rows) - market_wins
-            market_acc = round((market_wins / len(market_rows)) * 100.0, 2) if market_rows else 0.0
-            brier_vals = [(float(r["up_prob"]) - (1.0 if r["actual_outcome"] == "UP" else 0.0)) ** 2 for r in settled_rows if r["actual_outcome"] in ("UP", "DOWN")]
-            brier = round(sum(brier_vals) / len(brier_vals), 4) if brier_vals else None
-            trade_stats = conn.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'").fetchone()
-            realized_pnl = round(float(trade_stats["pnl"]), 2)
-            today_pnl = self.get_today_realized_pnl()
-            return Scoreboard(
-                total_predictions=int(totals["total"] or 0), pending_predictions=int(totals["pending"] or 0),
-                total_settled=f_n, final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
-                final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
-                main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
-                early_accuracy_pct=e_acc,
-                forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
-                forecast_accuracy_pct=ff_acc,
-                forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
-                forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
-                forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
-                forecast_tape_losses=ft_losses, forecast_tape_accuracy_pct=ft_acc,
-                kalshi_market_scored=len(market_rows), kalshi_market_wins=market_wins,
-                kalshi_market_losses=market_losses, kalshi_market_accuracy_pct=market_acc,
-                brier_score=brier, waits_issued=int(totals["waits"] or 0), trading_mode=settings.trading_mode,
-                bankroll_usd=round(settings.paper_bankroll_usd + realized_pnl, 2),
-                realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"]),
-                daily_loss_locked=(today_pnl <= -abs(settings.max_daily_loss_usd)),
-            )
+            p = conn.execute(
+                """SELECT
+                       COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE settled = 0) AS pending,
+                       COUNT(*) FILTER (WHERE final_signal = 'WAIT') AS waits,
+                       COUNT(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1) AS final_n,
+                       COALESCE(SUM(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND final_won IS NOT NULL), 0) AS final_wins,
+                       COUNT(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1) AS main_n,
+                       COALESCE(SUM(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND main_won IS NOT NULL), 0) AS main_wins,
+                       COUNT(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1) AS early_n,
+                       COALESCE(SUM(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND early_won IS NOT NULL), 0) AS early_wins,
+                       AVG(POWER(up_prob - CASE WHEN actual_outcome = 'UP' THEN 1.0 ELSE 0.0 END, 2))
+                           FILTER (WHERE settled = 1 AND is_official_lock = 1 AND actual_outcome IN ('UP','DOWN')) AS brier
+                   FROM predictions WHERE is_official_lock = 1"""
+            ).fetchone()
+            f = conn.execute(
+                """SELECT
+                       COUNT(*) AS n,
+                       COUNT(*) FILTER (WHERE forecast_mode = 'OFFICIAL_BRTI') AS brti_n,
+                       COUNT(*) FILTER (WHERE forecast_mode = 'TAPE_ONLY') AS tape_n,
+                       COALESCE(SUM(won), 0) AS wins,
+                       COALESCE(SUM(won) FILTER (WHERE forecast_mode = 'OFFICIAL_BRTI'), 0) AS brti_wins,
+                       COALESCE(SUM(won) FILTER (WHERE forecast_mode = 'TAPE_ONLY'), 0) AS tape_wins,
+                       COUNT(*) FILTER (
+                           WHERE kalshi_yes_probability IS NOT NULL
+                             AND actual_outcome IN ('UP','DOWN')
+                             AND ABS(kalshi_yes_probability - 0.5) >= 0.05
+                       ) AS market_n,
+                       COUNT(*) FILTER (
+                           WHERE kalshi_yes_probability IS NOT NULL
+                             AND actual_outcome IN ('UP','DOWN')
+                             AND ABS(kalshi_yes_probability - 0.5) >= 0.05
+                             AND ((kalshi_yes_probability > 0.5) = (actual_outcome = 'UP'))
+                       ) AS market_wins
+                   FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"""
+            ).fetchone()
+            trade_stats = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
+            ).fetchone()
+
+        def metrics(n, wins):
+            n, wins = int(n or 0), int(wins or 0)
+            return n, wins, n - wins, round(wins / n * 100.0, 2) if n else 0.0
+
+        f_n, f_wins, f_losses, f_acc = metrics(p["final_n"], p["final_wins"])
+        m_n, m_wins, m_losses, m_acc = metrics(p["main_n"], p["main_wins"])
+        e_n, e_wins, e_losses, e_acc = metrics(p["early_n"], p["early_wins"])
+        ff_n, ff_wins, ff_losses, ff_acc = metrics(f["n"], f["wins"])
+        fb_n, fb_wins, fb_losses, fb_acc = metrics(f["brti_n"], f["brti_wins"])
+        ft_n, ft_wins, ft_losses, ft_acc = metrics(f["tape_n"], f["tape_wins"])
+        market_n, market_wins, market_losses, market_acc = metrics(f["market_n"], f["market_wins"])
+        realized_pnl = round(float(trade_stats["pnl"] or 0.0), 2)
+        today_pnl = self.get_today_realized_pnl()
+        return Scoreboard(
+            total_predictions=int(p["total"] or 0), pending_predictions=int(p["pending"] or 0),
+            total_settled=f_n, final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
+            final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
+            main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
+            early_accuracy_pct=e_acc,
+            forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
+            forecast_accuracy_pct=ff_acc,
+            forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
+            forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
+            forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
+            forecast_tape_losses=ft_losses, forecast_tape_accuracy_pct=ft_acc,
+            kalshi_market_scored=market_n, kalshi_market_wins=market_wins,
+            kalshi_market_losses=market_losses, kalshi_market_accuracy_pct=market_acc,
+            brier_score=round(float(p["brier"]), 4) if p["brier"] is not None else None,
+            waits_issued=int(p["waits"] or 0), trading_mode=settings.trading_mode,
+            bankroll_usd=round(settings.paper_bankroll_usd + realized_pnl, 2),
+            realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"] or 0),
+            daily_loss_locked=(today_pnl <= -abs(settings.max_daily_loss_usd)),
+        )
 
 
     def get_forecast_calibration(self) -> Dict[str, float]:
