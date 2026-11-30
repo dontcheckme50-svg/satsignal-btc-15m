@@ -50,7 +50,8 @@ def test_evidence_family_builder_bounds_score_and_quality_and_keeps_provenance()
 
     family = build_evidence_family(
         contract_ticker="KXBTC15M-TEST",
-        observed_at=1234.5,
+        evaluated_at=1234.5,
+        age_seconds=0.4,
         horizon_seconds=60.0,
         score=2.0,
         quality=1.7,
@@ -60,7 +61,8 @@ def test_evidence_family_builder_bounds_score_and_quality_and_keeps_provenance()
     )
 
     assert family.contract_ticker == "KXBTC15M-TEST"
-    assert family.observed_at == 1234.5
+    assert family.evaluated_at == 1234.5
+    assert family.age_seconds == 0.4
     assert family.horizon_seconds == 60.0
     assert family.score == 1.0
     assert family.signal == Signal.UP
@@ -99,6 +101,9 @@ def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vo
         official_brti_age_sec=None,
         cvd_history_complete=False,
         trade_flow_history_complete=True,
+        spot_age_sec=0.1,
+        book_age_sec=0.1,
+        book_source_matches=True,
     )
 
     families = metrics.evidence_families
@@ -109,7 +114,7 @@ def test_evidence_engine_emits_four_distinct_families_without_changing_legacy_vo
         "official_settlement_location",
     }
     assert all(item.contract_ticker == contract.ticker for item in families.values())
-    assert all(item.observed_at == now for item in families.values())
+    assert all(item.evaluated_at == now for item in families.values())
     assert families["aggressive_flow"].independence_group == "AGGRESSOR_FLOW"
     assert "trade_delta_60s" in families["aggressive_flow"].components
     assert "contract_cvd" not in families["aggressive_flow"].components
