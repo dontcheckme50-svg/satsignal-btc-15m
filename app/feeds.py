@@ -202,6 +202,7 @@ class MarketDataHub:
                 "trade_stream_source": self.trade_stream_source,
                 "trade_stream_connected_since_ts": self.trade_stream_connected_since_ts,
                 "trade_stream_integrity_ok": self.trade_stream_integrity_ok,
+                "last_binance_aggregate_trade_id": self._last_binance_aggregate_trade_id,
                 "active_spot_source_since_ts": self.active_spot_source_since_ts,
                 "first_binance_aggregate_trade_ts": self._first_binance_aggregate_trade_ts,
             }
@@ -333,7 +334,10 @@ class MarketDataHub:
             self._last_binance_aggregate_trade_id = None
             self._first_binance_aggregate_trade_ts = None
 
-    def is_trade_flow_window_complete(self, window_seconds: float = 60.0, now: Optional[float] = None) -> bool:
+    def is_trade_flow_window_complete(
+        self, window_seconds: float = 60.0, now: Optional[float] = None,
+        market_state: Optional[dict] = None,
+    ) -> bool:
         """Whether aggressor-flow samples cover an uninterrupted, fresh Binance window."""
         try:
             current = time.time() if now is None else float(now)
@@ -343,17 +347,19 @@ class MarketDataHub:
         if not math.isfinite(current) or not math.isfinite(duration) or duration <= 0:
             return False
         window_start = current - duration
-        trades = self.snapshot_trade_history()
-        connected_since = self.trade_stream_connected_since_ts
-        source_since = self.active_spot_source_since_ts
+        state = market_state if market_state is not None else self.snapshot_market_state()
+        trades = state["trades"]
+        connected_since = state["trade_stream_connected_since_ts"]
+        source_since = state["active_spot_source_since_ts"]
+        first_trade_ts = state["first_binance_aggregate_trade_ts"]
         if (
-            self.trade_stream_source != "BINANCE_SPOT"
-            or self.active_spot_source != "BINANCE_SPOT"
-            or not self.trade_stream_integrity_ok
-            or self._last_binance_aggregate_trade_id is None
-            or self._first_binance_aggregate_trade_ts is None
-            or not math.isfinite(float(self._first_binance_aggregate_trade_ts))
-            or float(self._first_binance_aggregate_trade_ts) > window_start
+            state["trade_stream_source"] != "BINANCE_SPOT"
+            or state["active_spot_source"] != "BINANCE_SPOT"
+            or not state["trade_stream_integrity_ok"]
+            or state["last_binance_aggregate_trade_id"] is None
+            or first_trade_ts is None
+            or not math.isfinite(float(first_trade_ts))
+            or float(first_trade_ts) > window_start
             or connected_since is None
             or not math.isfinite(float(connected_since))
             or float(connected_since) > window_start
@@ -362,7 +368,7 @@ class MarketDataHub:
             or float(source_since) > window_start
         ):
             return False
-        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        spot_age = safe_age_seconds(state["last_spot_ts"], current)
         if spot_age is None or not 0.0 <= spot_age <= settings.stale_feed_threshold_sec:
             return False
         if (
@@ -374,7 +380,10 @@ class MarketDataHub:
             return False
         return True
 
-    def is_contract_cvd_history_complete(self, contract_open_ts: float, now: Optional[float] = None) -> bool:
+    def is_contract_cvd_history_complete(
+        self, contract_open_ts: float, now: Optional[float] = None,
+        market_state: Optional[dict] = None,
+    ) -> bool:
         """Whether the in-memory trade tape can represent the full active-contract CVD."""
         try:
             opened = float(contract_open_ts)
@@ -383,23 +392,26 @@ class MarketDataHub:
             return False
         if not math.isfinite(opened) or opened <= 0 or not math.isfinite(current):
             return False
-        trades = self.snapshot_trade_history()
-        connected_since = self.trade_stream_connected_since_ts
+        state = market_state if market_state is not None else self.snapshot_market_state()
+        trades = state["trades"]
+        connected_since = state["trade_stream_connected_since_ts"]
+        source_since = state["active_spot_source_since_ts"]
+        first_trade_ts = state["first_binance_aggregate_trade_ts"]
         if (
             connected_since is None
             or not math.isfinite(float(connected_since))
             or float(connected_since) > opened
-            or not self.trade_stream_integrity_ok
-            or self.trade_stream_source != self.active_spot_source
-            or self.active_spot_source_since_ts is None
-            or not math.isfinite(float(self.active_spot_source_since_ts))
-            or float(self.active_spot_source_since_ts) > opened
-            or self._first_binance_aggregate_trade_ts is None
-            or not math.isfinite(float(self._first_binance_aggregate_trade_ts))
-            or float(self._first_binance_aggregate_trade_ts) > opened
+            or not state["trade_stream_integrity_ok"]
+            or state["trade_stream_source"] != state["active_spot_source"]
+            or source_since is None
+            or not math.isfinite(float(source_since))
+            or float(source_since) > opened
+            or first_trade_ts is None
+            or not math.isfinite(float(first_trade_ts))
+            or float(first_trade_ts) > opened
         ):
             return False
-        spot_age = safe_age_seconds(self.last_spot_ts, current)
+        spot_age = safe_age_seconds(state["last_spot_ts"], current)
         if spot_age is None or spot_age > settings.stale_feed_threshold_sec:
             return False
         if (
