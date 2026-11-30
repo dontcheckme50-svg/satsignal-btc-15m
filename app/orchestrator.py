@@ -1084,6 +1084,26 @@ class PredictorOrchestrator:
             "health": health,
         }
 
+    def _publish_scoreboard_snapshot(
+        self, evaluated_snapshot: DashboardSnapshot, scoreboard,
+        recent_predictions, recent_trades,
+    ) -> DashboardSnapshot:
+        """Refresh dashboard history without overwriting a concurrent lock publication."""
+        with self._state_lock:
+            current = self.latest_snapshot
+            if current is not None and current.contract.ticker != evaluated_snapshot.contract.ticker:
+                # A newer contract has already been published. Never roll the
+                # dashboard backward to the older cycle's snapshot.
+                return current
+            base = current if current is not None else evaluated_snapshot
+            published = base.model_copy(update={
+                "scoreboard": scoreboard,
+                "recent_predictions": recent_predictions,
+                "recent_trades": recent_trades,
+            })
+            self.latest_snapshot = published
+            return published
+
     async def run(self) -> None:
         self._running = True
         while self._running:
@@ -1131,13 +1151,9 @@ class PredictorOrchestrator:
                     )
                     # Publish a replacement object; API readers may be
                     # serializing the previous snapshot concurrently.
-                    with self._state_lock:
-                        snap = snap.model_copy(update={
-                            "scoreboard": scoreboard,
-                            "recent_predictions": recent_predictions,
-                            "recent_trades": recent_trades,
-                        })
-                        self.latest_snapshot = snap
+                    snap = self._publish_scoreboard_snapshot(
+                        snap, scoreboard, recent_predictions, recent_trades
+                    )
                 except Exception:
                     logger.exception("Could not refresh scoreboard/history for snapshot")
                 for cb in list(self._listeners):
