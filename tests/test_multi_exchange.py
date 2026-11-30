@@ -174,6 +174,9 @@ def test_trade_flow_uses_rolling_windows_and_aggressor_delta():
 
     assert flow["windows"]["15"]["buy_volume_btc"] == 0.8
     assert flow["windows"]["15"]["sell_volume_btc"] == 0.3
+    assert flow["windows"]["15"]["buy_trade_count"] == 1
+    assert flow["windows"]["15"]["sell_trade_count"] == 1
+    assert flow["windows"]["15"]["classified_trade_count"] == 2
     assert flow["windows"]["15"]["delta_btc"] == 0.5
     assert flow["windows"]["60"]["delta_btc"] == 0.0
     assert flow["windows"]["180"]["buy_volume_btc"] == 0.9
@@ -187,6 +190,7 @@ def test_unknown_trade_side_is_not_misclassified_as_buy_or_sell():
     flow = venue.trade_flow_snapshot(100.0)
 
     assert flow["windows"]["15"]["unknown_volume_btc"] == 0.25
+    assert flow["windows"]["15"]["classified_trade_count"] == 0
     assert flow["windows"]["15"]["buy_volume_btc"] == 0.0
     assert flow["windows"]["15"]["sell_volume_btc"] == 0.0
     assert flow["windows"]["15"]["delta_ratio"] is None
