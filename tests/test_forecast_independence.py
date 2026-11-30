@@ -1,6 +1,7 @@
 from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine
 from app.orchestrator import PredictorOrchestrator
 import uuid
+from threading import RLock
 from types import SimpleNamespace
 
 import pytest
@@ -533,9 +534,10 @@ def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus()
     c = contract()
     ledger = ManualLockLedger()
     orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator._state_lock = RLock()
     orchestrator.ledger = ledger
     orchestrator.hub = SimpleNamespace(kalshi_contract=c, last_kalshi_ts=None)
-    orchestrator.latest_snapshot = SimpleNamespace(
+    snapshot = SimpleNamespace(
         contract=c,
         engines=SimpleNamespace(engine_f_forecast={"input_health": {"research_fresh": True}}),
         forecast=ForecastReport(
@@ -549,6 +551,8 @@ def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus()
         ),
         evidence=SimpleNamespace(live_price=89990.0),
     )
+    snapshot.model_copy = lambda update: SimpleNamespace(**{**snapshot.__dict__, **update})
+    orchestrator.latest_snapshot = snapshot
 
     row = orchestrator.lock_forecast()
 
