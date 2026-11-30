@@ -1123,9 +1123,7 @@ def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_orde
     ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=2.0))
     ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1.0))
 
-    pending = ledger.get_unsettled_contract_tickers()
-    assert pending[:2] == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
-    assert "SYNTH-BTC15M-A" not in pending
+    assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
 
 
 @pytest.mark.asyncio
@@ -1165,7 +1163,7 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
     ledger = PredictionLedger()
     tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(7)]
     for i, ticker in enumerate(tickers):
-        ledger.record_prediction(_prediction_record(ticker, ts=-1000000000.0 + i))
+        ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1185,9 +1183,8 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
     calls.clear()
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
 
-    assert calls[:2] == tickers[5:]
-    assert not (set(calls[2:]) & set(tickers[:5]))
-    assert set(tickers[:5]).issubset(set(ledger.get_unsettled_contract_tickers()))
+    assert calls == tickers[5:] + tickers[:3]
+    assert set(ledger.get_unsettled_contract_tickers()) == set(tickers[:5])
 
 
 @pytest.mark.asyncio
@@ -1629,7 +1626,7 @@ def test_wait_or_reversal_resets_directional_confirmation(monkeypatch, tmp_path,
 def test_brti_cohort_is_preserved_and_performance_uses_settled_directional_locks(tmp_path):
     ledger = PredictionLedger()
     base = dict(
-        timestamp_iso="1970-01-01 00:00:01 UTC",
+        timestamp_iso="2026-11-18 00:00:00 UTC",
         epoch_ts=1795046400.0,
         strike_price=90000.0,
         btc_price_at_pred=90010.0,
@@ -1873,7 +1870,7 @@ async def test_settlement_reconciler_discovers_open_trade_without_prediction_loc
     monkeypatch.setattr(hub, "fetch_verified_kalshi_settlement", verified_outcome)
     orchestrator = PredictorOrchestrator(hub, ledger)
 
-    assert ledger.get_unsettled_contract_tickers()[0] == ticker
+    assert ledger.get_unsettled_contract_tickers() == [ticker]
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
 
     trade = ledger.get_recent_trades(limit=1)[0]
