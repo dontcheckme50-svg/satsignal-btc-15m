@@ -3,6 +3,10 @@ from typing import List, Optional, Tuple
 import numpy as np
 from scipy.stats import norm
 from app.config import settings
+from app.intelligence import (
+    clamp_quality, direction_from_probability, direction_from_score,
+    has_opposing_directional_votes, opposes,
+)
 from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
 class EvidenceEngine:
@@ -159,7 +163,7 @@ class EvidenceEngine:
             + cvd_bias_score * 10.0,
             -80.0, 80.0,
         ))
-        sig = Signal.UP if raw_score >= 18.0 else (Signal.DOWN if raw_score <= -18.0 else Signal.WAIT)
+        sig = direction_from_score(raw_score, 18.0)
         return EvidenceMetrics(live_price=round(live_price, 2), distance_from_strike=round(dist, 2), distance_pct=round(dist_pct, 4), buying_pressure_pct=buy_pct, selling_pressure_pct=sell_pct, trade_delta_60s=delta_60s, cvd_contract=round(cvd, 4), cvd_bias_score=round(cvd_bias_score, 4), volume_ratio=vol_ratio, momentum_score=round(mom_score, 1), rsi_14=round(rsi_14, 1) if rsi_14 is not None else None, volatility_annualized=ann_vol, orderbook_imbalance=round(obi, 3), large_order_bias=round(large_bias, 3), structure_bias=structure, raw_score=round(raw_score, 1), signal=sig, trade_count_60s=trade_count_60s, trade_volume_60s=round(tot_vol_60s, 4), flow_sample_quality=flow_sample_quality, trade_flow_history_complete=bool(trade_flow_history_complete), cvd_contract_complete=bool(cvd_history_complete), rsi_history_sufficient=rsi_history_sufficient, volatility_history_sufficient=volatility_history_sufficient, volatility_observed_bars=volatility_observed_bars, volatility_observed_span_seconds=span_60s, momentum_30s_available=momentum_30s_available, momentum_120s_available=momentum_120s_available, structure_history_sufficient=structure_history_sufficient, official_brti_price=round(float(official_brti_price), 2) if brti_valid else None, official_brti_age_seconds=round(float(brti_age), 3) if brti_valid else None, brti_distance_from_strike=round(float(brti_distance), 2) if brti_valid else None, brti_spot_spread_bps=round(brti_spread_bps, 3) if brti_spread_bps is not None else None, brti_conflict=brti_conflict, strike_z_score=round(strike_z, 6) if strike_z is not None else None, synthetic_benchmark_price=round(float(synthetic_benchmark_price), 2) if synthetic_valid else None, synthetic_benchmark_age_seconds=round(float(synthetic_age), 3) if synthetic_valid else None, synthetic_benchmark_used=synthetic_valid)
 
     @staticmethod
@@ -254,7 +258,7 @@ class WeaknessEngine:
             flags.append("Official CF Benchmarks BRTI is stale or unavailable; no substitute feed is permitted")
         if not ev.cvd_contract_complete:
             flags.append("Contract CVD history is partial; cumulative flow is diagnostic only")
-        if ev.flow_sample_quality < 0.5:
+        if clamp_quality(ev.flow_sample_quality) < 0.5:
             penalty += 12.0
             flags.append(
                 f"Low trade-flow sample quality ({ev.trade_count_60s} trades / "
@@ -674,11 +678,7 @@ class RadarLeadershipEngine:
                 or not math.isfinite(classified) or classified <= 0.0
             ):
                 continue
-            side = (
-                Signal.UP if ratio >= cls.MIN_CROSS_VENUE_DELTA_RATIO
-                else Signal.DOWN if ratio <= -cls.MIN_CROSS_VENUE_DELTA_RATIO
-                else Signal.WAIT
-            )
+            side = direction_from_score(ratio, cls.MIN_CROSS_VENUE_DELTA_RATIO)
             votes.append((name, ratio, side))
 
         venue_count = len(votes)
@@ -709,9 +709,7 @@ class RadarLeadershipEngine:
         """Return (leader, state, quality) only from a usable 15s tape/price read."""
         from app.models import Signal
 
-        quality = float(np.clip(
-            getattr(absorption, "trade_sample_quality", 0.0) or 0.0, 0.0, 1.0
-        ))
+        quality = clamp_quality(getattr(absorption, "trade_sample_quality", 0.0) or 0.0)
         if (
             getattr(absorption, "status", None) != "READY"
             or quality < RadarLeadershipEngine.MIN_EARLY_SAMPLE_QUALITY
@@ -836,11 +834,7 @@ class RadarLeadershipEngine:
         up_score = float(np.clip(50.0 + control_score / 2.0, 0.0, 100.0))
         down_score = 100.0 - up_score
         margin = up_score - down_score
-        dominant_aggressor = (
-            Signal.UP if aggressor_score > 0.08
-            else Signal.DOWN if aggressor_score < -0.08
-            else Signal.WAIT
-        )
+        dominant_aggressor = direction_from_score(aggressor_score, 0.08)
 
         if reversal_confirmed and absorption.directional_bias in (Signal.UP, Signal.DOWN):
             effective_control = absorption.directional_bias
@@ -1066,11 +1060,10 @@ class ForecastEngine:
         if directional_research_allowed or (brti_probability_valid and research_inputs_fresh):
             down = round(1.0 - up, 4)
             confidence = round(max(up, down) * 100.0, 1)
-            if up >= 0.56:
-                model_signal = Signal.UP
+            model_signal = direction_from_probability(up, 0.06)
+            if model_signal == Signal.UP:
                 rationale = f"{rationale_prefix} UP ({confidence:.1f}%): observed market evidence."
-            elif up <= 0.44:
-                model_signal = Signal.DOWN
+            elif model_signal == Signal.DOWN:
                 rationale = f"{rationale_prefix} DOWN ({confidence:.1f}%): observed market evidence."
             else:
                 rationale = (
@@ -1251,14 +1244,19 @@ class FinalDecisionEngine:
             )
             if signal in (Signal.UP, Signal.DOWN)
         ]
-        has_opposing_votes = len(set(directional_votes)) > 1
-        early_agrees = not early.active_window or early.signal == ev.signal
-        radar_agrees = not radar_confirmed or radar_signal == ev.signal
-        kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == ev.signal
-        cross_venue_agrees = not cross_venue_confirmed or cross_venue_signal == ev.signal
-        radar_conflict = radar_confirmed and not radar_agrees
-        kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
-        cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
+        has_opposing_votes = has_opposing_directional_votes(directional_votes)
+        early_agrees = (
+            not early.active_window or early.signal == Signal.WAIT
+            or ev.signal == Signal.WAIT or early.signal == ev.signal
+        )
+        # WAIT is an absence of a directional vote, not an opposing vote.
+        # Optional market/radar controls can veto only a known direction.
+        radar_agrees = not radar_confirmed or not opposes(radar_signal, ev.signal)
+        kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, ev.signal)
+        cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, ev.signal)
+        radar_conflict = radar_confirmed and opposes(radar_signal, ev.signal)
+        kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, ev.signal)
+        cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, ev.signal)
         # Normal consensus requires the tape evidence and Engine F to agree.
         # During a verified spot/BRTI cross-strike disagreement, do not freeze
         # the whole engine: permit a stricter official-settlement path when
@@ -1292,13 +1290,13 @@ class FinalDecisionEngine:
         # controls against the selected settlement direction, not against the
         # conflicting spot/tape vote that this path is explicitly arbitrating.
         if benchmark_override:
-            early_agrees = not early.active_window or early.signal == benchmark_signal
-            radar_agrees = not radar_confirmed or radar_signal == benchmark_signal
-            kalshi_market_agrees = not kalshi_market_confirmed or kalshi_market_signal == benchmark_signal
-            cross_venue_agrees = not cross_venue_confirmed or cross_venue_signal == benchmark_signal
-            radar_conflict = radar_confirmed and not radar_agrees
-            kalshi_market_conflict = kalshi_market_confirmed and not kalshi_market_agrees
-            cross_venue_conflict = cross_venue_confirmed and not cross_venue_agrees
+            early_agrees = not early.active_window or early.signal == Signal.WAIT or early.signal == benchmark_signal
+            radar_agrees = not radar_confirmed or not opposes(radar_signal, benchmark_signal)
+            kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, benchmark_signal)
+            cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, benchmark_signal)
+            radar_conflict = radar_confirmed and opposes(radar_signal, benchmark_signal)
+            kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, benchmark_signal)
+            cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, benchmark_signal)
         actionable_consensus = (
             (core_agrees or benchmark_override)
             and early_agrees and radar_agrees
@@ -1384,7 +1382,7 @@ class FinalDecisionEngine:
             if cross_venue_conflict:
                 rationale = (
                     f"WAIT: Fresh cross-venue 15s flow consensus is {cross_venue_signal.value}, opposing "
-                    f"the Evidence/Forecast direction {ev.signal.value}; venue disagreement must clear."
+                    f"the Evidence direction {ev.signal.value}; venue disagreement must clear."
                 )
             elif kalshi_market_conflict:
                 rationale = (
