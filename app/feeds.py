@@ -1,4 +1,4 @@
-import asyncio, base64, json, math, re, time, random
+import asyncio, base64, json, logging, math, re, time, random
 from collections import deque
 from threading import RLock
 from datetime import datetime, timezone
@@ -9,6 +9,8 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from app.config import settings
 from app.models import ContractInfo, FeedStatus
 from app.multi_exchange import MultiExchangeReference
+
+logger = logging.getLogger(__name__)
 
 def normalize_kalshi_private_key_text(value: str) -> str:
     """Normalize common environment-secret encodings without logging key material."""
