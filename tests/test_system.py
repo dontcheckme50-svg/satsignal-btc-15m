@@ -295,10 +295,12 @@ async def test_orchestrator_survives_prediction_cycle_exception(monkeypatch, tmp
 
     ledger = PredictionLedger()
     orchestrator = PredictorOrchestrator(MarketDataHub(), ledger)
-    calls = {"evaluate": 0}
+    calls = {"evaluate": 0, "thread_id": None}
+    event_loop_thread_id = __import__("threading").get_ident()
 
     def broken_evaluate_once(now=None, record_to_db=True):
         calls["evaluate"] += 1
+        calls["thread_id"] = __import__("threading").get_ident()
         raise RuntimeError("injected cycle failure")
 
     async def stop_after_cycle(_seconds):
@@ -310,6 +312,7 @@ async def test_orchestrator_survives_prediction_cycle_exception(monkeypatch, tmp
 
     health = orchestrator.get_runtime_health()
     assert calls["evaluate"] == 1
+    assert calls["thread_id"] != event_loop_thread_id
     assert health["running"] is False
     assert health["total_cycle_errors"] == 1
     assert health["consecutive_cycle_errors"] == 1
