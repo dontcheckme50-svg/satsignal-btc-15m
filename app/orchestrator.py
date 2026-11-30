@@ -561,6 +561,11 @@ class PredictorOrchestrator:
                 "evidence": ev.model_dump(),
                 "weakness": weakness.model_dump(),
                 "absorption_reversal": absorption_reversal.model_dump(),
+                # Persist the radar leadership read beside the engine votes so
+                # historical observations can validate whether radar alignment
+                # or confirmed reversal improves decisions before it is allowed
+                # to influence the actionable verdict.
+                "radar_leadership": radar_leadership.model_dump(),
                 "regime": regime.model_dump(),
                 "early": early.model_dump(),
                 "final": final.model_dump(),
