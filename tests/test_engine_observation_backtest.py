@@ -34,6 +34,45 @@ def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP
     }
 
 
+
+def test_adaptive_opportunity_diagnostics_measure_first_core_agreement_vs_final_direction():
+    early = _observation(
+        "KXBTC15M-ADAPTIVE-A", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="WAIT", forecast_model="UP", forecast_up=0.75,
+    )
+    late = _observation(
+        "KXBTC15M-ADAPTIVE-A", 700.0, 1000.0, 300.0,
+        outcome="UP", final_signal="UP", forecast_model="UP", forecast_up=0.80,
+    )
+
+    report = evaluate_engine_observations([late, early])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["diagnostic_only"] is True
+    assert diagnostics["not_a_prediction_or_lock_rule"] is True
+    assert diagnostics["first_core_agreement"]["contracts"] == 1
+    assert diagnostics["first_core_agreement"]["accuracy_pct"] == 100.0
+    assert diagnostics["first_core_agreement"]["mean_seconds_remaining"] == 600.0
+    assert diagnostics["first_final_direction"]["contracts"] == 1
+    assert diagnostics["first_final_direction"]["mean_seconds_remaining"] == 300.0
+    assert diagnostics["mean_core_to_final_delay_seconds"] == 300.0
+    assert diagnostics["contracts"][0]["core_to_final_delay_seconds"] == 300.0
+
+
+def test_adaptive_opportunity_diagnostics_do_not_treat_disagreement_as_eligibility():
+    row = _observation(
+        "KXBTC15M-ADAPTIVE-B", 400.0, 1000.0, 600.0,
+        outcome="DOWN", final_signal="WAIT", forecast_model="UP", forecast_up=0.75,
+    )
+    report = evaluate_engine_observations([row])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["first_core_agreement"]["contracts"] == 0
+    assert diagnostics["first_final_direction"]["contracts"] == 0
+    assert diagnostics["contracts"][0]["first_core_agreement"] is None
+    assert diagnostics["contracts"][0]["first_final_direction"] is None
+
+
 def test_engine_backtest_uses_only_verified_official_settled_contracts():
     rows = [
         _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
