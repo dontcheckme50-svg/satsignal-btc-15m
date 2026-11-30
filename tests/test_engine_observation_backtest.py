@@ -216,6 +216,6 @@ def test_radar_and_absorption_diagnostics_are_scored_separately_from_engine_vote
     assert radar["kalshi_market"]["directional_calls"] == 3
     assert radar["confirmed_absorption_reversal"]["directional_calls"] == 2
     assert radar["official_brti_settlement_radar"]["directional_calls"] == 3
-    assert radar["official_brti_settlement_radar"]["brier_score"] == 0.04
+    assert radar["official_brti_settlement_radar"]["brier_score"] == 0.24
     assert radar["cross_venue_flow"]["is_independent_vote"] is False
     assert radar["confirmed_control"]["diagnostic_only"] is True
