@@ -68,7 +68,7 @@ def test_confirmed_radar_control_opposing_consensus_withholds_direction():
 
 def test_confirmed_radar_control_agreeing_consensus_is_reported():
     aligned = _decide(RadarLeadershipReport(
-        status="READY", effective_control=Signal.UP, absorption_state="NONE", evidence_quality=0.90,
+        status="READY", effective_control=Signal.UP, absorption_state="BULLISH_REVERSAL_CONFIRMED", reversal_confirmed=True, evidence_quality=0.90,
     ))
 
     assert aligned.signal == Signal.UP
