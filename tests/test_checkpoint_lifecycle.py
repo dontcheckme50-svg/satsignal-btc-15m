@@ -72,9 +72,11 @@ def test_checkpoint_lifecycle_records_10m_7m_and_conditional_5m_once():
     orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 300.0}), FakeFinal(Signal.DOWN), _radar(), _evidence(), 1300.0, True)
 
     rows = {kind: row for (_ticker, kind), row in orchestrator.ledger.rows.items()}
-    assert set(rows) == {"PRIMARY_10M", "CONFIRM_7M"}
+    assert set(rows) == {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M"}
     assert rows["PRIMARY_10M"]["signal"] == "UP"
     assert rows["CONFIRM_7M"]["status"] == "REVERSED"
+    assert rows["BACKUP_5M"]["signal"] == "DOWN"
+    assert rows["BACKUP_5M"]["status"] == "BACKUP_AFTER_UNCONFIRMED_PRIMARY_LOCKED"
 
 
 def test_checkpoint_5m_backup_is_recorded_when_primary_was_pass():
