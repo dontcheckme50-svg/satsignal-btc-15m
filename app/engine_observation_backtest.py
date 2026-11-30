@@ -228,6 +228,130 @@ def _score_families(rows: list[dict], min_quality: float = 0.50) -> dict:
         }
     return result
 
+
+
+def _score_diagnostic_component(
+    rows: list[dict],
+    *,
+    section_name: str,
+    signal_key: str,
+    quality_fn,
+    eligible_fn,
+    probability_key: str | None = None,
+    min_quality: float = 0.50,
+) -> dict:
+    """Score a diagnostic read independently, without declaring it a vote."""
+    by_contract: dict[str, list[int]] = defaultdict(list)
+    contract_briers: dict[str, list[float]] = defaultdict(list)
+    qualities: list[float] = []
+    observations = directional_calls = 0
+    for row in rows:
+        section = row["payload"].get(section_name)
+        if not isinstance(section, dict):
+            continue
+        observations += 1
+        try:
+            quality = float(quality_fn(section))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(quality):
+            continue
+        quality = max(0.0, min(1.0, quality))
+        qualities.append(quality)
+        if quality < min_quality or not eligible_fn(section):
+            continue
+        signal = str(section.get(signal_key) or "").upper()
+        if signal not in ("UP", "DOWN"):
+            continue
+        directional_calls += 1
+        by_contract[row["contract_ticker"]].append(
+            int(signal == row["actual_outcome"])
+        )
+        if probability_key:
+            probability = section.get(probability_key)
+            if _finite(probability) and 0.0 <= float(probability) <= 1.0:
+                actual_up = 1.0 if row["actual_outcome"] == "UP" else 0.0
+                contract_briers[row["contract_ticker"]].append(
+                    (float(probability) - actual_up) ** 2
+                )
+    contract_rates = [
+        sum(values) / len(values) for values in by_contract.values() if values
+    ]
+    brier_rates = [
+        sum(values) / len(values) for values in contract_briers.values() if values
+    ]
+    return {
+        "observations": observations,
+        "directional_calls": directional_calls,
+        "coverage_pct": round(directional_calls / observations * 100.0, 2)
+        if observations else None,
+        "directional_accuracy_pct": round(
+            sum(sum(values) for values in by_contract.values()) / directional_calls * 100.0, 2
+        ) if directional_calls else None,
+        "contract_balanced_accuracy_pct": round(
+            sum(contract_rates) / len(contract_rates) * 100.0, 2
+        ) if contract_rates else None,
+        "brier_score": round(sum(brier_rates) / len(brier_rates), 6)
+        if brier_rates else None,
+        "mean_quality": round(sum(qualities) / len(qualities), 4)
+        if qualities else None,
+        "minimum_quality_for_scoring": min_quality,
+        "is_independent_vote": False,
+        "diagnostic_only": True,
+    }
+
+
+def _score_radar_diagnostics(rows: list[dict]) -> dict:
+    """Measure radar/absorption/BRTI diagnostics without promoting them to votes."""
+    return {
+        "dominant_aggressor": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="dominant_aggressor",
+            quality_fn=lambda x: x.get("evidence_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY",
+        ),
+        "provisional_leader": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="provisional_leader",
+            quality_fn=lambda x: x.get("provisional_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY"
+            and x.get("leadership_state") != "NO_CLEAR_LEADER",
+        ),
+        "confirmed_control": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="effective_control",
+            quality_fn=lambda x: x.get("evidence_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY"
+            and x.get("reversal_confirmed") is True,
+        ),
+        "cross_venue_flow": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="cross_venue_signal",
+            quality_fn=lambda x: x.get("cross_venue_agreement_ratio", 0.0),
+            eligible_fn=lambda x: x.get("cross_venue_status") == "READY"
+            and int(x.get("cross_venue_venue_count") or 0) >= 2,
+            min_quality=0.66,
+        ),
+        "kalshi_market": _score_diagnostic_component(
+            rows, section_name="radar_leadership", signal_key="kalshi_market_signal",
+            quality_fn=lambda x: (
+                1.0 if _finite(x.get("kalshi_quote_spread"))
+                and 0.0 <= float(x["kalshi_quote_spread"]) <= 0.08 else 0.0
+            ),
+            eligible_fn=lambda x: x.get("kalshi_market_status") == "READY",
+            probability_key="kalshi_yes_probability",
+        ),
+        "confirmed_absorption_reversal": _score_diagnostic_component(
+            rows, section_name="absorption_reversal", signal_key="reversal_signal",
+            quality_fn=lambda x: x.get("trade_sample_quality", 0.0),
+            eligible_fn=lambda x: x.get("reversal_confirmed") is True,
+        ),
+        "official_brti_settlement_radar": _score_diagnostic_component(
+            rows, section_name="settlement_win_radar", signal_key="signal",
+            quality_fn=lambda x: x.get("evidence_quality", 0.0),
+            eligible_fn=lambda x: x.get("status") == "READY",
+            probability_key="up_probability",
+            min_quality=0.60,
+        ),
+    }
+
+
 def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
     """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
 
@@ -294,6 +418,10 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             partition: _score_families(partition_rows)
             for partition, partition_rows in partitions.items()
         },
+        "radar_diagnostics": {
+            partition: _score_radar_diagnostics(partition_rows)
+            for partition, partition_rows in partitions.items()
+        },
         "checkpoint_metrics": {},
         "context": {
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
@@ -315,5 +443,6 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
                 model: _score_model(subset, model) for model in model_names
             },
             "families": _score_families(subset),
+            "radar": _score_radar_diagnostics(subset),
         }
     return report
