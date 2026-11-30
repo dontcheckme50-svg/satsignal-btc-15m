@@ -959,7 +959,8 @@ def test_scoreboard_refresh_preserves_concurrent_manual_forecast_lock():
     contract = SimpleNamespace(ticker="KXBTC15M-TEST")
 
     def make_snapshot(**values):
-        snapshot = SimpleNamespace(contract=contract, **values)
+        values.setdefault("contract", contract)
+        snapshot = SimpleNamespace(**values)
         def model_copy(update):
             copied = dict(snapshot.__dict__)
             copied.update(update)
