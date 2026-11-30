@@ -37,7 +37,8 @@ class ContractInfo(BaseModel):
 class EvidenceFamilySnapshot(BaseModel):
     """One normalized evidence family; correlated inputs share one family vote."""
     contract_ticker: str
-    observed_at: float
+    evaluated_at: float
+    age_seconds: Optional[float] = None
     horizon_seconds: float
     score: float
     signal: Signal
