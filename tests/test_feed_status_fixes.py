@@ -36,7 +36,7 @@ def test_coinbase_shadow_feed_requires_confirmation_of_book_trade_and_heartbeat_
     confirmed = {
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "level2_batch", "product_ids": ["BTC-USD"]},
             {"name": "matches", "product_ids": ["BTC-USD"]},
             {"name": "heartbeat", "product_ids": ["BTC-USD"]},
         ],
@@ -44,21 +44,21 @@ def test_coinbase_shadow_feed_requires_confirmation_of_book_trade_and_heartbeat_
     missing_heartbeat = {
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "level2_batch", "product_ids": ["BTC-USD"]},
             {"name": "matches", "product_ids": ["BTC-USD"]},
         ],
     }
     missing_matches = {
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "level2_batch", "product_ids": ["BTC-USD"]},
             {"name": "heartbeat", "product_ids": ["BTC-USD"]},
         ],
     }
     wrong_product = {
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["ETH-USD"]},
+            {"name": "level2_batch", "product_ids": ["ETH-USD"]},
             {"name": "matches", "product_ids": ["ETH-USD"]},
             {"name": "heartbeat", "product_ids": ["ETH-USD"]},
         ],
