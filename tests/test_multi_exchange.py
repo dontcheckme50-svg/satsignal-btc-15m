@@ -58,12 +58,12 @@ def test_disconnected_quiet_book_does_not_use_old_heartbeat_as_freshness():
     assert snapshot["book_update_age_seconds"] == 12.0
 
 
-def test_coinbase_subscription_requires_level2_matches_and_heartbeat():
+def test_coinbase_subscription_requires_public_level2_batch_matches_and_heartbeat():
     reference = MultiExchangeReference()
     complete = {
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "level2_batch", "product_ids": ["BTC-USD"]},
             {"name": "matches", "product_ids": ["BTC-USD"]},
             {"name": "heartbeat", "product_ids": ["BTC-USD"]},
         ],
@@ -71,7 +71,7 @@ def test_coinbase_subscription_requires_level2_matches_and_heartbeat():
     without_heartbeat = {
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "level2_batch", "product_ids": ["BTC-USD"]},
             {"name": "matches", "product_ids": ["BTC-USD"]},
         ],
     }
@@ -394,7 +394,7 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
         {
             "type": "subscriptions",
             "channels": [
-                {"name": "level2", "product_ids": ["BTC-USD"]},
+                {"name": "level2_batch", "product_ids": ["BTC-USD"]},
                 {"name": "matches", "product_ids": ["BTC-USD"]},
                 {"name": "heartbeat", "product_ids": ["BTC-USD"]},
             ],
