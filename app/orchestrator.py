@@ -598,6 +598,9 @@ class PredictorOrchestrator:
             trade_flow_history_complete=self.hub.is_trade_flow_window_complete(
                 window_seconds=60.0, now=ts, market_state=market_state
             ),
+            spot_age_sec=spot_age,
+            book_age_sec=book_age,
+            book_source_matches=book_source_matches,
         )
         weakness = self.weakness_engine.analyze(
             ev, spot_age, book_age,
