@@ -627,9 +627,16 @@ class RadarLeadershipEngine:
             if not isinstance(venue, dict):
                 continue
             name = str(venue.get("venue") or "UNKNOWN")
-            flow = venue.get("trade_flow") or {}
+            flow = venue.get("trade_flow")
+            if not isinstance(flow, dict):
+                continue
+            windows = flow.get("windows")
+            if not isinstance(windows, dict):
+                continue
+            window = windows.get("15")
+            if not isinstance(window, dict):
+                continue
             age = flow.get("latest_trade_age_seconds")
-            window = (flow.get("windows") or {}).get("15") or {}
             ratio = window.get("delta_ratio")
             count = window.get("trade_count", 0)
             classified = window.get("classified_volume_btc", 0.0)
