@@ -246,7 +246,8 @@ class PredictorOrchestrator:
         # and rescanning the entire 50,000-trade feed buffer on every cycle.
         cutoff = now - (2.0 * self.absorption_reversal_engine.WINDOW_SECONDS)
         recent_trades = []
-        for trade in reversed(self.hub.trades):
+        trade_history = self.hub.snapshot_trade_history()
+        for trade in reversed(trade_history):
             try:
                 trade_ts = float(trade[0])
             except (TypeError, ValueError, IndexError, OverflowError):
@@ -546,7 +547,10 @@ class PredictorOrchestrator:
                 logger.exception("Failed to persist multi-exchange shadow observation")
         # Bound bar history by age as well as timestamp; old candles must not
         # leak into momentum, volatility, or regime calculations after feed gaps.
-        observed_bars = [bar for bar in self.hub.bars_1s if new_contract.open_timestamp <= bar[0] and ts - 300.0 <= bar[0] <= ts]
+        bar_history = self.hub.snapshot_bar_history()
+        trade_history = self.hub.snapshot_trade_history()
+        brti_history = self.hub.snapshot_brti_history()
+        observed_bars = [bar for bar in bar_history if new_contract.open_timestamp <= bar[0] and ts - 300.0 <= bar[0] <= ts]
         synthetic_quality = multi_reference.get("quality") or {}
         synthetic_age = multi_reference.get("reference_age_seconds")
         synthetic_eligible = bool(
@@ -557,7 +561,7 @@ class PredictorOrchestrator:
             and 0.0 <= float(synthetic_age) <= 5.0
         )
         ev = self.evidence_engine.analyze(
-            ts, live_price, new_contract, list(self.hub.trades),
+            ts, live_price, new_contract, trade_history,
             observed_bars, evidence_bids, evidence_asks,
             official_brti_price=official_brti_price,
             official_brti_age_sec=brti_age if brti_is_fresh else None,
@@ -592,7 +596,7 @@ class PredictorOrchestrator:
             settlement_win_radar = self.settlement_win_radar_engine.analyze(
                 now=ts,
                 contract=new_contract,
-                brti_observations=list(self.hub.brti_history),
+                brti_observations=brti_history,
                 official_brti_price=official_brti_price,
                 official_brti_age_sec=brti_age if brti_is_fresh else None,
                 volatility_annualized=(
