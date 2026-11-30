@@ -1,0 +1,240 @@
+import asyncio
+import json
+import time
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+import app.feeds as feeds_module
+from app.feeds import MarketDataHub
+
+
+def test_coinbase_level2_snapshot_parser_keeps_real_book_depth():
+    message = {
+        "type": "snapshot",
+        "product_id": "BTC-USD",
+        "bids": [["60000", "1.2"], ["59999", "2.3"], ["59998", "3.4"]],
+        "asks": [["60001", "1.1"], ["60002", "2.2"], ["60003", "3.3"]],
+    }
+
+    parsed = MarketDataHub._parse_coinbase_level2_snapshot(message)
+
+    assert parsed is not None
+    bids, asks = parsed
+    assert len(bids) == 3
+    assert len(asks) == 3
+    assert max(bids) < min(asks)
+
+
+def test_coinbase_level2_snapshot_rejects_crossed_or_empty_books():
+    crossed = {
+        "type": "snapshot",
+        "product_id": "BTC-USD",
+        "bids": [["60002", "1"]],
+        "asks": [["60001", "1"]],
+    }
+    empty = {
+        "type": "snapshot",
+        "product_id": "BTC-USD",
+        "bids": [],
+        "asks": [["60001", "1"]],
+    }
+
+    assert MarketDataHub._parse_coinbase_level2_snapshot(crossed) is None
+    assert MarketDataHub._parse_coinbase_level2_snapshot(empty) is None
+
+
+def test_coinbase_level2_incremental_updates_are_validated_and_atomic():
+    bids = {60000.0: 1.0, 59999.0: 2.0}
+    asks = {60002.0: 1.5, 60003.0: 2.5}
+    message = {
+        "type": "l2update",
+        "product_id": "BTC-USD",
+        "changes": [
+            ["buy", "60000", "3.0"],
+            ["buy", "59999", "0"],
+            ["sell", "60001", "1.0"],
+        ],
+    }
+
+    updated = MarketDataHub._apply_coinbase_level2_changes(bids, asks, message)
+
+    assert updated is not None
+    next_bids, next_asks = updated
+    assert next_bids == {60000.0: 3.0}
+    assert next_asks == {60001.0: 1.0, 60002.0: 1.5, 60003.0: 2.5}
+    # Input snapshots are not mutated in place.
+    assert bids == {60000.0: 1.0, 59999.0: 2.0}
+    assert asks == {60002.0: 1.5, 60003.0: 2.5}
+
+
+def test_coinbase_fallback_requires_level2_matches_and_heartbeat_acknowledgement():
+    confirmed = {
+        "type": "subscriptions",
+        "channels": [
+            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+            {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+        ],
+    }
+    incomplete = {
+        "type": "subscriptions",
+        "channels": [
+            {"name": "ticker", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+        ],
+    }
+
+    assert MarketDataHub._coinbase_subscription_confirmed(confirmed)
+    assert not MarketDataHub._coinbase_subscription_confirmed(incomplete)
+
+
+@pytest.mark.asyncio
+async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    now = time.time()
+    trade_time = datetime.fromtimestamp(now, timezone.utc).isoformat()
+    sent = []
+    frames = [
+        {
+            "type": "subscriptions",
+            "channels": [
+                {"name": "level2", "product_ids": ["BTC-USD"]},
+                {"name": "matches", "product_ids": ["BTC-USD"]},
+                {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+            ],
+        },
+        {
+            "type": "snapshot",
+            "product_id": "BTC-USD",
+            "bids": [["60000", "1.2"], ["59999", "2.3"], ["59998", "3.4"]],
+            "asks": [["60001", "1.1"], ["60002", "2.2"], ["60003", "3.3"]],
+        },
+        {
+            "type": "l2update",
+            "product_id": "BTC-USD",
+            "time": trade_time,
+            "changes": [["buy", "60000", "4.2"], ["sell", "60004", "5.1"]],
+        },
+        {
+            "type": "match",
+            "product_id": "BTC-USD",
+            "time": trade_time,
+            "price": "60000.5",
+            "size": "0.25",
+            "side": "sell",
+        },
+        {"type": "heartbeat", "product_id": "BTC-USD"},
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, value):
+            sent.append(json.loads(value))
+
+        async def recv(self):
+            message = frames.pop(0)
+            if message.get("type") == "heartbeat":
+                hub._running = False
+            return json.dumps(message)
+
+    monkeypatch.setattr(
+        feeds_module,
+        "settings",
+        SimpleNamespace(coinbase_ws_url="wss://coinbase.test"),
+    )
+    monkeypatch.setattr(
+        feeds_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await hub._run_coinbase_ws()
+
+    state = hub.snapshot_market_state()
+    diagnostics = hub._spot_diagnostics_snapshot()
+
+    assert sent == [{
+        "type": "subscribe",
+        "product_ids": ["BTC-USD"],
+        "channels": ["level2", "matches", "heartbeat"],
+    }]
+    assert state["active_spot_source"] == "COINBASE_FALLBACK"
+    assert state["last_book_source"] == "COINBASE_FALLBACK"
+    assert len(state["bids"]) == 3
+    assert len(state["asks"]) == 4
+    assert dict(state["bids"])[60000.0] == pytest.approx(4.2)
+    assert dict(state["asks"])[60004.0] == pytest.approx(5.1)
+    assert state["live_price"] == pytest.approx(60000.5)
+    assert diagnostics["coinbase_level2_bid_levels"] == 3
+    assert diagnostics["coinbase_level2_ask_levels"] == 4
+    assert diagnostics["coinbase_level2_update_count"] == 1
+    assert diagnostics["last_valid_coinbase_trade_ts"] is not None
+    # Coinbase fallback remains visible market data, but is not falsely marked
+    # as Binance-sequence-verified full-contract CVD.
+    assert state["trade_stream_integrity_ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_spot_worker_preserves_binance_failure_reason_and_failover_count(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    sleeps = []
+
+    async def fail_binance():
+        raise RuntimeError("test: aggregate-trade stream is silent/stale")
+
+    async def stop_coinbase():
+        hub._running = False
+
+    async def no_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(hub, "_run_binance_ws", fail_binance)
+    monkeypatch.setattr(hub, "_run_coinbase_ws", stop_coinbase)
+    monkeypatch.setattr(feeds_module.asyncio, "sleep", no_sleep)
+
+    await hub._spot_stream_loop()
+
+    diagnostics = hub._spot_diagnostics_snapshot()
+    assert diagnostics["binance_attempts"] == 1
+    assert diagnostics["binance_failures"] == 1
+    assert diagnostics["last_binance_error"].endswith(
+        "test: aggregate-trade stream is silent/stale"
+    )
+    assert diagnostics["source_switches"] == 1
+    assert diagnostics["active_stream"] == "COINBASE_FALLBACK"
+    assert sleeps == [1.5]
+
+
+def test_spot_and_depth_feed_statuses_expose_source_and_integrity_diagnostics():
+    hub = MarketDataHub()
+    now = time.time()
+    hub.ingest_trade(now, 60000.0, 0.1, False, "COINBASE_FALLBACK")
+    hub.ingest_book(
+        now, [(59999.0, 1.0), (59998.0, 2.0), (59997.0, 3.0)],
+        [(60001.0, 1.0), (60002.0, 2.0), (60003.0, 3.0)],
+        "COINBASE_FALLBACK",
+    )
+    hub._spot_diagnostics.update({
+        "active_stream": "COINBASE_FALLBACK",
+        "binance_failures": 2,
+        "last_binance_error": "RuntimeError: aggregate-trade timeout",
+    })
+    hub._feed_runtime["Spot Feed Worker"]["state"] = "RUNNING"
+
+    statuses = {status.name: status for status in hub.get_feed_statuses()}
+
+    assert statuses["Primary Spot Feed"].status == "FALLBACK"
+    assert statuses["Primary Spot Feed"].diagnostics["trade_stream_integrity_ok"] is False
+    assert statuses["Order Book Depth"].diagnostics["bid_levels"] == 3
+    assert statuses["Order Book Depth"].diagnostics["ask_levels"] == 3
+    assert statuses["Spot Feed Worker"].diagnostics["binance_failures"] == 2
+    assert "aggregate-trade timeout" in statuses["Spot Feed Worker"].diagnostics["last_binance_error"]

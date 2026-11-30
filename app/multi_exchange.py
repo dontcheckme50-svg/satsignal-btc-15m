@@ -4,6 +4,7 @@ import json
 import math
 import time
 from collections import deque
+from threading import RLock
 from typing import Dict, List, Optional, Tuple
 
 import websockets
@@ -23,22 +24,84 @@ class VenueBook:
         self.last_ticker_ts: float = 0.0
         self.last_trade_price: Optional[float] = None
         self.trades = deque(maxlen=50000)
+        # Multi-exchange WebSocket workers append while the orchestrator reads
+        # cross-venue flow in a worker thread. Protect the deque and its
+        # associated latest-trade metadata, and iterate only copied snapshots.
+        self._state_lock = RLock()
+        self._trades_lock = self._state_lock
         self.connected = False
         self.last_error: Optional[str] = None
         self.reconnects = 0
 
+    def update_state(self, **values) -> None:
+        """Apply a group of venue metadata changes atomically."""
+        allowed = {
+            "last_book_ts", "last_book_health_ts", "last_message_ts",
+            "book_snapshot_ready", "last_trade_ts", "last_ticker_ts",
+            "last_trade_price", "connected", "last_error", "reconnects",
+        }
+        unknown = set(values) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported VenueBook state fields: {sorted(unknown)}")
+        with self._state_lock:
+            for key, value in values.items():
+                setattr(self, key, value)
+
+    def update_book(
+        self, bids: Dict[float, float], asks: Dict[float, float], ts: float,
+        *, health_ts: Optional[float] = None,
+        snapshot_ready: bool = True, connected: bool = True,
+    ) -> None:
+        """Replace both book sides and freshness metadata atomically."""
+        with self._state_lock:
+            self.bids = dict(bids)
+            self.asks = dict(asks)
+            self.last_book_ts = float(ts)
+            self.last_book_health_ts = float(health_ts if health_ts is not None else ts)
+            self.book_snapshot_ready = bool(snapshot_ready)
+            self.connected = bool(connected)
+
+    def clear_book(self, *, error: Optional[str] = None, connected: bool = False) -> None:
+        with self._state_lock:
+            self.bids.clear()
+            self.asks.clear()
+            self.book_snapshot_ready = False
+            self.last_book_health_ts = 0.0
+            self.connected = bool(connected)
+            if error is not None:
+                self.last_error = error
+
+    def record_failure(self, error: str, *, clear_book: bool = False) -> None:
+        with self._state_lock:
+            self.connected = False
+            self.last_error = str(error)
+            self.reconnects += 1
+            if clear_book:
+                self.bids.clear()
+                self.asks.clear()
+                self.book_snapshot_ready = False
+                self.last_book_health_ts = 0.0
+
+    def copy_book(self):
+        with self._state_lock:
+            return dict(self.bids), dict(self.asks), self.book_snapshot_ready
+
     def update_level(self, side: str, price: float, qty: float) -> None:
-        price, qty = float(price), float(qty)
+        try:
+            price, qty = float(price), float(qty)
+        except (TypeError, ValueError, OverflowError):
+            return
         if not math.isfinite(price) or price <= 0 or not math.isfinite(qty):
             return
         normalized_side = str(side or "").lower()
         if normalized_side not in ("buy", "bid", "b", "sell", "ask", "a"):
             return
-        book = self.bids if normalized_side in ("buy", "bid", "b") else self.asks
-        if qty <= 0:
-            book.pop(price, None)
-        else:
-            book[price] = qty
+        with self._state_lock:
+            book = self.bids if normalized_side in ("buy", "bid", "b") else self.asks
+            if qty <= 0:
+                book.pop(price, None)
+            else:
+                book[price] = qty
 
     def ingest_trade(self, ts: float, price: float, qty: float, side: str) -> bool:
         try:
@@ -51,13 +114,19 @@ class VenueBook:
             return False
         if side not in ("buy", "sell", "unknown"):
             side = "unknown"
-        self.trades.append((ts, price, qty, side))
-        self.last_trade_price, self.last_trade_ts = price, ts
+        with self._trades_lock:
+            self.trades.append((ts, price, qty, side))
+            self.last_trade_price, self.last_trade_ts = price, ts
         return True
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
         now = time.time() if now is None else now
-        latest_trade_age = (now - self.last_trade_ts) if self.last_trade_ts and now >= self.last_trade_ts else None
+        # Copy the bounded deque and matching timestamp under one lock.
+        # Evaluation runs in a worker thread while venue WebSockets append.
+        with self._trades_lock:
+            trades = list(self.trades)
+            last_trade_ts = self.last_trade_ts
+        latest_trade_age = (now - last_trade_ts) if last_trade_ts and now >= last_trade_ts else None
         result = {
             "latest_trade_age_seconds": round(latest_trade_age, 3) if latest_trade_age is not None else None,
             "windows": {},
@@ -65,7 +134,7 @@ class VenueBook:
         max_window = max(windows) if windows else 0
         # Exclude future-dated records as well as trades outside the rolling window.
         recent_max = []
-        for trade in self.trades:
+        for trade in trades:
             try:
                 ts, price, qty, side = trade
                 ts, price, qty = float(ts), float(price), float(qty)
@@ -101,19 +170,33 @@ class VenueBook:
 
     def snapshot(self, now: Optional[float] = None, max_levels: int = 20) -> dict:
         now = time.time() if now is None else now
+        # Capture the complete mutable venue state in one critical section.
+        # The orchestrator reads in a worker thread while websocket tasks write.
+        with self._state_lock:
+            raw_bids, raw_asks = dict(self.bids), dict(self.asks)
+            last_book_ts = self.last_book_ts
+            last_book_health_ts = self.last_book_health_ts
+            book_snapshot_ready = self.book_snapshot_ready
+            connected = self.connected
+            last_message_ts = self.last_message_ts
+            last_trade_price = self.last_trade_price
+            last_trade_ts = self.last_trade_ts
+            last_ticker_ts = self.last_ticker_ts
+            last_error = self.last_error
+            reconnects = self.reconnects
         bids = sorted(
-            ((p, q) for p, q in self.bids.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
+            ((p, q) for p, q in raw_bids.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
             reverse=True,
         )[:max_levels]
         asks = sorted(
-            ((p, q) for p, q in self.asks.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
+            ((p, q) for p, q in raw_asks.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
         )[:max_levels]
-        raw_age = (now - self.last_book_ts) if self.last_book_ts else None
+        raw_age = (now - last_book_ts) if last_book_ts else None
         book_update_age = max(0.0, raw_age) if raw_age is not None and raw_age >= -0.5 else None
         health_ts = (
-            self.last_book_health_ts
-            if self.connected and self.book_snapshot_ready and self.last_book_health_ts
-            else self.last_book_ts
+            last_book_health_ts
+            if connected and book_snapshot_ready and last_book_health_ts
+            else last_book_ts
         )
         raw_health_age = (now - health_ts) if health_ts else None
         age = max(0.0, raw_health_age) if raw_health_age is not None and raw_health_age >= -0.5 else None
@@ -125,15 +208,15 @@ class VenueBook:
                 "venue": self.name, "quote": self.quote, "status": invalid_status,
                 "age_seconds": round(age, 3) if age is not None else None,
                 "book_update_age_seconds": round(book_update_age, 3) if book_update_age is not None else None,
-                "freshness_source": "HEARTBEAT" if self.last_book_health_ts > self.last_book_ts and self.connected and self.book_snapshot_ready else "BOOK_UPDATE",
-                "last_message_age_seconds": round(now - self.last_message_ts, 3) if self.last_message_ts and now >= self.last_message_ts else None,
-                "last_trade_price": self.last_trade_price,
-                "last_trade_age_seconds": round(now - self.last_trade_ts, 3) if self.last_trade_ts and now >= self.last_trade_ts else None,
-                "last_ticker_age_seconds": round(now - self.last_ticker_ts, 3) if self.last_ticker_ts and now >= self.last_ticker_ts else None,
-                "connected": self.connected,
+                "freshness_source": "HEARTBEAT" if last_book_health_ts > last_book_ts and connected and book_snapshot_ready else "BOOK_UPDATE",
+                "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
+                "last_trade_price": last_trade_price,
+                "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+                "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
+                "connected": connected,
                 "bid": None, "ask": None, "mid": None, "spread": None, "spread_bps": None,
                 "bid_depth": 0.0, "ask_depth": 0.0, "bid_depth_25bps": 0.0, "ask_depth_25bps": 0.0, "imbalance": None, "levels": 0,
-                "last_error": self.last_error, "reconnects": self.reconnects,
+                "last_error": last_error, "reconnects": reconnects,
                 "trade_flow": self.trade_flow_snapshot(now),
             }
         bid, bid_qty = bids[0]
@@ -147,17 +230,17 @@ class VenueBook:
         return {
             "venue": self.name, "quote": self.quote, "status": "LIVE", "age_seconds": round(age, 3),
             "book_update_age_seconds": round(book_update_age, 3) if book_update_age is not None else None,
-            "freshness_source": "HEARTBEAT" if self.last_book_health_ts > self.last_book_ts and self.connected and self.book_snapshot_ready else "BOOK_UPDATE",
-            "last_message_age_seconds": round(now - self.last_message_ts, 3) if self.last_message_ts and now >= self.last_message_ts else None,
-            "last_trade_price": self.last_trade_price,
-            "last_trade_age_seconds": round(now - self.last_trade_ts, 3) if self.last_trade_ts and now >= self.last_trade_ts else None,
-            "last_ticker_age_seconds": round(now - self.last_ticker_ts, 3) if self.last_ticker_ts and now >= self.last_ticker_ts else None,
-            "connected": self.connected,
+            "freshness_source": "HEARTBEAT" if last_book_health_ts > last_book_ts and connected and book_snapshot_ready else "BOOK_UPDATE",
+            "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
+            "last_trade_price": last_trade_price,
+            "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+            "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
+            "connected": connected,
             "bid": bid, "ask": ask, "mid": mid, "spread": ask - bid,
             "spread_bps": ((ask - bid) / mid * 10000.0) if mid else None,
             "bid_depth": bid_depth, "ask_depth": ask_depth, "bid_depth_25bps": bid_depth_25bps, "ask_depth_25bps": ask_depth_25bps, "imbalance": imbalance,
             "top_bid_qty": bid_qty, "top_ask_qty": ask_qty, "levels": min(len(bids), len(asks)),
-            "last_error": self.last_error, "reconnects": self.reconnects,
+            "last_error": last_error, "reconnects": reconnects,
             "trade_flow": self.trade_flow_snapshot(now),
         }
 
@@ -219,13 +302,11 @@ class MultiExchangeReference:
 
     def ingest_binance(self, price: Optional[float], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], ts: float):
         if price and price > 0:
-            self.binance.last_trade_price = float(price)
-            self.binance.last_trade_ts = ts
+            self.binance.update_state(last_trade_price=float(price), last_trade_ts=ts)
         if bids and asks:
-            self.binance.bids = {float(p): float(q) for p, q in bids if float(q) > 0}
-            self.binance.asks = {float(p): float(q) for p, q in asks if float(q) > 0}
-            self.binance.last_book_ts = ts
-            self.binance.connected = True
+            next_bids = {float(p): float(q) for p, q in bids if float(q) > 0}
+            next_asks = {float(p): float(q) for p, q in asks if float(q) > 0}
+            self.binance.update_book(next_bids, next_asks, ts)
 
     @staticmethod
     def _binance_aggressor_side(buyer_is_maker) -> str:
@@ -241,8 +322,7 @@ class MultiExchangeReference:
         while self._running:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
-                    self.binance.connected = True
-                    self.binance.last_error = None
+                    self.binance.update_state(connected=True, last_error=None)
                     async for raw in ws:
                         if not self._running:
                             break
@@ -254,9 +334,7 @@ class MultiExchangeReference:
                             bids = [(float(p), float(q)) for p, q in msg.get("bids", []) if float(p) > 0 and float(q) > 0]
                             asks = [(float(p), float(q)) for p, q in msg.get("asks", []) if float(p) > 0 and float(q) > 0]
                             if bids and asks and max(p for p, _ in bids) < min(p for p, _ in asks):
-                                self.binance.bids = dict(bids)
-                                self.binance.asks = dict(asks)
-                                self.binance.last_book_ts = now
+                                self.binance.update_book(dict(bids), dict(asks), now)
                         elif "aggTrade" in stream or msg.get("e") == "aggTrade":
                             price, qty = float(msg["p"]), float(msg["q"])
                             if price > 0 and qty > 0:
@@ -265,15 +343,11 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.binance.connected = False
-                self.binance.last_error = f"{type(exc).__name__}: {exc}"
-                self.binance.reconnects += 1
+                self.binance.record_failure(f"{type(exc).__name__}: {exc}")
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
-                    self.binance.connected = False
-                    self.binance.last_error = "WebSocket closed cleanly; reconnecting"
-                    self.binance.reconnects += 1
+                    self.binance.record_failure("WebSocket closed cleanly; reconnecting")
                     await asyncio.sleep(1.5)
 
     async def _coinbase_loop(self):
@@ -283,12 +357,10 @@ class MultiExchangeReference:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
                     await ws.send(json.dumps(subscribe))
-                    self.coinbase.connected = False
-                    self.coinbase.book_snapshot_ready = False
-                    self.coinbase.last_book_health_ts = 0.0
-                    self.coinbase.bids.clear()
-                    self.coinbase.asks.clear()
-                    self.coinbase.last_error = "Awaiting Coinbase level2/matches/heartbeat subscription confirmation"
+                    self.coinbase.clear_book(
+                        error="Awaiting Coinbase level2/matches/heartbeat subscription confirmation",
+                        connected=False,
+                    )
                     subscription_confirmed_at = None
                     loop = asyncio.get_running_loop()
                     while self._running:
@@ -297,19 +369,18 @@ class MultiExchangeReference:
                             raise RuntimeError("WebSocket closed cleanly; reconnecting")
                         msg = json.loads(raw)
                         now = time.time()
-                        self.coinbase.last_message_ts = now
+                        self.coinbase.update_state(last_message_ts=now)
                         typ = msg.get("type")
                         if typ == "subscriptions":
                             if not self._coinbase_subscription_confirmed(msg):
                                 raise RuntimeError("Coinbase subscription confirmation missing BTC-USD level2/matches")
-                            self.coinbase.connected = True
-                            self.coinbase.last_error = None
+                            self.coinbase.update_state(connected=True, last_error=None)
                             subscription_confirmed_at = loop.time()
                         elif typ == "error":
                             raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
                         elif typ == "heartbeat" and msg.get("product_id") == "BTC-USD":
                             if self.coinbase.connected and self.coinbase.book_snapshot_ready:
-                                self.coinbase.last_book_health_ts = now
+                                self.coinbase.update_state(last_book_health_ts=now)
                         elif typ == "snapshot" and msg.get("product_id") == "BTC-USD":
                             bids, asks = {}, {}
                             for price, qty in msg.get("bids", []):
@@ -327,20 +398,18 @@ class MultiExchangeReference:
                                 if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0:
                                     asks[p] = q
                             if bids and asks and max(bids) < min(asks):
-                                self.coinbase.bids = bids
-                                self.coinbase.asks = asks
-                                self.coinbase.book_snapshot_ready = True
-                                self.coinbase.last_book_ts = now
-                                self.coinbase.last_book_health_ts = now
+                                self.coinbase.update_book(bids, asks, now, health_ts=now)
                             else:
-                                self.coinbase.last_error = "Coinbase returned a missing/malformed/crossed BTC-USD snapshot"
+                                self.coinbase.update_state(last_error="Coinbase returned a missing/malformed/crossed BTC-USD snapshot")
                                 raise RuntimeError(self.coinbase.last_error)
                         elif typ == "l2update" and msg.get("product_id") == "BTC-USD":
-                            if not self.coinbase.book_snapshot_ready:
-                                self.coinbase.last_error = "Received Coinbase l2update before BTC-USD level2 snapshot"
-                                raise RuntimeError(self.coinbase.last_error)
-                            next_bids = self.coinbase.bids.copy()
-                            next_asks = self.coinbase.asks.copy()
+                            current_bids, current_asks, snapshot_ready = self.coinbase.copy_book()
+                            if not snapshot_ready:
+                                detail = "Received Coinbase l2update before BTC-USD level2 snapshot"
+                                self.coinbase.update_state(last_error=detail)
+                                raise RuntimeError(detail)
+                            next_bids = current_bids
+                            next_asks = current_asks
                             valid_changes = 0
                             for change in msg.get("changes", []):
                                 if not isinstance(change, (list, tuple)) or len(change) != 3:
@@ -361,13 +430,11 @@ class MultiExchangeReference:
                                 valid_changes += 1
                             if valid_changes:
                                 if next_bids and next_asks and max(next_bids) < min(next_asks):
-                                    self.coinbase.bids = next_bids
-                                    self.coinbase.asks = next_asks
-                                    self.coinbase.last_book_ts = now
-                                    self.coinbase.last_book_health_ts = now
+                                    self.coinbase.update_book(next_bids, next_asks, now, health_ts=now)
                                 else:
-                                    self.coinbase.last_error = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
-                                    raise RuntimeError(self.coinbase.last_error)
+                                    detail = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
+                                    self.coinbase.update_state(last_error=detail)
+                                    raise RuntimeError(detail)
                         elif typ == "match" and msg.get("product_id") == "BTC-USD":
                             try:
                                 p, q = float(msg["price"]), float(msg["size"])
@@ -385,19 +452,11 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.coinbase.connected = False
-                self.coinbase.book_snapshot_ready = False
-                self.coinbase.last_book_health_ts = 0.0
-                self.coinbase.last_error = f"{type(exc).__name__}: {exc}"
-                self.coinbase.reconnects += 1
+                self.coinbase.record_failure(f"{type(exc).__name__}: {exc}", clear_book=True)
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
-                    self.coinbase.connected = False
-                    self.coinbase.book_snapshot_ready = False
-                    self.coinbase.last_book_health_ts = 0.0
-                    self.coinbase.last_error = "WebSocket closed cleanly; reconnecting"
-                    self.coinbase.reconnects += 1
+                    self.coinbase.record_failure("WebSocket closed cleanly; reconnecting", clear_book=True)
                     await asyncio.sleep(1.5)
 
     async def _kraken_loop(self):
@@ -415,12 +474,10 @@ class MultiExchangeReference:
         while self._running:
             try:
                 async with websockets.connect(url, ping_interval=20, open_timeout=10, close_timeout=5) as ws:
-                    self.kraken.connected = False
-                    self.kraken.book_snapshot_ready = False
-                    self.kraken.last_book_health_ts = 0.0
-                    self.kraken.bids.clear()
-                    self.kraken.asks.clear()
-                    self.kraken.last_error = "Awaiting Kraken BTC/USD book subscription and snapshot"
+                    self.kraken.clear_book(
+                        error="Awaiting Kraken BTC/USD book subscription and snapshot",
+                        connected=False,
+                    )
                     await ws.send(json.dumps(subscribe_book))
                     await ws.send(json.dumps(subscribe_trades))
                     book_subscribed = False
@@ -432,7 +489,7 @@ class MultiExchangeReference:
                             raise RuntimeError("WebSocket closed cleanly; reconnecting")
                         msg = json.loads(raw)
                         now = time.time()
-                        self.kraken.last_message_ts = now
+                        self.kraken.update_state(last_message_ts=now)
                         if msg.get("method") == "subscribe":
                             result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
                             channel = result.get("channel")
@@ -440,19 +497,17 @@ class MultiExchangeReference:
                                 detail = f"Kraken {channel or 'subscription'} rejected: {msg.get('error') or 'unspecified subscription error'}"
                                 if msg.get("req_id") == 1001 or channel == "book":
                                     raise RuntimeError(detail)
-                                self.kraken.last_error = detail
+                                self.kraken.update_state(last_error=detail)
                                 continue
                             if msg.get("success") is True and channel == "book" and result.get("symbol") == "BTC/USD":
                                 book_subscribed = True
-                                self.kraken.connected = True
                                 book_subscription_confirmed_at = loop.time()
-                                if not self.kraken.last_error or self.kraken.last_error.startswith("Awaiting"):
-                                    self.kraken.last_error = None
+                                self.kraken.update_state(connected=True, last_error=None)
                             continue
                         channel = msg.get("channel")
                         if channel == "heartbeat":
                             if self.kraken.connected and self.kraken.book_snapshot_ready:
-                                self.kraken.last_book_health_ts = now
+                                self.kraken.update_state(last_book_health_ts=now)
                             continue
                         data_rows = msg.get("data", [])
                         if not isinstance(data_rows, list):
@@ -462,8 +517,9 @@ class MultiExchangeReference:
                                 if not isinstance(row, dict) or row.get("symbol") != "BTC/USD":
                                     continue
                                 is_snapshot = msg.get("type") == "snapshot"
-                                bids = {} if is_snapshot else self.kraken.bids.copy()
-                                asks = {} if is_snapshot else self.kraken.asks.copy()
+                                current_bids, current_asks, _snapshot_ready = self.kraken.copy_book()
+                                bids = {} if is_snapshot else current_bids
+                                asks = {} if is_snapshot else current_asks
                                 valid_updates = 0
                                 for side_key, target in (("bids", bids), ("asks", asks)):
                                     for level in row.get(side_key, []):
@@ -487,31 +543,20 @@ class MultiExchangeReference:
                                             valid_updates += 1
                                 if is_snapshot:
                                     if book_subscribed and bids and asks and max(bids) < min(asks):
-                                        self.kraken.bids = bids
-                                        self.kraken.asks = asks
-                                        self.kraken.book_snapshot_ready = True
-                                        self.kraken.last_book_ts = now
-                                        self.kraken.last_book_health_ts = now
+                                        self.kraken.update_book(bids, asks, now, health_ts=now)
                                     else:
-                                        self.kraken.last_error = "Kraken returned an invalid/crossed BTC/USD book snapshot"
-                                        self.kraken.book_snapshot_ready = False
-                                        self.kraken.connected = False
-                                        self.kraken.last_book_health_ts = 0.0
-                                        raise RuntimeError(self.kraken.last_error)
+                                        detail = "Kraken returned an invalid/crossed BTC/USD book snapshot"
+                                        self.kraken.clear_book(error=detail, connected=False)
+                                        raise RuntimeError(detail)
                                 elif valid_updates and self.kraken.book_snapshot_ready:
                                     current_bids = [p for p, q in bids.items() if q > 0]
                                     current_asks = [p for p, q in asks.items() if q > 0]
                                     if current_bids and current_asks and max(current_bids) < min(current_asks):
-                                        self.kraken.bids = bids
-                                        self.kraken.asks = asks
-                                        self.kraken.last_book_ts = now
-                                        self.kraken.last_book_health_ts = now
+                                        self.kraken.update_book(bids, asks, now, health_ts=now)
                                     else:
-                                        self.kraken.last_error = "Kraken book update produced an invalid/crossed book"
-                                        self.kraken.book_snapshot_ready = False
-                                        self.kraken.connected = False
-                                        self.kraken.last_book_health_ts = 0.0
-                                        raise RuntimeError(self.kraken.last_error)
+                                        detail = "Kraken book update produced an invalid/crossed book"
+                                        self.kraken.clear_book(error=detail, connected=False)
+                                        raise RuntimeError(detail)
                         elif channel == "trade":
                             for trade in data_rows:
                                 if not isinstance(trade, dict):
@@ -530,19 +575,11 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.kraken.connected = False
-                self.kraken.book_snapshot_ready = False
-                self.kraken.last_book_health_ts = 0.0
-                self.kraken.last_error = f"{type(exc).__name__}: {exc}"
-                self.kraken.reconnects += 1
+                self.kraken.record_failure(f"{type(exc).__name__}: {exc}", clear_book=True)
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
-                    self.kraken.connected = False
-                    self.kraken.book_snapshot_ready = False
-                    self.kraken.last_book_health_ts = 0.0
-                    self.kraken.last_error = "WebSocket closed cleanly; reconnecting"
-                    self.kraken.reconnects += 1
+                    self.kraken.record_failure("WebSocket closed cleanly; reconnecting", clear_book=True)
                     await asyncio.sleep(1.5)
     async def _bitstamp_poll_loop(self):
         while self._running:
@@ -553,9 +590,7 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.bitstamp.connected = False
-                self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
-                self.bitstamp.reconnects += 1
+                self.bitstamp.record_failure(f"{type(exc).__name__}: {exc}")
                 await asyncio.sleep(1.5)
 
     async def _bitstamp_poll_session_loop(self):
@@ -579,7 +614,7 @@ class MultiExchangeReference:
                     errors = []
 
                     if isinstance(book_result, Exception):
-                        self.bitstamp.connected = False
+                        self.bitstamp.update_state(connected=False)
                         errors.append(f"order_book: {type(book_result).__name__}: {book_result}")
                     elif isinstance(book_result, dict):
                         bids, asks = {}, {}
@@ -602,17 +637,12 @@ class MultiExchangeReference:
                             if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
                                 asks[price] = qty
                         if bids and asks and max(bids) < min(asks):
-                            self.bitstamp.bids = bids
-                            self.bitstamp.asks = asks
-                            self.bitstamp.last_book_ts = now
-                            self.bitstamp.last_book_health_ts = now
-                            self.bitstamp.book_snapshot_ready = True
-                            self.bitstamp.connected = True
+                            self.bitstamp.update_book(bids, asks, now, health_ts=now)
                         else:
-                            self.bitstamp.connected = False
+                            self.bitstamp.update_state(connected=False)
                             errors.append("order_book: missing, malformed, or crossed BTC/USD book")
                     else:
-                        self.bitstamp.connected = False
+                        self.bitstamp.update_state(connected=False)
                         errors.append("order_book: unexpected response type")
 
                     if isinstance(ticker_result, Exception):
@@ -624,21 +654,20 @@ class MultiExchangeReference:
                             last = None
                         if last is not None and math.isfinite(last) and last > 0:
                             # A REST ticker is not an execution stream.
-                            self.bitstamp.last_trade_price = last
-                            self.bitstamp.last_ticker_ts = now
+                            self.bitstamp.update_state(last_trade_price=last, last_ticker_ts=now)
                         else:
                             errors.append("ticker: missing/invalid last price")
                     else:
                         errors.append("ticker: unexpected response type")
 
-                    self.bitstamp.last_message_ts = now
-                    self.bitstamp.last_error = "; ".join(errors) if errors else None
+                    self.bitstamp.update_state(
+                        last_message_ts=now,
+                        last_error="; ".join(errors) if errors else None,
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    self.bitstamp.connected = False
-                    self.bitstamp.last_error = f"{type(exc).__name__}: {exc}"
-                    self.bitstamp.reconnects += 1
+                    self.bitstamp.record_failure(f"{type(exc).__name__}: {exc}")
                 await asyncio.sleep(2.0)
     @staticmethod
     def _aggregate_trade_flow(venues: List[dict], windows=(15, 60, 180)) -> dict:

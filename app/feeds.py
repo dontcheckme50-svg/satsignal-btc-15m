@@ -1,4 +1,4 @@
-import asyncio, base64, json, math, re, time, random
+import asyncio, base64, json, logging, math, re, time, random
 from collections import deque
 from threading import RLock
 from datetime import datetime, timezone
@@ -9,6 +9,8 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from app.config import settings
 from app.models import ContractInfo, FeedStatus
 from app.multi_exchange import MultiExchangeReference
+
+logger = logging.getLogger(__name__)
 
 def normalize_kalshi_private_key_text(value: str) -> str:
     """Normalize common environment-secret encodings without logging key material."""
@@ -166,6 +168,39 @@ class MarketDataHub:
         }
         self._last_brti_value = None
         self._last_brti_source_ts = None
+        self._spot_diagnostics_lock = RLock()
+        self._spot_diagnostics = {
+            "active_stream": "NONE",
+            "binance_attempts": 0,
+            "coinbase_attempts": 0,
+            "binance_failures": 0,
+            "coinbase_failures": 0,
+            "source_switches": 0,
+            "last_switch_ts": None,
+            "last_binance_error": None,
+            "last_coinbase_error": None,
+            "last_attempt_duration_seconds": None,
+            "last_valid_binance_trade_ts": None,
+            "binance_rejected_trade_count": 0,
+            "binance_book_bid_levels": 0,
+            "binance_book_ask_levels": 0,
+            "last_valid_binance_book_ts": None,
+            "last_valid_coinbase_trade_ts": None,
+            "coinbase_last_heartbeat_ts": None,
+            "coinbase_level2_snapshot_ts": None,
+            "coinbase_level2_bid_levels": 0,
+            "coinbase_level2_ask_levels": 0,
+            "coinbase_level2_update_count": 0,
+            "coinbase_rejected_trade_count": 0,
+        }
+
+    def _update_spot_diagnostics(self, **values) -> None:
+        with self._spot_diagnostics_lock:
+            self._spot_diagnostics.update(values)
+
+    def _spot_diagnostics_snapshot(self) -> dict:
+        with self._spot_diagnostics_lock:
+            return dict(self._spot_diagnostics)
 
     def snapshot_trade_history(self):
         with self._history_lock:
@@ -196,6 +231,7 @@ class MarketDataHub:
                 "kalshi_contract": self.kalshi_contract,
                 "last_kalshi_ts": self.last_kalshi_ts,
                 "last_kalshi_contract_ts": self.last_kalshi_contract_ts,
+                "last_kalshi_ws_heartbeat_ts": self.last_kalshi_ws_heartbeat_ts,
                 "official_brti_price": self.official_brti_price,
                 "last_brti_ts": self.last_brti_ts,
                 "brti_status": self.brti_status,
@@ -833,29 +869,44 @@ class MarketDataHub:
 
     async def _spot_stream_loop(self) -> None:
         use_coinbase = False
-        next_primary_retry = 0.0
         while self._running:
+            source = "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT"
+            started = time.monotonic()
+            with self._spot_diagnostics_lock:
+                self._spot_diagnostics["active_stream"] = source
+                key = "coinbase_attempts" if use_coinbase else "binance_attempts"
+                self._spot_diagnostics[key] += 1
             try:
-                if not use_coinbase:
-                    await self._run_binance_ws()
-                    if self._running:
-                        raise RuntimeError("Binance websocket closed")
-                else:
+                if use_coinbase:
                     await self._run_coinbase_ws()
                     if self._running:
-                        raise RuntimeError("Coinbase websocket closed")
+                        raise RuntimeError("Coinbase WebSocket closed without a shutdown request")
+                else:
+                    await self._run_binance_ws()
+                    if self._running:
+                        raise RuntimeError("Binance WebSocket closed without a shutdown request")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                message = str(exc)
-                now = time.monotonic()
-                if not use_coinbase:
-                    # Any primary failure triggers fallback; once the fallback
-                    # session ends, immediately retry primary on the next cycle.
-                    use_coinbase = True
-                    next_primary_retry = now
-                else:
-                    use_coinbase = False
+                elapsed = round(time.monotonic() - started, 3)
+                message = f"{type(exc).__name__}: {exc}"
+                with self._spot_diagnostics_lock:
+                    self._spot_diagnostics["last_attempt_duration_seconds"] = elapsed
+                    if use_coinbase:
+                        self._spot_diagnostics["coinbase_failures"] += 1
+                        self._spot_diagnostics["last_coinbase_error"] = message
+                        use_coinbase = False
+                    else:
+                        self._spot_diagnostics["binance_failures"] += 1
+                        self._spot_diagnostics["last_binance_error"] = message
+                        use_coinbase = True
+                    self._spot_diagnostics["source_switches"] += 1
+                    self._spot_diagnostics["last_switch_ts"] = time.time()
+                    self._spot_diagnostics["active_stream"] = (
+                        "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT"
+                    )
+                logger.warning("SATSignal spot stream %s failed; switching to %s: %s",
+                               source, "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT", message)
                 await asyncio.sleep(1.5)
 
     async def _run_binance_ws(self) -> None:
@@ -882,6 +933,10 @@ class MarketDataHub:
                         trade = self._parse_binance_agg_trade(data, now)
                         if trade is None:
                             self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                            with self._spot_diagnostics_lock:
+                                self._spot_diagnostics["binance_rejected_trade_count"] = (
+                                    self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
+                                )
                         else:
                             trade_ts, price, qty, buyer_is_maker = trade
                             self.observe_binance_aggregate_trade_id(data.get("a"), trade_ts)
@@ -890,13 +945,23 @@ class MarketDataHub:
                             )
                             if accepted:
                                 last_valid_trade_mono = loop.time()
+                                self._update_spot_diagnostics(last_valid_binance_trade_ts=trade_ts)
                             else:
                                 self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                                with self._spot_diagnostics_lock:
+                                    self._spot_diagnostics["binance_rejected_trade_count"] = (
+                                        self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
+                                    )
                     elif "depth20" in stream:
                         book = self._parse_binance_depth(data, received_at=now)
                         if book is not None:
                             book_ts, bids, asks = book
-                            self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT")
+                            if self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT"):
+                                self._update_spot_diagnostics(
+                                    binance_book_bid_levels=len(bids),
+                                    binance_book_ask_levels=len(asks),
+                                    last_valid_binance_book_ts=book_ts,
+                                )
 
                     # A depth-only connection is not a healthy primary spot
                     # feed. If the book is still moving but valid aggregate
@@ -913,31 +978,160 @@ class MarketDataHub:
             finally:
                 self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
+    @staticmethod
+    def _coinbase_subscription_confirmed(message: dict) -> bool:
+        if not isinstance(message, dict) or message.get("type") != "subscriptions":
+            return False
+        channels = message.get("channels")
+        if not isinstance(channels, list):
+            return False
+        confirmed = set()
+        for channel in channels:
+            if not isinstance(channel, dict):
+                continue
+            product_ids = channel.get("product_ids")
+            if isinstance(product_ids, list) and "BTC-USD" in product_ids:
+                confirmed.add(channel.get("name"))
+        return {"level2", "matches", "heartbeat"}.issubset(confirmed)
+
+    @staticmethod
+    def _parse_coinbase_level2_snapshot(message: dict):
+        if not isinstance(message, dict) or message.get("type") != "snapshot" or message.get("product_id") != "BTC-USD":
+            return None
+        bids, asks = {}, {}
+        for raw_side, target in (("bids", bids), ("asks", asks)):
+            levels = message.get(raw_side)
+            if not isinstance(levels, list):
+                return None
+            for level in levels:
+                if not isinstance(level, (list, tuple)) or len(level) < 2:
+                    continue
+                try:
+                    price, qty = float(level[0]), float(level[1])
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
+                    target[price] = qty
+        if not bids or not asks or max(bids) >= min(asks):
+            return None
+        return bids, asks
+
+    @staticmethod
+    def _apply_coinbase_level2_changes(bids: dict, asks: dict, message: dict):
+        if not isinstance(message, dict) or message.get("type") != "l2update" or message.get("product_id") != "BTC-USD":
+            return None
+        next_bids, next_asks = dict(bids), dict(asks)
+        changes = message.get("changes")
+        if not isinstance(changes, list):
+            return None
+        applied = 0
+        for change in changes:
+            if not isinstance(change, (list, tuple)) or len(change) != 3:
+                continue
+            side, raw_price, raw_qty = change
+            try:
+                price, qty = float(raw_price), float(raw_qty)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            side = str(side or "").lower()
+            if side not in ("buy", "sell") or not math.isfinite(price) or price <= 0 or not math.isfinite(qty):
+                continue
+            target = next_bids if side == "buy" else next_asks
+            if qty <= 0:
+                target.pop(price, None)
+            else:
+                target[price] = qty
+            applied += 1
+        if not applied or not next_bids or not next_asks or max(next_bids) >= min(next_asks):
+            return None
+        return next_bids, next_asks
+
     async def _run_coinbase_ws(self) -> None:
-        sub = {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["matches", "ticker"]}
+        # Use real Level 2 depth, not the one-level ticker channel. Matches
+        # supplies aggressor flow; heartbeat confirms the subscribed stream
+        # remains connected. Coinbase-derived CVD stays explicitly unverified.
+        sub = {
+            "type": "subscribe",
+            "product_ids": ["BTC-USD"],
+            "channels": ["level2", "matches", "heartbeat"],
+        }
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
             self.mark_trade_stream_connected("COINBASE_FALLBACK")
             try:
                 await ws.send(json.dumps(sub))
-                async for raw in ws:
-                    if not self._running: break
+                subscribed = False
+                book_ready = False
+                while self._running:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=7.0)
+                    if raw is None:
+                        raise RuntimeError("Coinbase WebSocket closed cleanly")
                     msg, now = json.loads(raw), time.time()
-                    if msg.get("type") == "match":
+                    typ = msg.get("type")
+                    if typ == "error":
+                        raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
+                    if typ == "subscriptions":
+                        if not self._coinbase_subscription_confirmed(msg):
+                            raise RuntimeError("Coinbase did not confirm BTC-USD level2, matches, and heartbeat")
+                        subscribed = True
+                        self._update_spot_diagnostics(active_stream="COINBASE_FALLBACK")
+                        continue
+                    if not subscribed or msg.get("product_id") != "BTC-USD":
+                        continue
+                    if typ == "heartbeat":
+                        self._update_spot_diagnostics(coinbase_last_heartbeat_ts=now)
+                        continue
+                    if typ == "snapshot":
+                        parsed = self._parse_coinbase_level2_snapshot(msg)
+                        if parsed is None:
+                            raise RuntimeError("Coinbase returned an invalid/crossed BTC-USD Level 2 snapshot")
+                        bids, asks = parsed
+                        if not self.ingest_book(
+                            now, list(bids.items()), list(asks.items()), "COINBASE_FALLBACK"
+                        ):
+                            raise RuntimeError("Coinbase Level 2 snapshot was rejected by market-state validation")
+                        book_ready = True
+                        self._update_spot_diagnostics(
+                            coinbase_level2_snapshot_ts=now,
+                            coinbase_level2_bid_levels=len(bids),
+                            coinbase_level2_ask_levels=len(asks),
+                        )
+                        continue
+                    if typ == "l2update":
+                        if not book_ready:
+                            raise RuntimeError("Coinbase Level 2 update arrived before its initial snapshot")
+                        state = self.snapshot_market_state()
+                        bids = dict(state["bids"])
+                        asks = dict(state["asks"])
+                        updated = self._apply_coinbase_level2_changes(bids, asks, msg)
+                        if updated is None:
+                            raise RuntimeError("Coinbase Level 2 update was malformed or produced a crossed/empty book")
+                        next_bids, next_asks = updated
+                        if not self.ingest_book(
+                            now, list(next_bids.items()), list(next_asks.items()), "COINBASE_FALLBACK"
+                        ):
+                            raise RuntimeError("Coinbase Level 2 update was rejected by market-state validation")
+                        self._update_spot_diagnostics(
+                            coinbase_level2_update_count=self._spot_diagnostics_snapshot()["coinbase_level2_update_count"] + 1,
+                            coinbase_level2_bid_levels=len(next_bids),
+                            coinbase_level2_ask_levels=len(next_asks),
+                        )
+                        continue
+                    if typ == "match":
                         trade = self._parse_coinbase_match(msg, now)
                         if trade is None:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            with self._spot_diagnostics_lock:
+                                self._spot_diagnostics["coinbase_rejected_trade_count"] += 1
+                            continue
+                        trade_ts, price, qty, buyer_is_maker = trade
+                        if self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK"):
+                            self._update_spot_diagnostics(last_valid_coinbase_trade_ts=trade_ts)
                         else:
-                            trade_ts, price, qty, buyer_is_maker = trade
-                            self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK")
-                    elif msg.get("type") == "ticker":
-                        parsed_book = self._coinbase_ticker_book(msg)
-                        if parsed_book is not None:
-                            book_ts = self._parse_exchange_timestamp(msg.get("time"))
-                            if book_ts is not None:
-                                self.ingest_book(
-                                    book_ts, parsed_book[0], parsed_book[1],
-                                    "COINBASE_FALLBACK",
-                                )
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            with self._spot_diagnostics_lock:
+                                self._spot_diagnostics["coinbase_rejected_trade_count"] += 1
+                if self._running and not book_ready:
+                    raise RuntimeError("Coinbase stream ended before a valid Level 2 snapshot")
             finally:
                 self.mark_trade_stream_disconnected("COINBASE_FALLBACK")
 
@@ -1609,6 +1803,17 @@ class MarketDataHub:
                     backoff_seconds = min(backoff_seconds * 2.0, 20.0)
     def get_feed_statuses(self) -> List[FeedStatus]:
         now = time.time()
+        market_state = self.snapshot_market_state()
+        active_spot_source = market_state["active_spot_source"]
+        last_spot_ts = market_state["last_spot_ts"]
+        last_book_ts = market_state["last_book_ts"]
+        last_book_source = market_state["last_book_source"]
+        last_kalshi_ts = market_state["last_kalshi_ts"]
+        last_brti_ts = market_state["last_brti_ts"]
+        kalshi_contract = market_state["kalshi_contract"]
+        brti_price = market_state["official_brti_price"]
+        current_brti_status = market_state["brti_status"]
+
         def status_for(ts):
             if not ts:
                 return "UNAVAILABLE", None
@@ -1619,31 +1824,44 @@ class MarketDataHub:
                 return "STALE", age
             return "LIVE", age
 
-        spot_status, spot_age = status_for(self.last_spot_ts)
-        if spot_status == "LIVE" and self.active_spot_source != "BINANCE_SPOT":
+        spot_status, spot_age = status_for(last_spot_ts)
+        if spot_status == "LIVE" and active_spot_source != "BINANCE_SPOT":
             spot_status = "FALLBACK"
-        book_status, book_age = status_for(self.last_book_ts)
-        if book_status in ("LIVE", "FALLBACK") and self.active_spot_source and self.last_book_source != self.active_spot_source:
+        spot_diagnostics = self._spot_diagnostics_snapshot()
+        trade_integrity = {
+            "trade_stream_source": market_state["trade_stream_source"],
+            "trade_stream_connected_since_ts": market_state["trade_stream_connected_since_ts"],
+            "trade_stream_integrity_ok": market_state["trade_stream_integrity_ok"],
+            "active_spot_source_since_ts": market_state["active_spot_source_since_ts"],
+        }
+        book_levels = {
+            "bid_levels": len(market_state["bids"]),
+            "ask_levels": len(market_state["asks"]),
+            "book_source": last_book_source,
+            "active_spot_source": active_spot_source,
+        }
+        book_status, book_age = status_for(last_book_ts)
+        if book_status in ("LIVE", "FALLBACK") and active_spot_source and last_book_source != active_spot_source:
             book_status = "SOURCE_MISMATCH"
-        kalshi_status, kalshi_age = status_for(self.last_kalshi_ts)
-        ws_heartbeat_age = safe_age_seconds(self.last_kalshi_ws_heartbeat_ts, now)
-        if kalshi_status == "LIVE" and (self.kalshi_contract is None or self.kalshi_contract.close_timestamp <= now):
+        kalshi_status, kalshi_age = status_for(last_kalshi_ts)
+        ws_heartbeat_age = safe_age_seconds(market_state["last_kalshi_ws_heartbeat_ts"], now)
+        if kalshi_status == "LIVE" and (kalshi_contract is None or kalshi_contract.close_timestamp <= now):
             kalshi_status = "UNAVAILABLE"
-        brti_status, brti_age = status_for(self.last_brti_ts)
-        if self.brti_status == "UNAVAILABLE" or self.official_brti_price is None or not self.last_brti_ts:
+        brti_status, brti_age = status_for(last_brti_ts)
+        if current_brti_status == "UNAVAILABLE" or brti_price is None or not last_brti_ts:
             brti_status = "UNAVAILABLE"
-        elif brti_status == "LIVE" and self.brti_status != "LIVE":
-            brti_status = self.brti_status
+        elif brti_status == "LIVE" and current_brti_status != "LIVE":
+            brti_status = current_brti_status
 
         brti_detail = self.brti_detail
         if self.brti_rest_detail:
             brti_detail += f"; REST latest-values fallback: {self.brti_rest_detail}"
         if "reconnect" in brti_detail.lower() or "waiting for first tick" in brti_detail.lower():
-            if self.last_brti_ts > 0 and self.official_brti_price is not None:
-                cached_age = safe_age_seconds(self.last_brti_ts, now)
+            if last_brti_ts > 0 and brti_price is not None:
+                cached_age = safe_age_seconds(last_brti_ts, now)
                 if cached_age is not None:
                     brti_detail += (
-                        f"; cached official BRTI value={self.official_brti_price:.2f}; "
+                        f"; cached official BRTI value={brti_price:.2f}; "
                         f"last tick age={cached_age:.2f}s (not a new tick)"
                     )
             else:
@@ -1651,8 +1869,9 @@ class MarketDataHub:
 
         kalshi_ws_runtime = self._feed_runtime.get("Kalshi Ticker WebSocket Worker", {})
         kalshi_diagnostics = {
-            "active_contract_ticker": self.kalshi_contract.ticker if self.kalshi_contract else None,
-            "contract_refresh_age_seconds": round(now - self.last_kalshi_contract_ts, 2) if self.last_kalshi_contract_ts > 0 else None,
+            "active_contract_ticker": kalshi_contract.ticker if kalshi_contract else None,
+            "contract_refresh_age_seconds": round(now - market_state["last_kalshi_contract_ts"], 2)
+            if market_state["last_kalshi_contract_ts"] > 0 else None,
             "quote_snapshot_age_seconds": round(kalshi_age, 2) if kalshi_age is not None else None,
             "quote_snapshot_fresh": kalshi_status == "LIVE",
             "ticker_websocket_worker_state": kalshi_ws_runtime.get("state", "STOPPED"),
@@ -1672,7 +1891,7 @@ class MarketDataHub:
             entitlement_state = "SUBSCRIPTION_REJECTED"
         elif self._private_key is None or not settings.kalshi_key_id:
             entitlement_state = "NOT_CONFIGURED"
-        elif self.brti_status == "LIVE":
+        elif current_brti_status == "LIVE":
             entitlement_state = "AVAILABLE"
         else:
             entitlement_state = "UNCONFIRMED"
@@ -1697,16 +1916,44 @@ class MarketDataHub:
             "rest_restart_count": int(brti_rest_runtime.get("restart_count", 0)),
             "rest_last_error": brti_rest_runtime.get("last_error"),
             "rest_detail": self.brti_rest_detail,
-            "last_official_tick_epoch": self.last_brti_ts or None,
+            "last_official_tick_epoch": last_brti_ts or None,
             "last_official_tick_age_seconds": round(brti_age, 2) if brti_age is not None else None,
-            "official_tick_fresh": brti_status == "LIVE" and self.brti_status == "LIVE",
+            "official_tick_fresh": brti_status == "LIVE" and current_brti_status == "LIVE",
             "auth_configured": bool(settings.kalshi_key_id and self._private_key is not None),
         }
         statuses = [
-            FeedStatus(name="Primary Spot Feed", status=spot_status, last_updated_iso=iso_now(self.last_spot_ts) if self.last_spot_ts > 0 else None, age_seconds=round(spot_age, 2) if spot_age is not None else None, detail=self.active_spot_source),
-            FeedStatus(name="Order Book Depth", status=book_status, last_updated_iso=iso_now(self.last_book_ts) if self.last_book_ts > 0 else None, age_seconds=round(book_age, 2) if book_age is not None else None, detail=f"{len(self.bids)} bid / {len(self.asks)} ask levels; source={self.last_book_source}"),
-            FeedStatus(name="Kalshi KXBTC15M", status=kalshi_status, last_updated_iso=iso_now(self.last_kalshi_ts) if self.last_kalshi_ts > 0 else None, age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None, detail=(self.kalshi_status_detail + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago" if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else "")), diagnostics=kalshi_diagnostics),
-            FeedStatus(name="CF Benchmarks BRTI", status=brti_status, last_updated_iso=iso_now(self.last_brti_ts) if self.last_brti_ts > 0 else None, age_seconds=round(brti_age, 2) if brti_age is not None else None, detail=brti_detail, diagnostics=brti_diagnostics),
+            FeedStatus(
+                name="Primary Spot Feed", status=spot_status,
+                last_updated_iso=iso_now(last_spot_ts) if last_spot_ts > 0 else None,
+                age_seconds=round(spot_age, 2) if spot_age is not None else None,
+                detail=f"{active_spot_source}; trade stream={trade_integrity['trade_stream_source']}; integrity={'VERIFIED' if trade_integrity['trade_stream_integrity_ok'] else 'UNVERIFIED'}",
+                diagnostics={**spot_diagnostics, **trade_integrity},
+            ),
+            FeedStatus(
+                name="Order Book Depth", status=book_status,
+                last_updated_iso=iso_now(last_book_ts) if last_book_ts > 0 else None,
+                age_seconds=round(book_age, 2) if book_age is not None else None,
+                detail=f"{book_levels['bid_levels']} bid / {book_levels['ask_levels']} ask levels; source={book_levels['book_source']}",
+                diagnostics=book_levels,
+            ),
+            FeedStatus(
+                name="Kalshi KXBTC15M", status=kalshi_status,
+                last_updated_iso=iso_now(last_kalshi_ts) if last_kalshi_ts > 0 else None,
+                age_seconds=round(kalshi_age, 2) if kalshi_age is not None else None,
+                detail=(
+                    self.kalshi_status_detail
+                    + (f"; WebSocket heartbeat {ws_heartbeat_age:.1f}s ago"
+                       if ws_heartbeat_age is not None and ws_heartbeat_age <= 25.0 else "")
+                ),
+                diagnostics=kalshi_diagnostics,
+            ),
+            FeedStatus(
+                name="CF Benchmarks BRTI", status=brti_status,
+                last_updated_iso=iso_now(last_brti_ts) if last_brti_ts > 0 else None,
+                age_seconds=round(brti_age, 2) if brti_age is not None else None,
+                detail=brti_detail,
+                diagnostics=brti_diagnostics,
+            ),
         ]
         for name, runtime in self._feed_runtime.items():
             if runtime.get("restart_count", 0) or runtime.get("state") not in (None, "STOPPED"):
@@ -1719,5 +1966,9 @@ class MarketDataHub:
                 detail += f"; restarts={runtime.get('restart_count', 0)}"
                 if runtime.get("last_error"):
                     detail += f"; last_error={runtime['last_error']}"
-                statuses.append(FeedStatus(name=name, status=runtime.get("state", "STOPPED"), last_updated_iso=None, age_seconds=None, detail=detail))
+                statuses.append(FeedStatus(
+                    name=name, status=runtime.get("state", "STOPPED"),
+                    last_updated_iso=None, age_seconds=None, detail=detail,
+                    diagnostics=spot_diagnostics if name == "Spot Feed Worker" else {},
+                ))
         return statuses

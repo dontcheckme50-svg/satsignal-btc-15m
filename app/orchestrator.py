@@ -3,6 +3,7 @@ from threading import RLock
 from typing import Callable, List, Optional
 from scipy.stats import norm
 from app.config import settings
+from app.integrity import RuntimeIntegrityGuard
 from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.win_radar import SettlementWinRadarEngine
@@ -1002,15 +1003,34 @@ class PredictorOrchestrator:
     def get_runtime_health(self) -> dict:
         now = time.time()
         cycle_age = None if self.last_cycle_success_ts is None else round(now - self.last_cycle_success_ts, 2)
-        # Worker liveness and market-data readiness are separate: a healthy
-        # loop can still be unable to make an actionable official-contract call.
-        spot_age = safe_age_seconds(self.hub.last_spot_ts, now)
-        book_age = safe_age_seconds(self.hub.last_book_ts, now)
-        kalshi_age = safe_age_seconds(self.hub.last_kalshi_ts, now)
+        # Evaluate health against one atomic market-state snapshot so a source
+        # switch cannot mix an old book with a new spot timestamp.
+        snapshotter = getattr(self.hub, "snapshot_market_state", None)
+        if callable(snapshotter):
+            market_state = snapshotter()
+        else:
+            market_state = {
+                "live_price": getattr(self.hub, "live_price", None),
+                "active_spot_source": getattr(self.hub, "active_spot_source", "NONE"),
+                "last_spot_ts": getattr(self.hub, "last_spot_ts", None),
+                "last_book_ts": getattr(self.hub, "last_book_ts", None),
+                "last_book_source": getattr(self.hub, "last_book_source", None),
+                "bids": list(getattr(self.hub, "bids", []) or []),
+                "asks": list(getattr(self.hub, "asks", []) or []),
+                "last_kalshi_ts": getattr(self.hub, "last_kalshi_ts", None),
+                "last_brti_ts": getattr(self.hub, "last_brti_ts", None),
+                "brti_status": getattr(self.hub, "brti_status", "UNAVAILABLE"),
+                "official_brti_price": getattr(self.hub, "official_brti_price", None),
+                "trade_stream_integrity_ok": getattr(self.hub, "trade_stream_integrity_ok", False),
+            }
+        spot_age = safe_age_seconds(market_state.get("last_spot_ts"), now)
+        book_age = safe_age_seconds(market_state.get("last_book_ts"), now)
+        kalshi_age = safe_age_seconds(market_state.get("last_kalshi_ts"), now)
         spot_fresh = spot_age is not None and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
+        active_spot_source = market_state.get("active_spot_source") or "NONE"
         book_source_matches = bool(
-            self.hub.active_spot_source
-            and self.hub.last_book_source == self.hub.active_spot_source
+            active_spot_source
+            and market_state.get("last_book_source") == active_spot_source
         )
         book_fresh = (
             book_age is not None
@@ -1018,9 +1038,9 @@ class PredictorOrchestrator:
             and book_source_matches
         )
         kalshi_fresh = kalshi_age is not None and 0.0 <= kalshi_age <= 12.0
-        brti_age = safe_age_seconds(getattr(self.hub, "last_brti_ts", None), now)
-        brti_status = getattr(self.hub, "brti_status", "UNAVAILABLE")
-        brti_price = getattr(self.hub, "official_brti_price", None)
+        brti_age = safe_age_seconds(market_state.get("last_brti_ts"), now)
+        brti_status = market_state.get("brti_status", "UNAVAILABLE")
+        brti_price = market_state.get("official_brti_price")
         brti_fresh = (
             brti_status == "LIVE"
             and brti_price is not None
@@ -1038,6 +1058,21 @@ class PredictorOrchestrator:
             spot_fresh and book_fresh and kalshi_fresh
             and brti_fresh and official_contract_active
         )
+        integrity_guard = RuntimeIntegrityGuard.evaluate({
+            "cycle_age_seconds": cycle_age,
+            "last_cycle_error": self.last_cycle_error,
+            "consecutive_cycle_errors": self.consecutive_cycle_errors,
+            "spot_fresh": spot_fresh,
+            "book_fresh": book_fresh,
+            "kalshi_fresh": kalshi_fresh,
+            "brti_fresh": brti_fresh,
+            "official_contract_active": official_contract_active,
+            "book_source_matches": book_source_matches,
+            "active_spot_source": active_spot_source,
+            "trade_stream_integrity_ok": market_state.get("trade_stream_integrity_ok", False),
+            "bid_levels": len(market_state.get("bids") or []),
+            "ask_levels": len(market_state.get("asks") or []),
+        })
         if not self._running:
             health = "STOPPED"
         elif self.last_cycle_success_ts is None:
@@ -1081,6 +1116,7 @@ class PredictorOrchestrator:
             "official_contract_active": official_contract_active,
             "official_brti_status": brti_status,
             "official_brti_fresh": brti_fresh,
+            "integrity_guard": integrity_guard,
             "health": health,
         }
 
