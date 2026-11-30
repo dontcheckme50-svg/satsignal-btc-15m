@@ -461,11 +461,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="ar-rationale">Waiting for aligned 15-second aggressor-flow and price-response history.</div>
       <div class="rationale">Hypothesis snapshots vs verified Kalshi settlement: <span id="ar-scored">Awaiting settlements</span></div>
       <div class="rationale">Confirmed reversal snapshots vs verified Kalshi settlement: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
-      <div class="rationale">Research only. Detection uses actual trades and observed spot-price response; order-book imbalance alone cannot trigger an event. Strength/confidence are heuristic scores, not calibrated probabilities. This component does not change UP/DOWN/WAIT or authorize a trade.</div>
+      <div class="rationale">Radar control uses actual trades and observed price response; order-book imbalance alone cannot trigger a reversal. Kalshi YES probability is shown separately and only a fresh, valid, decisive quote can veto a conflicting UP/DOWN verdict. Provisional leadership, wide spreads, and neutral quotes cannot create a direction. Radar never overrides official BRTI, feed-health, or final-settlement safeguards.</div>
       <div class="kv"><span>Dominant aggressor</span><span id="radar-aggressor">WAIT</span></div>
       <div class="kv"><span>Developing leader (early read)</span><span id="radar-developing-leader">WAIT</span></div>
       <div class="kv"><span>Leadership state / early quality</span><span id="radar-leadership-state">NO CLEAR LEADER</span></div>
       <div class="kv"><span>Confirmed market control</span><span id="radar-control">WAIT</span></div>
+      <div class="kv"><span>Kalshi implied UP (YES) probability</span><span id="radar-kalshi-prob">--</span></div>
+      <div class="kv"><span>Kalshi market read / quote spread</span><span id="radar-kalshi-read">--</span></div>
       <div class="kv"><span>UP / DOWN control score</span><span id="radar-control-scores">--</span></div>
       <div class="kv"><span>Control margin / sample quality</span><span id="radar-control-quality">--</span></div>
       <div class="rationale" id="radar-control-rationale">Waiting for verified trade flow and price response.</div>
@@ -727,6 +729,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("radar-control-quality").textContent =
       (Number(leadership.control_margin || 0) > 0 ? "+" : "") + Number(leadership.control_margin || 0).toFixed(1)
       + " / " + Math.round(Number(leadership.evidence_quality || 0) * 100) + "%";
+    const kalshiYes = leadership.kalshi_yes_probability;
+    document.getElementById("radar-kalshi-prob").textContent =
+      kalshiYes == null ? "--" : (Number(kalshiYes) * 100).toFixed(1) + "% YES / UP";
+    const kalshiSignal = leadership.kalshi_market_signal || "WAIT";
+    const kalshiStatus = leadership.kalshi_market_status || "UNAVAILABLE";
+    const kalshiSpread = leadership.kalshi_quote_spread;
+    const kalshiReadEl = document.getElementById("radar-kalshi-read");
+    kalshiReadEl.textContent = kalshiSignal + " · " + kalshiStatus
+      + (kalshiSpread == null ? "" : " · " + (Number(kalshiSpread) * 100).toFixed(1) + "¢ spread");
+    kalshiReadEl.className = kalshiSignal === "UP" || kalshiSignal === "DOWN"
+      ? "badge sig-" + kalshiSignal : "badge sig-WAIT";
     document.getElementById("radar-control-rationale").textContent =
       leadership.rationale || "Waiting for early trade/price evidence; confirmed control remains separate.";
     const winRadar = d.settlement_win_radar || {};
