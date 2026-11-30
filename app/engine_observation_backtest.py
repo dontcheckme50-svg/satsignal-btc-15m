@@ -447,6 +447,103 @@ def _score_context(rows: list[dict]) -> dict:
     }
 
 
+def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
+    """Compare first A/F directional agreement with first final actionable direction.
+
+    This is a diagnostic only: A/F agreement is not sufficient permission to
+    predict or lock. All source, regime, probability, and safety gates remain
+    owned by the live arbiter.
+    """
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_contract[row["contract_ticker"]].append(row)
+
+    records = []
+    for ticker, contract_rows in by_contract.items():
+        ordered = sorted(contract_rows, key=lambda item: item["epoch_ts"])
+        first_core = None
+        first_final = None
+        for row in ordered:
+            evidence = row["payload"].get("evidence") or {}
+            forecast = row["payload"].get("forecast") or {}
+            final = row["payload"].get("final") or {}
+            if not isinstance(evidence, dict):
+                evidence = {}
+            if not isinstance(forecast, dict):
+                forecast = {}
+            if not isinstance(final, dict):
+                final = {}
+
+            evidence_signal = str(evidence.get("signal") or "").upper()
+            forecast_signal = str(forecast.get("model_signal") or "").upper()
+            if (
+                first_core is None
+                and evidence_signal in ("UP", "DOWN")
+                and evidence_signal == forecast_signal
+            ):
+                first_core = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "signal": evidence_signal,
+                    "correct": evidence_signal == row["actual_outcome"],
+                }
+            final_signal = str(final.get("signal") or "").upper()
+            if first_final is None and final_signal in ("UP", "DOWN"):
+                first_final = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "signal": final_signal,
+                    "correct": final_signal == row["actual_outcome"],
+                }
+        records.append({
+            "contract_ticker": ticker,
+            "actual_outcome": ordered[0]["actual_outcome"],
+            "first_core_agreement": first_core,
+            "first_final_direction": first_final,
+            "core_to_final_delay_seconds": (
+                round(first_final["epoch_ts"] - first_core["epoch_ts"], 1)
+                if first_core is not None and first_final is not None else None
+            ),
+        })
+
+    def summarise(key: str) -> dict:
+        candidates = [item[key] for item in records if item[key] is not None]
+        if not candidates:
+            return {
+                "contracts": 0, "accuracy_pct": None,
+                "mean_seconds_remaining": None,
+            }
+        return {
+            "contracts": len(candidates),
+            "accuracy_pct": round(
+                sum(bool(item["correct"]) for item in candidates) / len(candidates) * 100.0, 2
+            ),
+            "mean_seconds_remaining": round(
+                sum(item["seconds_remaining"] for item in candidates) / len(candidates), 1
+            ),
+        }
+
+    delays = [
+        item["core_to_final_delay_seconds"]
+        for item in records if item["core_to_final_delay_seconds"] is not None
+    ]
+    return {
+        "diagnostic_only": True,
+        "not_a_prediction_or_lock_rule": True,
+        "contract_count": len(records),
+        "first_core_agreement": summarise("first_core_agreement"),
+        "first_final_direction": summarise("first_final_direction"),
+        "contracts_with_both": len(delays),
+        "mean_core_to_final_delay_seconds": round(sum(delays) / len(delays), 1)
+        if delays else None,
+        "contracts": records,
+        "interpretation": (
+            "A/F agreement is an early research milestone only. It does not "
+            "bypass official-feed, regime-confidence, control, arbiter, or lock gates."
+        ),
+    }
+
+
 def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
     """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
 
@@ -550,6 +647,7 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             partition: _score_context(partition_rows)
             for partition, partition_rows in partitions.items()
         },
+        "adaptive_opportunity_diagnostics": _first_opportunity_diagnostics(accepted),
         "checkpoint_metrics": {},
         "context": {
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
