@@ -490,6 +490,8 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         first_agreement_status: dict[str, dict] = {}
         feed_status_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         first_feed_status: dict[str, dict] = {}
+        first_engine_inputs_fresh: dict | None = None
+        first_engine_inputs_blocked: dict | None = None
         for row in ordered:
             payload = row["payload"]
             evidence = payload.get("evidence") or {}
@@ -498,6 +500,9 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             radar = payload.get("radar_leadership") or {}
             final = payload.get("final") or {}
             contract = payload.get("contract") or {}
+            input_eligibility = payload.get("input_eligibility") or {}
+            if not isinstance(input_eligibility, dict):
+                input_eligibility = {}
             if not isinstance(evidence, dict):
                 evidence = {}
             if not isinstance(forecast, dict):
@@ -510,6 +515,37 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                 final = {}
             if not isinstance(contract, dict):
                 contract = {}
+
+            # Only use explicitly persisted gate booleans. Feed labels alone
+            # cannot reconstruct matching-book, official-contract, or BRTI readiness.
+            if input_eligibility and (
+                first_engine_inputs_fresh is None
+                and input_eligibility.get("engine_inputs_fresh") is True
+            ):
+                first_engine_inputs_fresh = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "spot_fresh": input_eligibility.get("spot_fresh"),
+                    "book_fresh": input_eligibility.get("book_fresh"),
+                    "book_source_matches_spot": input_eligibility.get("book_source_matches_spot"),
+                    "official_contract_fresh": input_eligibility.get("official_contract_fresh"),
+                    "official_brti_fresh": input_eligibility.get("official_brti_fresh"),
+                    "research_inputs_fresh": input_eligibility.get("research_inputs_fresh"),
+                }
+            if input_eligibility and (
+                first_engine_inputs_blocked is None
+                and input_eligibility.get("engine_inputs_fresh") is False
+            ):
+                first_engine_inputs_blocked = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "spot_fresh": input_eligibility.get("spot_fresh"),
+                    "book_fresh": input_eligibility.get("book_fresh"),
+                    "book_source_matches_spot": input_eligibility.get("book_source_matches_spot"),
+                    "official_contract_fresh": input_eligibility.get("official_contract_fresh"),
+                    "official_brti_fresh": input_eligibility.get("official_brti_fresh"),
+                    "research_inputs_fresh": input_eligibility.get("research_inputs_fresh"),
+                }
 
             evidence_signal = directional(evidence.get("signal"))
             forecast_signal = directional(forecast.get("model_signal"))
@@ -620,6 +656,8 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                 for name, statuses in sorted(feed_status_counts.items())
             },
             "first_feed_status": first_feed_status,
+            "first_engine_inputs_fresh": first_engine_inputs_fresh,
+            "first_engine_inputs_blocked": first_engine_inputs_blocked,
         }
         for left, right in (
             ("first_core_agreement", "first_final_direction"),
@@ -685,6 +723,16 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             }.items())),
         }
 
+    eligibility_first_seen = {}
+    for key in ("first_engine_inputs_fresh", "first_engine_inputs_blocked"):
+        captures = [item[key] for item in records if item[key] is not None]
+        eligibility_first_seen[key] = {
+            "contracts": len(captures),
+            "mean_seconds_remaining": round(
+                sum(item["seconds_remaining"] for item in captures) / len(captures), 1
+            ) if captures else None,
+        }
+
     delay_keys = (
         "first_core_agreement_to_first_final_direction_delay_seconds",
         "first_official_brti_radar_ready_to_first_final_direction_delay_seconds",
@@ -709,6 +757,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         "delay_summaries": delay_summaries,
         "agreement_status_first_seen": agreement_status_first_seen,
         "feed_status_first_seen": feed_status_first_seen,
+        "input_eligibility_first_seen": eligibility_first_seen,
         "contracts": records,
         "interpretation": (
             "These milestones show when persisted evidence and control states first appeared. "
