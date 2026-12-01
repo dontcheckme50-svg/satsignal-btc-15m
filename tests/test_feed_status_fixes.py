@@ -837,3 +837,18 @@ def test_atomic_market_snapshot_returns_independent_history_copies():
     assert len(hub.snapshot_brti_history()) == 1
     assert not hub.bids
     assert not hub.asks
+
+
+def test_official_brti_history_retains_full_sixty_minute_5hz_window():
+    hub = MarketDataHub()
+
+    assert hub.brti_history.maxlen == 18_000
+
+    start_ts = 1_800_000_000.0
+    for index in range(18_001):
+        hub._record_official_brti_tick(90_000.0 + index, start_ts + index / 5.0)
+
+    history = hub.snapshot_brti_history()
+    assert len(history) == 18_000
+    assert history[0] == (start_ts + 0.2, 90_001.0)
+    assert history[-1] == (start_ts + 3_600.0, 108_000.0)

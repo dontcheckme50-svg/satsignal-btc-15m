@@ -204,6 +204,33 @@ class PredictionLedger:
                     direction_correct INTEGER, brier_score DOUBLE PRECISION, payload_json TEXT NOT NULL,
                     UNIQUE (contract_ticker, observation_bucket)
                 );
+                CREATE TABLE IF NOT EXISTS late_window_strategy_observations (
+                    id BIGSERIAL PRIMARY KEY,
+                    contract_ticker TEXT NOT NULL,
+                    observation_bucket BIGINT NOT NULL,
+                    epoch_ts DOUBLE PRECISION NOT NULL,
+                    seconds_remaining DOUBLE PRECISION NOT NULL,
+                    strike_price DOUBLE PRECISION NOT NULL,
+                    brti_price DOUBLE PRECISION NOT NULL,
+                    up_probability DOUBLE PRECISION NOT NULL,
+                    down_probability DOUBLE PRECISION NOT NULL,
+                    signal TEXT NOT NULL CHECK (signal IN ('UP','DOWN','WAIT')),
+                    status TEXT NOT NULL,
+                    z_score DOUBLE PRECISION,
+                    ask_price DOUBLE PRECISION,
+                    gross_edge_before_fees DOUBLE PRECISION,
+                    settled INTEGER NOT NULL DEFAULT 0,
+                    settlement_source TEXT,
+                    actual_outcome TEXT,
+                    direction_correct INTEGER,
+                    brier_score DOUBLE PRECISION,
+                    payload_json TEXT NOT NULL,
+                    UNIQUE (contract_ticker, observation_bucket)
+                );
+                CREATE INDEX IF NOT EXISTS idx_late_window_contract_epoch
+                    ON late_window_strategy_observations(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_late_window_unsettled
+                    ON late_window_strategy_observations(settled);
                 CREATE TABLE IF NOT EXISTS trades (
                     id BIGSERIAL PRIMARY KEY,
                     mode TEXT NOT NULL,
@@ -741,6 +768,131 @@ class PredictionLedger:
                 result.append(item)
             return result
 
+    def record_late_window_strategy_observation(
+        self, contract_ticker: str, epoch_ts: float, seconds_remaining: float,
+        strike_price: float, brti_price: float, up_probability: float,
+        down_probability: float, signal: str, status: str, z_score: Optional[float],
+        ask_price: Optional[float], gross_edge_before_fees: Optional[float], payload: dict,
+    ) -> int:
+        """Persist a shadow observation once per 10-second bucket."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Late-window strategy requires an official BTC 15-minute contract")
+        if signal not in ("UP", "DOWN", "WAIT"):
+            raise ValueError("Late-window signal must be UP, DOWN, or WAIT")
+        required = (epoch_ts, seconds_remaining, strike_price, brti_price, up_probability, down_probability)
+        if not all(math.isfinite(float(value)) for value in required):
+            raise ValueError("Late-window observation contains a non-finite required value")
+        if float(seconds_remaining) < 0 or float(strike_price) <= 0 or float(brti_price) <= 0:
+            raise ValueError("Late-window observation contains invalid price or time")
+        if not (0 <= float(up_probability) <= 1 and 0 <= float(down_probability) <= 1
+                and abs(float(up_probability) + float(down_probability) - 1.0) <= 0.002):
+            raise ValueError("Late-window probabilities are outside valid bounds")
+        optional_values = (z_score, ask_price, gross_edge_before_fees)
+        for value in optional_values:
+            if value is not None and not math.isfinite(float(value)):
+                raise ValueError("Late-window optional metric is non-finite")
+        bucket = int(float(epoch_ts) // 10.0)
+        encoded = json.dumps(payload, default=lambda value: getattr(value, "value", str(value)), allow_nan=False)
+        with self._connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO late_window_strategy_observations (
+                    contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                    strike_price, brti_price, up_probability, down_probability,
+                    signal, status, z_score, ask_price, gross_edge_before_fees, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING RETURNING id""",
+                (contract_ticker, bucket, float(epoch_ts), float(seconds_remaining),
+                 float(strike_price), float(brti_price), float(up_probability),
+                 float(down_probability), signal, str(status),
+                 float(z_score) if z_score is not None else None,
+                 float(ask_price) if ask_price is not None else None,
+                 float(gross_edge_before_fees) if gross_edge_before_fees is not None else None,
+                 encoded),
+            )
+            row = cur.fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT id FROM late_window_strategy_observations WHERE contract_ticker = ? AND observation_bucket = ?",
+                    (contract_ticker, bucket),
+                ).fetchone()
+            observation_id = int(row["id"])
+
+            # A delayed observation can arrive after settlement reconciliation.
+            # If Kalshi's verified result already exists, grade it immediately;
+            # never use a local proxy or a later spot price for this shadow ledger.
+            verified = conn.execute(
+                """SELECT actual_outcome FROM verified_contract_settlements
+                   WHERE contract_ticker = ? AND settlement_source = 'KALSHI_VERIFIED'
+                     AND actual_outcome IN ('UP', 'DOWN')""",
+                (contract_ticker,),
+            ).fetchone()
+            if verified is not None:
+                actual_outcome = verified["actual_outcome"]
+                observation = conn.execute(
+                    """SELECT signal, up_probability FROM late_window_strategy_observations
+                       WHERE id = ? AND settled = 0""",
+                    (observation_id,),
+                ).fetchone()
+                if observation is not None:
+                    direction_correct = (
+                        None if observation["signal"] == "WAIT"
+                        else int(observation["signal"] == actual_outcome)
+                    )
+                    actual_up = 1.0 if actual_outcome == "UP" else 0.0
+                    brier = (float(observation["up_probability"]) - actual_up) ** 2
+                    conn.execute(
+                        """UPDATE late_window_strategy_observations SET settled = 1,
+                           settlement_source = 'KALSHI_VERIFIED', actual_outcome = ?,
+                           direction_correct = ?, brier_score = ?
+                           WHERE id = ? AND settled = 0""",
+                        (actual_outcome, direction_correct, brier, observation_id),
+                    )
+            return observation_id
+
+    def get_late_window_strategy_history(self, limit: int = 200, contract_ticker: Optional[str] = None) -> List[dict]:
+        limit = max(1, min(int(limit), 5000))
+        with self._connection() as conn:
+            if contract_ticker:
+                rows = conn.execute(
+                    "SELECT * FROM late_window_strategy_observations WHERE contract_ticker = ? ORDER BY epoch_ts DESC LIMIT ?",
+                    (contract_ticker, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM late_window_strategy_observations ORDER BY epoch_ts DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            result.append(item)
+        return result
+
+    def get_late_window_strategy_stats(self) -> dict:
+        """Summarize shadow strategy results using only verified Kalshi settlements."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """SELECT
+                     COUNT(*) AS observations,
+                     COUNT(*) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED') AS verified_observations,
+                     COUNT(*) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED' AND signal IN ('UP','DOWN')) AS directional_calls,
+                     COUNT(direction_correct) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED' AND signal IN ('UP','DOWN')) AS graded_calls,
+                     COALESCE(SUM(direction_correct) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED' AND signal IN ('UP','DOWN')), 0) AS correct_calls,
+                     AVG(brier_score) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED') AS brier_score,
+                     COUNT(*) FILTER (WHERE settled = 0) AS pending_observations
+                   FROM late_window_strategy_observations"""
+            ).fetchone()
+        result = dict(row)
+        correct = int(result.get("correct_calls") or 0)
+        graded = int(result.get("graded_calls") or 0)
+        result["accuracy_pct"] = round(correct / graded * 100.0, 2) if graded else None
+        for key in ("observations", "verified_observations", "directional_calls",
+                    "graded_calls", "correct_calls", "pending_observations"):
+            result[key] = int(result.get(key) or 0)
+        result["grading_source"] = "KALSHI_VERIFIED_ONLY"
+        return result
+
     def record_settlement_win_radar_observation(self, contract_ticker: str, epoch_ts: float,
             seconds_remaining: float, strike_price: float, brti_price: float,
             up_probability: float, down_probability: float, signal: str,
@@ -1223,6 +1375,11 @@ class PredictionLedger:
                         FROM settlement_win_radar_observations
                         WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
                         GROUP BY contract_ticker
+                        UNION ALL
+                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                        FROM late_window_strategy_observations
+                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                        GROUP BY contract_ticker
                    )
                    SELECT contract_ticker, MIN(first_seen) AS first_seen
                    FROM pending
@@ -1321,6 +1478,29 @@ class PredictionLedger:
                     (settlement_source, actual_outcome_for_radar, direction_correct,
                      brier, observation["id"]),
                 )
+
+            # Shadow late-window research is graded only against an
+            # authoritative Kalshi result. Never grade it from a local price proxy.
+            if settlement_source == "KALSHI_VERIFIED" and official_result in ("UP", "DOWN"):
+                late_rows = conn.execute(
+                    """SELECT id, signal, up_probability FROM late_window_strategy_observations
+                       WHERE contract_ticker = ? AND settled = 0""",
+                    (contract_ticker,),
+                ).fetchall()
+                actual_up = 1.0 if official_result == "UP" else 0.0
+                for observation in late_rows:
+                    direction_correct = (
+                        None if observation["signal"] == "WAIT"
+                        else int(observation["signal"] == official_result)
+                    )
+                    brier = (float(observation["up_probability"]) - actual_up) ** 2
+                    conn.execute(
+                        """UPDATE late_window_strategy_observations SET settled = 1,
+                           settlement_source = 'KALSHI_VERIFIED', actual_outcome = ?,
+                           direction_correct = ?, brier_score = ?
+                           WHERE id = ? AND settled = 0""",
+                        (official_result, direction_correct, brier, observation["id"]),
+                    )
 
             checkpoint_rows = conn.execute(
                 """SELECT id, signal, strike_price FROM checkpoint_predictions
