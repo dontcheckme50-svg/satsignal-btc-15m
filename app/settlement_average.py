@@ -88,7 +88,6 @@ def calculate_closing_window(
         if start_ts <= ts < close_ts:
             parsed.append((ts, price))
 
-    parsed.sort(key=lambda row: row[0])
     if not parsed:
         return {
             "status": "INSUFFICIENT_COVERAGE", "average": None,
@@ -97,9 +96,15 @@ def calculate_closing_window(
         }
 
     timestamps = [row[0] for row in parsed]
-    if any(right <= left for left, right in zip(timestamps, timestamps[1:])):
+    if any(right == left for left, right in zip(timestamps, timestamps[1:])):
         return {
-            "status": "DUPLICATE_OR_OUT_OF_ORDER", "average": None,
+            "status": "DUPLICATE_TIMESTAMP", "average": None,
+            "rounded_average": None, "sample_count": len(parsed),
+            "window_start": start_ts, "window_end": close_ts,
+        }
+    if any(right < left for left, right in zip(timestamps, timestamps[1:])):
+        return {
+            "status": "OUT_OF_ORDER_TIMESTAMP", "average": None,
             "rounded_average": None, "sample_count": len(parsed),
             "window_start": start_ts, "window_end": close_ts,
         }
@@ -148,11 +153,17 @@ def calculate_closing_window(
             "window_start": start_ts, "window_end": close_ts,
         }
 
-    average = sum(price for _, price in parsed) / len(parsed)
+    decimal_average = sum(
+        (Decimal(str(price)) for _, price in parsed), Decimal("0")
+    ) / Decimal(len(parsed))
+    average = float(decimal_average)
+    rounded_average = float(
+        decimal_average.quantize(PRICE_QUANTUM, rounding=ROUND_HALF_UP)
+    )
     return {
         "status": "READY",
         "average": average,
-        "rounded_average": round_settlement_price(average),
+        "rounded_average": rounded_average,
         "sample_count": len(parsed),
         "expected_sample_count": expected_count,
         "median_sample_interval_seconds": cadence,
