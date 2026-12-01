@@ -448,63 +448,153 @@ def _score_context(rows: list[dict]) -> dict:
 
 
 def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
-    """Compare first A/F directional agreement with first final actionable direction.
+    """Measure when persisted engine and control milestones first appear.
 
-    This is a diagnostic only: A/F agreement is not sufficient permission to
-    predict or lock. All source, regime, probability, and safety gates remain
-    owned by the live arbiter.
+    This is retrospective instrumentation only. None of these milestones
+    grants permission to predict, lock, or bypass the live arbiter.
     """
     by_contract: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
         by_contract[row["contract_ticker"]].append(row)
 
+    milestone_names = (
+        "first_evidence_direction",
+        "first_forecast_direction",
+        "first_core_agreement",
+        "first_official_brti_radar_ready",
+        "first_confirmed_radar_control",
+        "first_strong_consensus",
+        "first_final_direction",
+    )
     records = []
+
+    def directional(value: Any) -> str | None:
+        signal = str(value or "").upper()
+        return signal if signal in ("UP", "DOWN") else None
+
+    def capture(row: dict, signal: str | None, **extra: Any) -> dict | None:
+        if signal not in ("UP", "DOWN"):
+            return None
+        return {
+            "epoch_ts": row["epoch_ts"],
+            "seconds_remaining": row["seconds_remaining"],
+            "signal": signal,
+            "correct": signal == row["actual_outcome"],
+            **extra,
+        }
+
     for ticker, contract_rows in by_contract.items():
         ordered = sorted(contract_rows, key=lambda item: item["epoch_ts"])
-        first_core = None
-        first_final = None
+        milestones: dict[str, dict | None] = {name: None for name in milestone_names}
+        agreement_status_counts: dict[str, int] = defaultdict(int)
         for row in ordered:
-            evidence = row["payload"].get("evidence") or {}
-            forecast = row["payload"].get("forecast") or {}
-            final = row["payload"].get("final") or {}
+            payload = row["payload"]
+            evidence = payload.get("evidence") or {}
+            forecast = payload.get("forecast") or {}
+            settlement = payload.get("settlement_win_radar") or {}
+            radar = payload.get("radar_leadership") or {}
+            final = payload.get("final") or {}
+            contract = payload.get("contract") or {}
             if not isinstance(evidence, dict):
                 evidence = {}
             if not isinstance(forecast, dict):
                 forecast = {}
+            if not isinstance(settlement, dict):
+                settlement = {}
+            if not isinstance(radar, dict):
+                radar = {}
             if not isinstance(final, dict):
                 final = {}
+            if not isinstance(contract, dict):
+                contract = {}
 
-            evidence_signal = str(evidence.get("signal") or "").upper()
-            forecast_signal = str(forecast.get("model_signal") or "").upper()
+            evidence_signal = directional(evidence.get("signal"))
+            forecast_signal = directional(forecast.get("model_signal"))
+            if milestones["first_evidence_direction"] is None and evidence_signal:
+                milestones["first_evidence_direction"] = capture(row, evidence_signal)
+            if milestones["first_forecast_direction"] is None and forecast_signal:
+                milestones["first_forecast_direction"] = capture(row, forecast_signal)
             if (
-                first_core is None
-                and evidence_signal in ("UP", "DOWN")
+                milestones["first_core_agreement"] is None
+                and evidence_signal is not None
                 and evidence_signal == forecast_signal
             ):
-                first_core = {
-                    "epoch_ts": row["epoch_ts"],
-                    "seconds_remaining": row["seconds_remaining"],
-                    "signal": evidence_signal,
-                    "correct": evidence_signal == row["actual_outcome"],
-                }
-            final_signal = str(final.get("signal") or "").upper()
-            if first_final is None and final_signal in ("UP", "DOWN"):
-                first_final = {
-                    "epoch_ts": row["epoch_ts"],
-                    "seconds_remaining": row["seconds_remaining"],
-                    "signal": final_signal,
-                    "correct": final_signal == row["actual_outcome"],
-                }
-        records.append({
+                milestones["first_core_agreement"] = capture(row, evidence_signal)
+
+            settlement_signal = directional(settlement.get("signal"))
+            settlement_probability = (
+                settlement.get("up_probability") if settlement_signal == "UP"
+                else settlement.get("down_probability") if settlement_signal == "DOWN"
+                else None
+            )
+            contract_strike = contract.get("strike_price")
+            settlement_strike = settlement.get("strike_price")
+            same_strike = (
+                _finite(contract_strike) and _finite(settlement_strike)
+                and math.isclose(float(contract_strike), float(settlement_strike),
+                                 rel_tol=0.0, abs_tol=0.01)
+            )
+            settlement_ready = (
+                settlement.get("status") == "READY"
+                and settlement_signal is not None
+                and _finite(settlement.get("evidence_quality"))
+                and float(settlement["evidence_quality"]) >= 0.60
+                and _finite(settlement_probability)
+                and float(settlement_probability) >= 0.58
+                and same_strike
+                and _finite(settlement.get("brti_price"))
+            )
+            if milestones["first_official_brti_radar_ready"] is None and settlement_ready:
+                milestones["first_official_brti_radar_ready"] = capture(
+                    row, settlement_signal, evidence_quality=float(settlement["evidence_quality"])
+                )
+
+            radar_signal = directional(radar.get("effective_control"))
+            radar_ready = (
+                radar.get("status") == "READY"
+                and radar_signal is not None
+                and radar.get("reversal_confirmed") is True
+                and _finite(radar.get("evidence_quality"))
+            )
+            if milestones["first_confirmed_radar_control"] is None and radar_ready:
+                milestones["first_confirmed_radar_control"] = capture(
+                    row, radar_signal, evidence_quality=float(radar["evidence_quality"])
+                )
+
+            agreement_status = str(final.get("agreement_status") or "UNKNOWN")
+            agreement_status_counts[agreement_status] += 1
+            if (
+                milestones["first_strong_consensus"] is None
+                and agreement_status == "STRONG_CONSENSUS"
+            ):
+                selected = directional(final.get("signal")) or evidence_signal or forecast_signal
+                milestones["first_strong_consensus"] = capture(
+                    row, selected, agreement_status=agreement_status
+                )
+            final_signal = directional(final.get("signal"))
+            if milestones["first_final_direction"] is None and final_signal:
+                milestones["first_final_direction"] = capture(
+                    row, final_signal, agreement_status=agreement_status
+                )
+
+        record = {
             "contract_ticker": ticker,
             "actual_outcome": ordered[0]["actual_outcome"],
-            "first_core_agreement": first_core,
-            "first_final_direction": first_final,
-            "core_to_final_delay_seconds": (
-                round(first_final["epoch_ts"] - first_core["epoch_ts"], 1)
-                if first_core is not None and first_final is not None else None
-            ),
-        })
+            **milestones,
+            "agreement_status_counts": dict(sorted(agreement_status_counts.items())),
+        }
+        for left, right in (
+            ("first_core_agreement", "first_final_direction"),
+            ("first_official_brti_radar_ready", "first_final_direction"),
+            ("first_confirmed_radar_control", "first_final_direction"),
+            ("first_strong_consensus", "first_final_direction"),
+        ):
+            a, b = record[left], record[right]
+            record[f"{left}_to_{right}_delay_seconds"] = (
+                round(b["epoch_ts"] - a["epoch_ts"], 1)
+                if a is not None and b is not None else None
+            )
+        records.append(record)
 
     def summarise(key: str) -> dict:
         candidates = [item[key] for item in records if item[key] is not None]
@@ -523,23 +613,33 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             ),
         }
 
-    delays = [
-        item["core_to_final_delay_seconds"]
-        for item in records if item["core_to_final_delay_seconds"] is not None
-    ]
+    delay_keys = (
+        "first_core_agreement_to_first_final_direction_delay_seconds",
+        "first_official_brti_radar_ready_to_first_final_direction_delay_seconds",
+        "first_confirmed_radar_control_to_first_final_direction_delay_seconds",
+        "first_strong_consensus_to_first_final_direction_delay_seconds",
+    )
+    delay_summaries = {}
+    for key in delay_keys:
+        values = [item[key] for item in records if item[key] is not None]
+        delay_summaries[key] = {
+            "contracts": len(values),
+            "mean_delay_seconds": round(sum(values) / len(values), 1) if values else None,
+        }
+
     return {
         "diagnostic_only": True,
         "not_a_prediction_or_lock_rule": True,
         "contract_count": len(records),
-        "first_core_agreement": summarise("first_core_agreement"),
-        "first_final_direction": summarise("first_final_direction"),
-        "contracts_with_both": len(delays),
-        "mean_core_to_final_delay_seconds": round(sum(delays) / len(delays), 1)
-        if delays else None,
+        "milestones": {
+            name: summarise(name) for name in milestone_names
+        },
+        "delay_summaries": delay_summaries,
         "contracts": records,
         "interpretation": (
-            "A/F agreement is an early research milestone only. It does not "
-            "bypass official-feed, regime-confidence, control, arbiter, or lock gates."
+            "These milestones show when persisted evidence and control states first appeared. "
+            "They do not reconstruct missing ticks, infer unrecorded feed freshness, or bypass "
+            "the live official-contract, BRTI, volatility, confidence, consensus, or lock gates."
         ),
     }
 
