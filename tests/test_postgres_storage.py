@@ -417,6 +417,7 @@ def test_postgres_late_window_shadow_is_persisted_and_graded_only_by_official_re
     history = ledger.get_late_window_strategy_history(10, ticker)
     assert len(history) == 1
     assert history[0]["settled"] == 0
+    assert ticker in ledger.get_unsettled_contract_tickers()
 
     # Proxy/local settlement must not grade the shadow model.
     ledger.settle_contract(
@@ -424,6 +425,7 @@ def test_postgres_late_window_shadow_is_persisted_and_graded_only_by_official_re
         official_result=None, settlement_source="SPOT_CLOSE_PROXY",
     )
     assert ledger.get_late_window_strategy_history(10, ticker)[0]["settled"] == 0
+    assert ticker in ledger.get_unsettled_contract_tickers()
 
     # Only Kalshi's verified outcome is authoritative for this research score.
     ledger.settle_contract(
@@ -436,3 +438,4 @@ def test_postgres_late_window_shadow_is_persisted_and_graded_only_by_official_re
     assert graded["actual_outcome"] == "UP"
     assert graded["direction_correct"] == 1
     assert graded["brier_score"] == pytest.approx((0.82 - 1.0) ** 2)
+    assert ticker not in ledger.get_unsettled_contract_tickers()
