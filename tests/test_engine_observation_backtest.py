@@ -105,6 +105,33 @@ def test_adaptive_opportunity_diagnostics_measure_official_brti_and_control_mile
     assert diagnostics["contracts"][0]["agreement_status_counts"] == {"STRONG_CONSENSUS": 1}
 
 
+def test_adaptive_opportunity_diagnostics_track_first_arbiter_wait_states():
+    blocked = _observation(
+        "KXBTC15M-ADAPTIVE-D", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    blocked["payload"]["final"]["agreement_status"] = "BLOCKED_INPUTS"
+    blocked["payload"]["final"]["rationale"] = "WAIT: Live inputs are stale."
+    consensus = _observation(
+        "KXBTC15M-ADAPTIVE-D", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    consensus["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+
+    report = evaluate_engine_observations([consensus, blocked])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_agreement_status"]["BLOCKED_INPUTS"]["seconds_remaining"] == 700.0
+    assert contract["first_agreement_status"]["STRONG_CONSENSUS"]["seconds_remaining"] == 400.0
+    assert diagnostics["agreement_status_first_seen"]["BLOCKED_INPUTS"] == {
+        "contracts": 1, "mean_seconds_remaining": 700.0,
+    }
+    assert diagnostics["agreement_status_first_seen"]["STRONG_CONSENSUS"] == {
+        "contracts": 1, "mean_seconds_remaining": 400.0,
+    }
+
+
 def test_engine_backtest_uses_only_verified_official_settled_contracts():
     rows = [
         _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
