@@ -1152,6 +1152,34 @@ class MarketDataHub:
             return None
         return number if 0.0 <= number <= 1.0 else None
 
+    @classmethod
+    def _validated_kalshi_market_quotes(cls, market):
+        """Return usable quote fields from a REST market row, or None."""
+        if not isinstance(market, dict):
+            return None
+        fields = ("yes_bid_dollars", "yes_ask_dollars", "no_bid_dollars", "no_ask_dollars")
+        quotes = {}
+        for field in fields:
+            if field not in market or market.get(field) in (None, ""):
+                continue
+            value = cls._quote_dollars(market.get(field))
+            if value is None:
+                return None
+            quotes[field] = value
+        if not quotes:
+            return None
+        if (
+            "yes_bid_dollars" in quotes and "yes_ask_dollars" in quotes
+            and quotes["yes_bid_dollars"] > quotes["yes_ask_dollars"]
+        ):
+            return None
+        if (
+            "no_bid_dollars" in quotes and "no_ask_dollars" in quotes
+            and quotes["no_bid_dollars"] > quotes["no_ask_dollars"]
+        ):
+            return None
+        return quotes
+
     async def _kalshi_market_loop(self) -> None:
         params = {"series_ticker": "KXBTC15M", "status": "open", "limit": 100}
         request_timeout = aiohttp.ClientTimeout(
@@ -1200,14 +1228,32 @@ class MarketDataHub:
                                     active_contract_found = bool(candidates)
                                     with self._history_lock:
                                         self.last_kalshi_contract_ts = now
-                                        self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
                                         if candidates:
                                             close_ts, open_ts, strike, market = min(
                                                 candidates, key=lambda item: item[0]
                                             )
+                                            ticker = market["ticker"]
+                                            previous = self.kalshi_contract
+                                            same_contract = previous is not None and previous.ticker == ticker
+                                            quotes = self._validated_kalshi_market_quotes(market)
+                                            if not same_contract:
+                                                # A quote timestamp belongs to one exact ticker only.
+                                                # Never let the previous contract's quote freshness carry over.
+                                                self.last_kalshi_ts = 0.0
+                                            if quotes:
+                                                self.last_kalshi_ts = now
                                             rem = close_ts - now
+                                            quote_values = {
+                                                field: getattr(previous, field) if same_contract else None
+                                                for field in (
+                                                    "yes_bid_dollars", "yes_ask_dollars",
+                                                    "no_bid_dollars", "no_ask_dollars",
+                                                )
+                                            }
+                                            if quotes:
+                                                quote_values.update(quotes)
                                             self.kalshi_contract = ContractInfo(
-                                                ticker=market["ticker"],
+                                                ticker=ticker,
                                                 strike_price=strike,
                                                 strike_source="KALSHI_OFFICIAL",
                                                 open_timestamp=open_ts,
@@ -1215,10 +1261,7 @@ class MarketDataHub:
                                                 seconds_remaining=rem,
                                                 checkpoint_seconds_remaining=rem % settings.checkpoint_interval_sec,
                                                 is_official_kalshi=True,
-                                                yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
-                                                yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
-                                                no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
-                                                no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
+                                                **quote_values,
                                             )
                                             self.kalshi_status_detail = (
                                                 f"Active official contract: {market['ticker']} via {host}"
