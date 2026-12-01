@@ -1425,8 +1425,9 @@ class FinalDecisionEngine:
         # Evidence and Forecast are the core independent engines. During the
         # configured early window, Engine D must agree with Engine A's family
         # interpretation, but is not counted as a separate directional vote
-        # because both consume the same source families. An early WAIT is
-        # insufficient evidence, not silent approval. Confirmed Radar control
+        # because both consume the same source families. A neutral early read is
+        # not an additional veto once the independent core models agree; a
+        # directional early mismatch still withholds actionability. Confirmed Radar control
         # is a one-way safety gate: it can withhold a conflicting direction,
         # but cannot supply a missing directional vote.
         core_agrees = (
@@ -1434,7 +1435,6 @@ class FinalDecisionEngine:
             and forecast_signal in (Signal.UP, Signal.DOWN)
             and ev.signal == forecast_signal
         )
-        early_required_but_neutral = early.active_window and early.signal == Signal.WAIT
         # Engine D and Engine A consume the same normalized evidence families.
         # D is therefore a consistency check on the family interpretation, not
         # an independent directional vote to count a second time.
@@ -1512,7 +1512,6 @@ class FinalDecisionEngine:
         )
         actionable_consensus = (
             (core_agrees or benchmark_override)
-            and not early_required_but_neutral
             and early_agrees and radar_agrees
             and kalshi_market_agrees and cross_venue_agrees
         )
@@ -1539,7 +1538,12 @@ class FinalDecisionEngine:
                     phrase = ", ".join(supporting[:-1]) + ", and " + supporting[-1]
                 details = [phrase + " agree: " + ev.signal.value + "."]
             if early.active_window:
-                details.append("Early family check aligns: " + early.signal.value + ".")
+                if early.signal == Signal.WAIT:
+                    details.append(
+                        "Early family check is neutral; complete Evidence/Forecast consensus remains subject to all other safety gates."
+                    )
+                else:
+                    details.append("Early family check aligns: " + early.signal.value + ".")
             agreement = "STRONG_CONSENSUS"
         elif has_opposing_votes:
             agreement = "CONFLICTED"
@@ -1556,9 +1560,6 @@ class FinalDecisionEngine:
                 "A confirmed safety control opposes the selected direction; the control withheld actionability."
             ]
             details.extend(control_conflicts)
-        elif early_required_but_neutral:
-            agreement = "INSUFFICIENT_EARLY_EVIDENCE"
-            details = ["Engine D is active but has no directional family reading; the early consistency check is not satisfied."]
         elif early_family_mismatch:
             agreement = "EARLY_FAMILY_MISMATCH"
             details = [

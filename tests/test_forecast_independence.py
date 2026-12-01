@@ -647,7 +647,7 @@ def test_arbiter_never_turns_two_wait_votes_into_a_direction():
     assert final.agreement_status == "INSUFFICIENT_EVIDENCE"
 
 
-def test_early_window_neutral_vote_blocks_actionable_direction():
+def test_early_window_neutral_read_does_not_veto_strong_core_consensus():
     from app.engines import FinalDecisionEngine
     from app.models import MarketRegime, RegimeReport
 
@@ -670,8 +670,8 @@ def test_early_window_neutral_vote_blocks_actionable_direction():
         ev, weakness(), regime, early, c, {}, forecast=forecast, inputs_fresh=True
     )
 
-    assert final.signal == Signal.WAIT
-    assert final.agreement_status == "INSUFFICIENT_EARLY_EVIDENCE"
+    assert final.signal == Signal.UP
+    assert final.agreement_status == "STRONG_CONSENSUS"
 
 
 def test_early_family_mismatch_vetoes_consensus_without_counting_as_independent_vote():
