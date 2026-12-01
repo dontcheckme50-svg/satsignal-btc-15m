@@ -589,3 +589,32 @@ def test_contract_rollover_resets_early_engine_checkpoint_guard(tmp_path):
 
     assert snapshot.contract.ticker == second.ticker
     assert orchestrator._early_checkpoint_recorded_ticker is None
+
+def test_early_engine_checkpoint_is_persisted_through_live_orchestrator_path(tmp_path):
+    ledger = PredictionLedger()
+    now = 1_800_000_000.0
+    contract = _official_contract(
+        "KXBTC15M-EARLY-INTEGRATION", now, remaining=600.0
+    ).model_copy(update={
+        "open_timestamp": now - 300.0,
+        "close_timestamp": now + 600.0,
+    })
+    hub = _ready_hub(contract, now)
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    snapshot = orchestrator.evaluate_once(now=now)
+
+    assert snapshot is not None
+    assert snapshot.contract.ticker == contract.ticker
+    with ledger._connection() as conn:
+        rows = conn.execute(
+            "SELECT contract_ticker, seconds_remaining, signal "
+            "FROM early_engine_checkpoints WHERE contract_ticker = ?",
+            (contract.ticker,),
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["contract_ticker"] == contract.ticker
+    assert rows[0]["seconds_remaining"] == 600.0
+    assert rows[0]["signal"] in {"UP", "DOWN", "WAIT"}
+    assert orchestrator._early_checkpoint_recorded_ticker == contract.ticker
+
