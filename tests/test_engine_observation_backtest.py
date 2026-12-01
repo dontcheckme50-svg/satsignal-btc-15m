@@ -480,3 +480,56 @@ def test_feed_live_labels_do_not_substitute_for_persisted_input_eligibility():
 
     assert contract["first_engine_inputs_fresh"] is None
     assert contract["first_engine_inputs_blocked"] is None
+
+
+def test_adaptive_diagnostics_track_first_transition_of_each_required_input_gate():
+    blocked = _observation(
+        "KXBTC15M-GATE-TIMELINE", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    blocked["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": False,
+        "book_source_matches_spot": False,
+        "official_contract_fresh": False,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": False,
+    }
+    later = _observation(
+        "KXBTC15M-GATE-TIMELINE", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    later["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": True,
+        "book_source_matches_spot": True,
+        "official_contract_fresh": True,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": True,
+    }
+
+    report = evaluate_engine_observations([later, blocked])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["input_gate_first_seen"]["book_fresh"]["false"]["seconds_remaining"] == 700.0
+    assert contract["input_gate_first_seen"]["book_fresh"]["true"]["seconds_remaining"] == 400.0
+    assert contract["input_gate_first_seen"]["official_contract_fresh"]["false"]["seconds_remaining"] == 700.0
+    assert contract["input_gate_first_seen"]["official_contract_fresh"]["true"]["seconds_remaining"] == 400.0
+    assert diagnostics["input_gate_first_seen"]["book_fresh"] == {
+        "false": {"contracts": 1, "mean_seconds_remaining": 700.0},
+        "true": {"contracts": 1, "mean_seconds_remaining": 400.0},
+    }
+
+
+def test_adaptive_diagnostics_with_no_rows_returns_empty_gate_summaries():
+    report = evaluate_engine_observations([])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["contract_count"] == 0
+    assert diagnostics["input_gate_first_seen"]["official_brti_fresh"] == {
+        "false": {"contracts": 0, "mean_seconds_remaining": None},
+        "true": {"contracts": 0, "mean_seconds_remaining": None},
+    }
