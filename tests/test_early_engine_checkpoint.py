@@ -129,3 +129,37 @@ def test_early_engine_checkpoint_is_immutable_and_only_verified_kalshi_grades_it
     assert row["actual_outcome"] == "UP"
     assert row["won"] == 0
     assert row["settlement_source"] == "KALSHI_VERIFIED"
+
+
+
+def test_early_engine_checkpoint_database_failure_is_non_fatal_and_retryable():
+    class FlakyLedger(_CheckpointLedger):
+        def __init__(self):
+            super().__init__()
+            self.fail_once = True
+
+        def record_early_engine_checkpoint(self, **row):
+            if self.fail_once:
+                self.fail_once = False
+                raise RuntimeError("temporary database outage")
+            return super().record_early_engine_checkpoint(**row)
+
+    ledger = FlakyLedger()
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = ledger
+    orchestrator._early_checkpoint_recorded_ticker = None
+    contract = _contract()
+
+    first = orchestrator._maybe_record_early_engine_checkpoint(
+        contract, _report(), inputs_fresh=True, now=900000000.0, record_to_db=True
+    )
+    assert first is None
+    assert orchestrator._early_checkpoint_recorded_ticker is None
+    assert ledger.rows == []
+
+    second = orchestrator._maybe_record_early_engine_checkpoint(
+        contract, _report(), inputs_fresh=True, now=900000001.0, record_to_db=True
+    )
+    assert second == 1
+    assert orchestrator._early_checkpoint_recorded_ticker == contract.ticker
+    assert len(ledger.rows) == 1
