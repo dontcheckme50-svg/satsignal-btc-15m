@@ -616,8 +616,12 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             # or low-quality snapshots cannot look like early detection.
             provisional_signal = directional(radar.get("provisional_leader"))
             provisional_quality = radar.get("provisional_quality")
+            provisional_status = str(radar.get("status") or "UNKNOWN")
+            provisional_state = str(radar.get("leadership_state") or "UNKNOWN")
             if (
                 milestones["first_developing_radar_leader"] is None
+                and provisional_status in ("READY", "EARLY_READ")
+                and provisional_state != "NO_CLEAR_LEADER"
                 and provisional_signal is not None
                 and _finite(provisional_quality)
                 and float(provisional_quality) >= 0.35
