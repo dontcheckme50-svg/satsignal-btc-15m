@@ -50,7 +50,7 @@ def test_duplicate_timestamp_fails_closed():
     rows = _one_hz()
     rows.append(rows[10])
     result = calculate_closing_window(rows, 1600.0)
-    assert result["status"] == "DUPLICATE_OR_OUT_OF_ORDER"
+    assert result["status"] == "DUPLICATE_TIMESTAMP"
     assert result["average"] is None
 
 
@@ -89,3 +89,12 @@ def test_invalid_prices_are_rejected():
         settlement_outcome(float("nan"), 100000.0)
     with pytest.raises(ValueError):
         round_settlement_price(0.0)
+
+
+
+def test_out_of_order_timestamp_fails_closed():
+    rows = _one_hz()
+    rows[20], rows[21] = rows[21], rows[20]
+    result = calculate_closing_window(rows, 1600.0)
+    assert result["status"] == "OUT_OF_ORDER_TIMESTAMP"
+    assert result["average"] is None
