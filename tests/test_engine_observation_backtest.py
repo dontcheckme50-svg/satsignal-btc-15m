@@ -152,6 +152,39 @@ def test_adaptive_opportunity_diagnostics_track_first_arbiter_wait_states():
     }
 
 
+def test_adaptive_diagnostics_report_observed_feed_health_without_inventing_readiness():
+    live = _observation(
+        "KXBTC15M-ADAPTIVE-F", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    live["payload"]["feeds"] = [
+        {"name": "CF_BENCHMARKS_BRTI", "status": "LIVE", "age_seconds": 0.8},
+        {"name": "KALSHI", "status": "STALE", "age_seconds": 18.0},
+    ]
+    later = _observation(
+        "KXBTC15M-ADAPTIVE-F", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    later["payload"]["feeds"] = [
+        {"name": "CF_BENCHMARKS_BRTI", "status": "LIVE", "age_seconds": 0.7},
+        {"name": "KALSHI", "status": "LIVE", "age_seconds": 1.0},
+    ]
+
+    report = evaluate_engine_observations([later, live])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_feed_status"]["CF_BENCHMARKS_BRTI"]["status"] == "LIVE"
+    assert contract["first_feed_status"]["KALSHI"]["status"] == "STALE"
+    assert contract["feed_status_counts"]["KALSHI"] == {"LIVE": 1, "STALE": 1}
+    assert diagnostics["feed_status_first_seen"]["KALSHI"] == {
+        "contracts": 1, "statuses": {"STALE": 1},
+    }
+    # Feed status observations are reported separately; they do not imply
+    # the complete live arbiter input contract was fresh or actionable.
+    assert diagnostics["diagnostic_only"] is True
+
+
 def test_engine_backtest_uses_only_verified_official_settled_contracts():
     rows = [
         _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
