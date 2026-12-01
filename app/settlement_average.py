@@ -96,7 +96,7 @@ def calculate_closing_window(
         }
 
     timestamps = [row[0] for row in parsed]
-    if any(right == left for left, right in zip(timestamps, timestamps[1:])):
+    if len(set(timestamps)) != len(timestamps):
         return {
             "status": "DUPLICATE_TIMESTAMP", "average": None,
             "rounded_average": None, "sample_count": len(parsed),
