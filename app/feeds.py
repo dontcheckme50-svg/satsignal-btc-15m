@@ -1349,10 +1349,17 @@ class MarketDataHub:
                 if value is None:
                     return None
                 quotes[field] = value
-        # Kalshi ticker events may be incremental: accept valid changed
-        # fields, then validate the merged same-contract quote snapshot in
-        # the WebSocket loop before advancing quote freshness.
+        # Kalshi ticker events may be incremental. Validate complete pairs
+        # supplied by this event, but allow a single changed field to be
+        # merged with the prior snapshot for this exact active ticker.
         if not quotes:
+            return None
+        supplied_fields = {key for key, value in quotes.items() if value is not None}
+        has_complete_pair = (
+            {"yes_bid_dollars", "yes_ask_dollars"}.issubset(supplied_fields)
+            or {"no_bid_dollars", "no_ask_dollars"}.issubset(supplied_fields)
+        )
+        if has_complete_pair and cls._validated_kalshi_market_quotes(quotes) is None:
             return None
         return expected_ticker, source_ts, quotes
 
