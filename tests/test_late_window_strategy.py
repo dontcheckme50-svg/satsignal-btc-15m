@@ -75,7 +75,7 @@ def test_outside_entry_window_is_monitoring_not_directional_candidate():
 
 def test_final_minute_tracker_is_explicitly_provisional():
     now = 9990.0
-    history = [(float(ts), 100010.0) for ts in range(9940, 9991)]
+    history = [(float(ts), 100010.0) for ts in range(9940, 9990)]
     report = evaluate_late_window(**_args(
         now=now, official_brti_price=100010.0,
         official_brti_age_seconds=0.1, official_brti_history=history,
