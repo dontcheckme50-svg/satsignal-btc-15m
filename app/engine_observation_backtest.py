@@ -525,8 +525,9 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             # cannot reconstruct matching-book, official-contract, or BRTI readiness.
             for gate_name in input_gate_names:
                 gate_value = input_eligibility.get(gate_name)
-                if isinstance(gate_value, bool) and gate_value not in input_gate_first_seen[gate_name]:
-                    input_gate_first_seen[gate_name][str(gate_value).lower()] = {
+                gate_state = str(gate_value).lower()
+                if isinstance(gate_value, bool) and gate_state not in input_gate_first_seen[gate_name]:
+                    input_gate_first_seen[gate_name][gate_state] = {
                         "epoch_ts": row["epoch_ts"],
                         "seconds_remaining": row["seconds_remaining"],
                     }
