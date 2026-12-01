@@ -850,6 +850,7 @@ async def test_kalshi_contract_refresh_without_quotes_does_not_refresh_quote_clo
         SimpleNamespace(
             kalshi_public_base_url="https://api.elections.kalshi.com/trade-api/v2",
             checkpoint_interval_sec=180,
+            stale_feed_threshold_sec=5.0,
             kalshi_key_id=None,
             kalshi_private_key=None,
             kalshi_private_key_path=None,
