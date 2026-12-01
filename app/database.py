@@ -1180,10 +1180,20 @@ class PredictionLedger:
                          AND contract_ticker LIKE 'KXBTC15M%'
                        GROUP BY contract_ticker
                        UNION ALL
-                       SELECT contract_ticker, MIN(epoch_ts) AS first_seen
-                       FROM prediction_observations
-                       WHERE contract_ticker LIKE 'KXBTC15M%'
-                       GROUP BY contract_ticker
+                       SELECT o.contract_ticker, MIN(o.epoch_ts) AS first_seen
+                       FROM prediction_observations o
+                       WHERE o.contract_ticker LIKE 'KXBTC15M%'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM predictions p
+                             WHERE p.contract_ticker = o.contract_ticker
+                               AND p.is_official_lock = 1
+                               AND p.settled = 1
+                         )
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = o.contract_ticker
+                         )
+                       GROUP BY o.contract_ticker
                        UNION ALL
                        SELECT contract_ticker,
                               COALESCE(
