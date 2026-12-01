@@ -422,17 +422,27 @@ class PredictorOrchestrator:
         window_end = float(settings.early_window_seconds)
         if not max(0.0, window_end - 60.0) <= elapsed <= window_end:
             return None
-        checkpoint_id = self.ledger.record_early_engine_checkpoint(
-            contract_ticker=contract.ticker,
-            timestamp_iso=iso_now(now),
-            epoch_ts=now,
-            seconds_remaining=contract.seconds_remaining,
-            strike_price=contract.strike_price,
-            signal=early.signal.value,
-            confidence=early.confidence,
-            up_prob=early.up_prob,
-            down_prob=early.down_prob,
-        )
+        try:
+            checkpoint_id = self.ledger.record_early_engine_checkpoint(
+                contract_ticker=contract.ticker,
+                timestamp_iso=iso_now(now),
+                epoch_ts=now,
+                seconds_remaining=contract.seconds_remaining,
+                strike_price=contract.strike_price,
+                signal=early.signal.value,
+                confidence=early.confidence,
+                up_prob=early.up_prob,
+                down_prob=early.down_prob,
+            )
+        except Exception:
+            # Research checkpoint persistence must never interrupt the live
+            # prediction cycle. Leave the guard unset so the next fresh cycle
+            # can retry; the database UNIQUE constraint prevents duplicates.
+            logger.exception(
+                "Failed to persist Early Engine checkpoint for %s; will retry",
+                contract.ticker,
+            )
+            return None
         self._early_checkpoint_recorded_ticker = contract.ticker
         return checkpoint_id
 
