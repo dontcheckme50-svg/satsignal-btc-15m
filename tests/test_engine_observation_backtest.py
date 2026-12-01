@@ -105,6 +105,26 @@ def test_adaptive_opportunity_diagnostics_measure_official_brti_and_control_mile
     assert diagnostics["contracts"][0]["agreement_status_counts"] == {"STRONG_CONSENSUS": 1}
 
 
+def test_strong_consensus_wait_does_not_count_until_final_direction():
+    waiting_consensus = _observation(
+        "KXBTC15M-ADAPTIVE-E", 300.0, 1000.0, 700.0,
+        outcome="UP", final_signal="WAIT", forecast_model="UP",
+    )
+    waiting_consensus["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+    directional_consensus = _observation(
+        "KXBTC15M-ADAPTIVE-E", 600.0, 1000.0, 400.0,
+        outcome="UP", final_signal="UP", forecast_model="UP",
+    )
+    directional_consensus["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+
+    report = evaluate_engine_observations([directional_consensus, waiting_consensus])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["milestones"]["first_strong_consensus"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_strong_consensus"]["mean_seconds_remaining"] == 400.0
+    assert diagnostics["contracts"][0]["first_strong_consensus"]["signal"] == "UP"
+
+
 def test_adaptive_opportunity_diagnostics_track_first_arbiter_wait_states():
     blocked = _observation(
         "KXBTC15M-ADAPTIVE-D", 300.0, 1000.0, 700.0,
