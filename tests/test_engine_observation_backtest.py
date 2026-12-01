@@ -569,3 +569,33 @@ def test_adaptive_diagnostics_preserve_first_timestamp_for_repeated_gate_states(
 
     assert gates["book_fresh"]["false"]["seconds_remaining"] == 700.0
     assert gates["book_fresh"]["true"]["seconds_remaining"] == 500.0
+
+
+
+def test_official_brti_radar_milestone_requires_persisted_freshness_gate():
+    stale = _observation(
+        "KXBTC15M-ADAPTIVE-BRTI-FRESHNESS", 300.0, 1000.0, 700.0,
+        outcome="UP", final_signal="WAIT", forecast_model="UP",
+    )
+    stale["payload"]["contract"]["strike_price"] = 100000.0
+    stale["payload"]["settlement_win_radar"] = {
+        "status": "READY", "signal": "UP", "up_probability": 0.80,
+        "down_probability": 0.20, "evidence_quality": 0.90,
+        "brti_price": 100100.0, "strike_price": 100000.0,
+    }
+    stale["payload"]["input_eligibility"] = {"official_brti_fresh": False}
+
+    fresh = _observation(
+        "KXBTC15M-ADAPTIVE-BRTI-FRESHNESS", 600.0, 1000.0, 400.0,
+        outcome="UP", final_signal="UP", forecast_model="UP",
+    )
+    fresh["payload"]["contract"]["strike_price"] = 100000.0
+    fresh["payload"]["settlement_win_radar"] = dict(stale["payload"]["settlement_win_radar"])
+    fresh["payload"]["input_eligibility"] = {"official_brti_fresh": True}
+
+    report = evaluate_engine_observations([fresh, stale])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_official_brti_radar_ready"]["seconds_remaining"] == 400.0
+    assert diagnostics["milestones"]["first_official_brti_radar_ready"]["contracts"] == 1
