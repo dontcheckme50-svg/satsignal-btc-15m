@@ -154,7 +154,7 @@ class MarketDataHub:
         self.official_brti_price: Optional[float] = None
         self.last_brti_ts: float = 0.0
         # Timestamped official BRTI-only history; never populated from spot proxies.
-        self.brti_history: Deque[Tuple[float, float]] = deque(maxlen=12000)
+        self.brti_history: Deque[Tuple[float, float]] = deque(maxlen=18000)  # 60 minutes at the official 5Hz feed rate
         self.brti_status: str = "UNAVAILABLE"
         self.brti_detail: str = "No Kalshi/CFB BRTI entitlement configured"
         self.brti_rest_detail: str = "REST fallback has not attempted a request"
