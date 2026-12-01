@@ -61,6 +61,44 @@ def test_adaptive_opportunity_diagnostics_measure_first_core_agreement_vs_final_
     assert diagnostics["contracts"][0]["first_core_agreement_to_first_final_direction_delay_seconds"] == 300.0
 
 
+def test_adaptive_diagnostics_measure_first_quality_gated_developing_radar_leader():
+    low_quality = _observation(
+        "KXBTC15M-EARLY-RADAR", 200.0, 1000.0, 800.0,
+        outcome="UP", final_signal="WAIT",
+    )
+    low_quality["payload"]["radar_leadership"] = {
+        "status": "EARLY_READ", "provisional_leader": "UP",
+        "provisional_quality": 0.20, "leadership_state": "BUILDING",
+    }
+    developing = _observation(
+        "KXBTC15M-EARLY-RADAR", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="WAIT",
+    )
+    developing["payload"]["radar_leadership"] = {
+        "status": "EARLY_READ", "provisional_leader": "UP",
+        "provisional_quality": 0.80, "leadership_state": "BUILDING",
+    }
+    final = _observation(
+        "KXBTC15M-EARLY-RADAR", 700.0, 1000.0, 300.0,
+        outcome="UP", final_signal="UP",
+    )
+
+    report = evaluate_engine_observations([final, low_quality, developing])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert diagnostics["diagnostic_only"] is True
+    assert diagnostics["not_a_prediction_or_lock_rule"] is True
+    assert diagnostics["milestones"]["first_developing_radar_leader"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_developing_radar_leader"]["mean_seconds_remaining"] == 600.0
+    assert contract["first_developing_radar_leader"]["signal"] == "UP"
+    assert contract["first_developing_radar_leader"]["provisional_quality"] == 0.80
+    assert contract["first_developing_radar_leader_to_first_final_direction_delay_seconds"] == 300.0
+    assert diagnostics["delay_summaries"]["first_developing_radar_leader_to_first_final_direction_delay_seconds"] == {
+        "contracts": 1, "mean_delay_seconds": 300.0,
+    }
+
+
 def test_adaptive_opportunity_diagnostics_do_not_treat_disagreement_as_eligibility():
     row = _observation(
         "KXBTC15M-ADAPTIVE-B", 400.0, 1000.0, 600.0,
