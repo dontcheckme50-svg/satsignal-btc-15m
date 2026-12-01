@@ -10,6 +10,42 @@ from app.feeds import MarketDataHub
 from app.multi_exchange import MultiExchangeReference
 
 
+
+def test_kalshi_websocket_quote_snapshot_requires_a_complete_valid_pair():
+    valid_yes = {
+        "yes_bid_dollars": 0.42,
+        "yes_ask_dollars": 0.47,
+    }
+    valid_no = {
+        "no_bid_dollars": 0.53,
+        "no_ask_dollars": 0.58,
+    }
+    one_sided = {"yes_bid_dollars": 0.42}
+    crossed = {
+        "yes_bid_dollars": 0.49,
+        "yes_ask_dollars": 0.47,
+    }
+
+    assert MarketDataHub._validated_kalshi_market_quotes(valid_yes) == valid_yes
+    assert MarketDataHub._validated_kalshi_market_quotes(valid_no) == valid_no
+    assert MarketDataHub._validated_kalshi_market_quotes(one_sided) is None
+    assert MarketDataHub._validated_kalshi_market_quotes(crossed) is None
+
+
+def test_kalshi_partial_ticker_update_can_complete_existing_contract_snapshot():
+    current = {
+        "yes_bid_dollars": 0.42,
+        "yes_ask_dollars": None,
+        "no_bid_dollars": None,
+        "no_ask_dollars": None,
+    }
+    current.update({"yes_ask_dollars": 0.47})
+
+    assert MarketDataHub._validated_kalshi_market_quotes(current) == {
+        "yes_bid_dollars": 0.42,
+        "yes_ask_dollars": 0.47,
+    }
+
 def test_kalshi_and_brti_websocket_idle_recovery_is_bounded():
     # Detect a silent stream shortly after the five-second freshness gate.
     assert MarketDataHub.KALSHI_TICKER_IDLE_TIMEOUT_SECONDS == 20.0
