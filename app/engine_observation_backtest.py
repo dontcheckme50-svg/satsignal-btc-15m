@@ -467,6 +467,10 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         "first_final_direction",
     )
     records = []
+    input_gate_names = (
+        "spot_fresh", "book_fresh", "book_source_matches_spot",
+        "official_contract_fresh", "official_brti_fresh",
+    )
 
     def directional(value: Any) -> str | None:
         signal = str(value or "").upper()
@@ -493,10 +497,6 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         first_engine_inputs_fresh: dict | None = None
         first_engine_inputs_blocked: dict | None = None
         input_gate_first_seen: dict[str, dict[str, dict]] = defaultdict(dict)
-        input_gate_names = (
-            "spot_fresh", "book_fresh", "book_source_matches_spot",
-            "official_contract_fresh", "official_brti_fresh",
-        )
         for row in ordered:
             payload = row["payload"]
             evidence = payload.get("evidence") or {}
