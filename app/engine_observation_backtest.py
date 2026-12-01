@@ -354,8 +354,12 @@ def _score_radar_diagnostics(rows: list[dict]) -> dict:
         "provisional_leader": _score_diagnostic_component(
             rows, section_name="radar_leadership", signal_key="provisional_leader",
             quality_fn=lambda x: x.get("provisional_quality", 0.0),
-            eligible_fn=lambda x: x.get("status") == "READY"
+            # The 15-second developing read is intentionally published as
+            # EARLY_READ before the longer 30/60-second control window is ready.
+            # Score that diagnostic state too; it remains non-voting.
+            eligible_fn=lambda x: x.get("status") in ("READY", "EARLY_READ")
             and x.get("leadership_state") != "NO_CLEAR_LEADER",
+            min_quality=0.35,
         ),
         "confirmed_control": _score_diagnostic_component(
             rows, section_name="radar_leadership", signal_key="effective_control",
