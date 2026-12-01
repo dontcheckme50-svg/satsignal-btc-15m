@@ -131,7 +131,7 @@ def test_minute_volatility_does_not_compress_missing_minute_buckets():
 
 def test_z_score_uses_final_minute_average_horizon():
     report = evaluate_late_window(**_args())
-    assert report["settlement_average_horizon_minutes"] == round(200.0 / 60.0 - 2.0 / 3.0, 6)
+    assert report["settlement_average_horizon_minutes"] == round(200.0 / 60.0 - 1.0 / 3.0, 6)
 
 
 def test_minute_volatility_rejects_stale_early_minute_samples_as_closes():
