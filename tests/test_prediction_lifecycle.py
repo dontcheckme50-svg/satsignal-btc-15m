@@ -563,3 +563,30 @@ def test_future_dated_market_feed_timestamps_are_not_treated_as_fresh():
     assert snapshot.final.signal == Signal.WAIT
     assert snapshot.engines.engine_e_final["input_health"]["fresh"] is False
     assert snapshot.engines.engine_f_forecast["status"] == "BLOCKED_STALE_INPUT"
+
+def test_contract_rollover_resets_early_engine_checkpoint_guard(tmp_path):
+    ledger = PredictionLedger()
+    now = 1_800_000_000.0
+    first = _official_contract("KXBTC15M-EARLY-GUARD-OLD", now)
+    hub = _ready_hub(first, now)
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    orchestrator.evaluate_once(now=now)
+    # Simulate a successfully captured first-contract checkpoint. The next
+    # official contract must be eligible for its own independent capture.
+    orchestrator._early_checkpoint_recorded_ticker = first.ticker
+
+    next_now = now + 1.0
+    second = _official_contract("KXBTC15M-EARLY-GUARD-NEW", next_now)
+    hub.kalshi_contract = second
+    hub.last_kalshi_ts = next_now
+    hub.last_spot_ts = next_now
+    hub.last_book_ts = next_now
+    hub.last_brti_ts = next_now
+    hub.live_price = 90100.0
+
+    snapshot = orchestrator.evaluate_once(now=next_now)
+
+    assert snapshot.contract.ticker == second.ticker
+    assert orchestrator._early_checkpoint_recorded_ticker is None
+
