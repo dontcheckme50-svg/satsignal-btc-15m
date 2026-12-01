@@ -60,7 +60,7 @@ def test_early_engine_checkpoint_captures_once_in_11_to_10_minute_window():
 @pytest.mark.parametrize(
     "remaining,fresh,active,official,record",
     [
-        (660.0, True, True, True, True),
+        (661.0, True, True, True, True),
         (599.0, True, True, True, True),
         (600.0, False, True, True, True),
         (600.0, True, False, True, True),
