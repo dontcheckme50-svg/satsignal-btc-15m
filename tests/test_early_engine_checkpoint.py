@@ -91,7 +91,7 @@ def test_early_engine_checkpoint_is_immutable_and_only_verified_kalshi_grades_it
     args = dict(
         contract_ticker=ticker,
         timestamp_iso="2026-12-01 12:05:00 UTC",
-        epoch_ts=1796145900.0,
+        epoch_ts=1796126700.0,
         seconds_remaining=600.0,
         strike_price=100000.0,
         signal="DOWN",
