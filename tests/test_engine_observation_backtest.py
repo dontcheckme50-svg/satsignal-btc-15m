@@ -533,3 +533,33 @@ def test_adaptive_diagnostics_with_no_rows_returns_empty_gate_summaries():
         "false": {"contracts": 0, "mean_seconds_remaining": None},
         "true": {"contracts": 0, "mean_seconds_remaining": None},
     }
+
+def test_adaptive_diagnostics_preserve_first_timestamp_for_repeated_gate_states():
+    snapshots = []
+    for epoch, remaining, book_fresh in (
+        (300.0, 700.0, False),
+        (400.0, 600.0, False),
+        (500.0, 500.0, True),
+        (600.0, 400.0, True),
+    ):
+        row = _observation(
+            "KXBTC15M-GATE-FIRST-SEEN", epoch, 1000.0, remaining,
+            final_signal="WAIT", forecast_model="UP",
+        )
+        row["payload"]["input_eligibility"] = {
+            "spot_fresh": True,
+            "book_fresh": book_fresh,
+            "book_source_matches_spot": True,
+            "official_contract_fresh": True,
+            "official_brti_fresh": True,
+            "research_inputs_fresh": True,
+            "engine_inputs_fresh": False,
+        }
+        snapshots.append(row)
+
+    report = evaluate_engine_observations(snapshots)
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    gates = diagnostics["contracts"][0]["input_gate_first_seen"]
+
+    assert gates["book_fresh"]["false"]["seconds_remaining"] == 700.0
+    assert gates["book_fresh"]["true"]["seconds_remaining"] == 500.0
