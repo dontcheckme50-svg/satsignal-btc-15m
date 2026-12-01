@@ -1434,7 +1434,6 @@ class FinalDecisionEngine:
             and forecast_signal in (Signal.UP, Signal.DOWN)
             and ev.signal == forecast_signal
         )
-        early_required_but_neutral = early.active_window and early.signal == Signal.WAIT
         # Engine D and Engine A consume the same normalized evidence families.
         # D is therefore a consistency check on the family interpretation, not
         # an independent directional vote to count a second time.
@@ -1512,7 +1511,6 @@ class FinalDecisionEngine:
         )
         actionable_consensus = (
             (core_agrees or benchmark_override)
-            and not early_required_but_neutral
             and early_agrees and radar_agrees
             and kalshi_market_agrees and cross_venue_agrees
         )
