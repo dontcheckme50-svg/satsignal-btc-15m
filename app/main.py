@@ -197,6 +197,33 @@ async def get_settlement_win_radar_history(limit: int = 100, contract_ticker: Op
     return {"observations": rows, "count": len(rows)}
 
 
+@app.get("/api/late-window")
+async def get_late_window_strategy():
+    """Current shadow-only late-window assessment for the active contract."""
+    if orchestrator.latest_snapshot is None:
+        return {"status": "warming_up", "late_window_strategy": None}
+    snap = orchestrator.latest_snapshot
+    return {
+        "contract_ticker": snap.contract.ticker,
+        "seconds_remaining": snap.contract.seconds_remaining,
+        "late_window_strategy": snap.late_window_strategy,
+        "mode": "SHADOW_ONLY",
+    }
+
+
+@app.get("/api/late-window/history")
+async def get_late_window_strategy_history(limit: int = 100, contract_ticker: Optional[str] = None):
+    rows = await asyncio.to_thread(
+        ledger.get_late_window_strategy_history, limit, contract_ticker
+    )
+    return {"observations": rows, "count": len(rows), "grading_source": "KALSHI_VERIFIED_ONLY"}
+
+
+@app.get("/api/late-window/stats")
+async def get_late_window_strategy_stats():
+    return await asyncio.to_thread(ledger.get_late_window_strategy_stats)
+
+
 @app.get("/api/forecast")
 async def get_forecast():
     if orchestrator.latest_snapshot is None:
