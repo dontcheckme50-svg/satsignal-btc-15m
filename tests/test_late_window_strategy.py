@@ -7,8 +7,9 @@ def _history(now=10000.0, strike=100000.0):
     rows = []
     # One minute close observations over the prior hour, with small alternating
     # returns so the measured sigma is positive and history is fully populated.
+    first_minute_start = math.floor((now - 3600) / 60.0) * 60.0
     for minute in range(60):
-        ts = now - 3600 + minute * 60 + 59
+        ts = first_minute_start + minute * 60 + 59
         price = strike * (1.0 + (0.0002 if minute % 2 else -0.0002))
         rows.append((ts, price))
     return rows
@@ -116,8 +117,9 @@ def test_minute_volatility_does_not_compress_missing_minute_buckets():
     from app.late_window_strategy import _minute_returns
 
     now = 10000.0
+    first_minute_start = math.floor((now - 3600) / 60.0) * 60.0
     rows = [
-        (float(now - 3600 + minute * 60 + 59), 100000.0 + minute * 10)
+        (float(first_minute_start + minute * 60 + 59), 100000.0 + minute * 10)
         for minute in range(60) if minute != 30
     ]
     returns = _minute_returns(rows, now)
