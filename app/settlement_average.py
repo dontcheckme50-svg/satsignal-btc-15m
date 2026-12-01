@@ -109,53 +109,55 @@ def calculate_closing_window(
             "window_start": start_ts, "window_end": close_ts,
         }
 
-    intervals = [right - left for left, right in zip(timestamps, timestamps[1:])]
-    if not intervals:
+    # KXBTC15M's rule specifies sixty one-second BRTI values. Do not
+    # average all 5Hz transport updates: those are a separate, higher-rate
+    # stream and are not interchangeable with the 60 one-second samples.
+    if len(parsed) != 60:
         return {
-            "status": "INSUFFICIENT_COVERAGE", "average": None,
+            "status": "UNEXPECTED_SAMPLE_COUNT", "average": None,
+            "rounded_average": None, "sample_count": len(parsed),
+            "expected_sample_count": 60,
+            "window_start": start_ts, "window_end": close_ts,
+        }
+
+    if abs(close_ts - round(close_ts)) > 1e-6:
+        return {
+            "status": "NON_WHOLE_SECOND_CLOSE", "average": None,
             "rounded_average": None, "sample_count": len(parsed),
             "window_start": start_ts, "window_end": close_ts,
         }
 
-    cadence = median(intervals)
-    if (
-        not math.isfinite(cadence)
-        or cadence <= 0
-        or cadence > MAX_SUPPORTED_SAMPLE_INTERVAL_SECONDS
-    ):
-        return {
-            "status": "UNSUPPORTED_OR_MIXED_CADENCE", "average": None,
-            "rounded_average": None, "sample_count": len(parsed),
-            "median_sample_interval_seconds": cadence,
-            "window_start": start_ts, "window_end": close_ts,
-        }
+    expected_seconds = set(range(int(round(start_ts)), int(round(close_ts))))
+    observed_by_second = {}
+    for ts, price in parsed:
+        second = int(round(ts))
+        if abs(ts - second) > 0.25:
+            return {
+                "status": "NOT_ONE_SECOND_SAMPLED", "average": None,
+                "rounded_average": None, "sample_count": len(parsed),
+                "window_start": start_ts, "window_end": close_ts,
+            }
+        if second not in expected_seconds or second in observed_by_second:
+            return {
+                "status": "DUPLICATE_OR_OUTSIDE_SECOND_BUCKET", "average": None,
+                "rounded_average": None, "sample_count": len(parsed),
+                "window_start": start_ts, "window_end": close_ts,
+            }
+        observed_by_second[second] = price
 
-    max_gap = max(intervals)
-    expected_count = int(round(WINDOW_SECONDS / cadence))
-    minimum_count = max(2, int(math.ceil(expected_count * MIN_EXPECTED_SAMPLE_COVERAGE)))
-    covered_span = timestamps[-1] - timestamps[0]
-    edge_tolerance = max(cadence * 1.5, 0.25)
-    if (
-        len(parsed) != expected_count
-        or len(parsed) < minimum_count
-        or covered_span < MIN_WINDOW_COVERAGE_SECONDS
-        or timestamps[0] > start_ts + edge_tolerance
-        or timestamps[-1] < close_ts - edge_tolerance
-        or max_gap > cadence * MAX_GAP_MULTIPLIER
-    ):
+    if set(observed_by_second) != expected_seconds:
         return {
             "status": "INCOMPLETE_OR_GAPPED_WINDOW", "average": None,
             "rounded_average": None, "sample_count": len(parsed),
-            "expected_sample_count": expected_count,
-            "median_sample_interval_seconds": cadence,
-            "max_gap_seconds": max_gap,
-            "covered_span_seconds": covered_span,
+            "expected_sample_count": 60,
+            "missing_seconds": sorted(expected_seconds - set(observed_by_second)),
             "window_start": start_ts, "window_end": close_ts,
         }
 
+    ordered_prices = [observed_by_second[second] for second in sorted(expected_seconds)]
     decimal_average = sum(
-        (Decimal(str(price)) for _, price in parsed), Decimal("0")
-    ) / Decimal(len(parsed))
+        (Decimal(str(price)) for price in ordered_prices), Decimal("0")
+    ) / Decimal(len(ordered_prices))
     average = float(decimal_average)
     rounded_average = float(
         decimal_average.quantize(PRICE_QUANTUM, rounding=ROUND_HALF_UP)
