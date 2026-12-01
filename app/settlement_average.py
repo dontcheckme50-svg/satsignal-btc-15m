@@ -56,12 +56,12 @@ def calculate_closing_window(
 ) -> dict:
     """Calculate a strict 60-second BRTI sample mean ending at close_timestamp.
 
-    The half-open interval is [close_timestamp - 60, close_timestamp). The
-    requires exactly one official BRTI value in each of the 60 one-second
+    The half-open interval is [close_timestamp - 60, close_timestamp).
+    Exactly one official BRTI value is required in each of the 60 one-second
     buckets. The 5Hz transport stream is not averaged as though its five
     updates per second were five settlement seconds. A missing or duplicate
-    second makes the result unavailable. No stale-value
-    carry-forward, interpolation, spot proxy, or synthetic value is permitted.
+    second makes the result unavailable. No stale-value carry-forward,
+    interpolation, spot proxy, or synthetic value is permitted.
 
     This is a local diagnostic calculation; Kalshi's verified expiration_value
     remains authoritative for official grading.
