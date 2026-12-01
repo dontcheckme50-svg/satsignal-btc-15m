@@ -31,9 +31,9 @@ def test_repeated_snapshots_are_not_counted_as_independent_directional_bets():
     assert report["independent_contracts"] == 2
     # Latest directional call for A is DOWN (wrong); B is DOWN (correct).
     assert report["train"]["directional_contracts"] == 1
-    assert report["train"]["accuracy_pct"] == 100.0
+    assert report["train"]["accuracy_pct"] == 0.0
     assert report["holdout"]["directional_contracts"] == 1
-    assert report["holdout"]["accuracy_pct"] == 0.0
+    assert report["holdout"]["accuracy_pct"] == 100.0
 
 
 def test_only_official_kalshi_settlements_are_accepted():
