@@ -810,13 +810,44 @@ class PredictionLedger:
                  encoded),
             )
             row = cur.fetchone()
-            if row is not None:
-                return int(row["id"])
-            row = conn.execute(
-                "SELECT id FROM late_window_strategy_observations WHERE contract_ticker = ? AND observation_bucket = ?",
-                (contract_ticker, bucket),
+            if row is None:
+                row = conn.execute(
+                    "SELECT id FROM late_window_strategy_observations WHERE contract_ticker = ? AND observation_bucket = ?",
+                    (contract_ticker, bucket),
+                ).fetchone()
+            observation_id = int(row["id"])
+
+            # A delayed observation can arrive after settlement reconciliation.
+            # If Kalshi's verified result already exists, grade it immediately;
+            # never use a local proxy or a later spot price for this shadow ledger.
+            verified = conn.execute(
+                """SELECT actual_outcome FROM verified_contract_settlements
+                   WHERE contract_ticker = ? AND settlement_source = 'KALSHI_VERIFIED'
+                     AND actual_outcome IN ('UP', 'DOWN')""",
+                (contract_ticker,),
             ).fetchone()
-            return int(row["id"])
+            if verified is not None:
+                actual_outcome = verified["actual_outcome"]
+                observation = conn.execute(
+                    """SELECT signal, up_probability FROM late_window_strategy_observations
+                       WHERE id = ? AND settled = 0""",
+                    (observation_id,),
+                ).fetchone()
+                if observation is not None:
+                    direction_correct = (
+                        None if observation["signal"] == "WAIT"
+                        else int(observation["signal"] == actual_outcome)
+                    )
+                    actual_up = 1.0 if actual_outcome == "UP" else 0.0
+                    brier = (float(observation["up_probability"]) - actual_up) ** 2
+                    conn.execute(
+                        """UPDATE late_window_strategy_observations SET settled = 1,
+                           settlement_source = 'KALSHI_VERIFIED', actual_outcome = ?,
+                           direction_correct = ?, brier_score = ?
+                           WHERE id = ? AND settled = 0""",
+                        (actual_outcome, direction_correct, brier, observation_id),
+                    )
+            return observation_id
 
     def get_late_window_strategy_history(self, limit: int = 200, contract_ticker: Optional[str] = None) -> List[dict]:
         limit = max(1, min(int(limit), 5000))
