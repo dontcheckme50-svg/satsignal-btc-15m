@@ -1452,10 +1452,19 @@ class MarketDataHub:
                                         updates = current.model_dump()
                                         updates.update(quotes)
                                         self.kalshi_contract = ContractInfo(**updates)
-                                        self.last_kalshi_ts = source_ts
-                                        self.kalshi_status_detail = (
-                                            f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
-                                        )
+                                        # A ticker event may contain only one side. That is a valid
+                                        # incremental update, but it must not make a new contract's
+                                        # incomplete quote snapshot look fresh/actionable.
+                                        if self._validated_kalshi_market_quotes(updates) is not None:
+                                            self.last_kalshi_ts = source_ts
+                                            self.kalshi_status_detail = (
+                                                f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
+                                            )
+                                        else:
+                                            self.kalshi_status_detail = (
+                                                f"Active official contract: {contract.ticker}; "
+                                                "ticker update received but no complete valid quote pair yet"
+                                            )
                                     last_tick_mono = asyncio.get_running_loop().time()
                                     backoff_seconds = 1.0
                                 elif frame.type == aiohttp.WSMsgType.ERROR:
