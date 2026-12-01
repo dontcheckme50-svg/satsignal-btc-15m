@@ -70,6 +70,14 @@ def test_adaptive_diagnostics_measure_first_quality_gated_developing_radar_leade
         "status": "EARLY_READ", "provisional_leader": "UP",
         "provisional_quality": 0.20, "leadership_state": "BUILDING",
     }
+    blocked_high_quality = _observation(
+        "KXBTC15M-EARLY-RADAR", 300.0, 1000.0, 700.0,
+        outcome="UP", final_signal="WAIT",
+    )
+    blocked_high_quality["payload"]["radar_leadership"] = {
+        "status": "INSUFFICIENT_HISTORY", "provisional_leader": "UP",
+        "provisional_quality": 0.95, "leadership_state": "BUILDING",
+    }
     developing = _observation(
         "KXBTC15M-EARLY-RADAR", 400.0, 1000.0, 600.0,
         outcome="UP", final_signal="WAIT",
@@ -83,7 +91,7 @@ def test_adaptive_diagnostics_measure_first_quality_gated_developing_radar_leade
         outcome="UP", final_signal="UP",
     )
 
-    report = evaluate_engine_observations([final, low_quality, developing])
+    report = evaluate_engine_observations([final, low_quality, blocked_high_quality, developing])
     diagnostics = report["adaptive_opportunity_diagnostics"]
     contract = diagnostics["contracts"][0]
 
