@@ -1166,7 +1166,10 @@ class MarketDataHub:
             if value is None:
                 return None
             quotes[field] = value
-        if not quotes:
+        # A single price is not a usable two-sided quote snapshot.
+        has_yes_market = {"yes_bid_dollars", "yes_ask_dollars"}.issubset(quotes)
+        has_no_market = {"no_bid_dollars", "no_ask_dollars"}.issubset(quotes)
+        if not (has_yes_market or has_no_market):
             return None
         if (
             "yes_bid_dollars" in quotes and "yes_ask_dollars" in quotes
