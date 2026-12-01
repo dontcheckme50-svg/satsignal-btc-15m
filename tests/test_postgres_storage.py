@@ -439,3 +439,11 @@ def test_postgres_late_window_shadow_is_persisted_and_graded_only_by_official_re
     assert graded["direction_correct"] == 1
     assert graded["brier_score"] == pytest.approx((0.82 - 1.0) ** 2)
     assert ticker not in ledger.get_unsettled_contract_tickers()
+    stats = ledger.get_late_window_strategy_stats()
+    assert stats["grading_source"] == "KALSHI_VERIFIED_ONLY"
+    assert stats["verified_observations"] == 1
+    assert stats["directional_calls"] == 1
+    assert stats["graded_calls"] == 1
+    assert stats["correct_calls"] == 1
+    assert stats["accuracy_pct"] == 100.0
+    assert stats["brier_score"] == pytest.approx((0.82 - 1.0) ** 2)
