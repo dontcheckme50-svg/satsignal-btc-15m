@@ -838,6 +838,30 @@ class PredictionLedger:
             result.append(item)
         return result
 
+    def get_late_window_strategy_stats(self) -> dict:
+        """Summarize shadow strategy results using only verified Kalshi settlements."""
+        with self._connection() as conn:
+            row = conn.execute(
+                """SELECT
+                     COUNT(*) AS observations,
+                     COUNT(*) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED') AS verified_observations,
+                     COUNT(*) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED' AND signal IN ('UP','DOWN')) AS directional_calls,
+                     COUNT(direction_correct) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED' AND signal IN ('UP','DOWN')) AS graded_calls,
+                     COALESCE(SUM(direction_correct) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED' AND signal IN ('UP','DOWN')), 0) AS correct_calls,
+                     AVG(brier_score) FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED') AS brier_score,
+                     COUNT(*) FILTER (WHERE settled = 0) AS pending_observations
+                   FROM late_window_strategy_observations"""
+            ).fetchone()
+        result = dict(row)
+        correct = int(result.get("correct_calls") or 0)
+        graded = int(result.get("graded_calls") or 0)
+        result["accuracy_pct"] = round(correct / graded * 100.0, 2) if graded else None
+        for key in ("observations", "verified_observations", "directional_calls",
+                    "graded_calls", "correct_calls", "pending_observations"):
+            result[key] = int(result.get(key) or 0)
+        result["grading_source"] = "KALSHI_VERIFIED_ONLY"
+        return result
+
     def record_settlement_win_radar_observation(self, contract_ticker: str, epoch_ts: float,
             seconds_remaining: float, strike_price: float, brti_price: float,
             up_probability: float, down_probability: float, signal: str,
