@@ -590,6 +590,7 @@ def test_contract_rollover_resets_early_engine_checkpoint_guard(tmp_path):
     assert snapshot.contract.ticker == second.ticker
     assert orchestrator._early_checkpoint_recorded_ticker is None
 
+
 def test_early_engine_checkpoint_is_persisted_through_live_orchestrator_path(tmp_path):
     ledger = PredictionLedger()
     now = 1_800_000_000.0
@@ -617,4 +618,3 @@ def test_early_engine_checkpoint_is_persisted_through_live_orchestrator_path(tmp
     assert rows[0]["seconds_remaining"] == 600.0
     assert rows[0]["signal"] in {"UP", "DOWN", "WAIT"}
     assert orchestrator._early_checkpoint_recorded_ticker == contract.ticker
-
