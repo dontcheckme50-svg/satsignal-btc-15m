@@ -588,7 +588,11 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                                  rel_tol=0.0, abs_tol=0.01)
             )
             settlement_ready = (
-                settlement.get("status") == "READY"
+                # A READY radar payload alone is not sufficient proof of an
+                # official-BRTI opportunity in historical diagnostics. Require
+                # the exact persisted official freshness gate from that cycle.
+                input_eligibility.get("official_brti_fresh") is True
+                and settlement.get("status") == "READY"
                 and settlement_signal is not None
                 and _finite(settlement.get("evidence_quality"))
                 and float(settlement["evidence_quality"]) >= 0.60
