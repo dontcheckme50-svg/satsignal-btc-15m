@@ -1425,8 +1425,9 @@ class FinalDecisionEngine:
         # Evidence and Forecast are the core independent engines. During the
         # configured early window, Engine D must agree with Engine A's family
         # interpretation, but is not counted as a separate directional vote
-        # because both consume the same source families. An early WAIT is
-        # insufficient evidence, not silent approval. Confirmed Radar control
+        # because both consume the same source families. A neutral early read is
+        # not an additional veto once the independent core models agree; a
+        # directional early mismatch still withholds actionability. Confirmed Radar control
         # is a one-way safety gate: it can withhold a conflicting direction,
         # but cannot supply a missing directional vote.
         core_agrees = (
@@ -1537,7 +1538,12 @@ class FinalDecisionEngine:
                     phrase = ", ".join(supporting[:-1]) + ", and " + supporting[-1]
                 details = [phrase + " agree: " + ev.signal.value + "."]
             if early.active_window:
-                details.append("Early family check aligns: " + early.signal.value + ".")
+                if early.signal == Signal.WAIT:
+                    details.append(
+                        "Early family check is neutral; complete Evidence/Forecast consensus remains subject to all other safety gates."
+                    )
+                else:
+                    details.append("Early family check aligns: " + early.signal.value + ".")
             agreement = "STRONG_CONSENSUS"
         elif has_opposing_votes:
             agreement = "CONFLICTED"
