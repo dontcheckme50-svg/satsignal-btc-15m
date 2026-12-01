@@ -1462,6 +1462,10 @@ class MarketDataHub:
                                             )
                                         }
                                         candidate_quotes.update(quotes)
+                                        # Freshness must be earned by this WebSocket event
+                                        # itself, not by combining one new side with an
+                                        # opposite-side quote from an older snapshot.
+                                        event_quote_snapshot = self._validated_kalshi_market_quotes(quotes)
                                         validated_quotes = self._validated_kalshi_market_quotes(candidate_quotes)
                                         has_complete_pair = (
                                             {"yes_bid_dollars", "yes_ask_dollars"}.issubset(
@@ -1478,7 +1482,7 @@ class MarketDataHub:
                                             continue
                                         updates.update(quotes)
                                         self.kalshi_contract = ContractInfo(**updates)
-                                        if validated_quotes is not None:
+                                        if event_quote_snapshot is not None and validated_quotes is not None:
                                             self.last_kalshi_ts = source_ts
                                             self.kalshi_status_detail = (
                                                 f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
