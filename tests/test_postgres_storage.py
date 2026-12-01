@@ -130,6 +130,12 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
         ticker, epoch_ts=1795176001.0, seconds_remaining=299.0,
         payload=payload,
     )
+    # Every periodic snapshot for the contract must remain available to the
+    # retrospective evaluator, including observations before the official lock.
+    ledger.record_prediction_observation(
+        ticker, epoch_ts=1795176002.0, seconds_remaining=298.0,
+        payload={**payload, "evidence": {"signal": "DOWN", "evidence_families": {}}},
+    )
     assert ledger.settle_contract(
         ticker, settlement_price=90020.0,
         official_result="UP", settlement_source="KALSHI_VERIFIED",
@@ -137,10 +143,11 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
 
     rows = ledger.get_engine_observation_backtest_rows()
     matching = [row for row in rows if row["contract_ticker"] == ticker]
-    assert len(matching) == 1
-    assert matching[0]["settlement_source"] == "KALSHI_VERIFIED"
-    assert matching[0]["actual_outcome"] == "UP"
-    assert matching[0]["payload"]["contract"]["ticker"] == ticker
+    assert len(matching) == 2
+    assert [row["seconds_remaining"] for row in matching] == [299.0, 298.0]
+    assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in matching)
+    assert all(row["actual_outcome"] == "UP" for row in matching)
+    assert all(row["payload"]["contract"]["ticker"] == ticker for row in matching)
 
 
 def test_postgres_contract_scoped_locks_are_first_write_wins_under_concurrency():
