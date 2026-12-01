@@ -7,6 +7,7 @@ from app.integrity import RuntimeIntegrityGuard
 from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.win_radar import SettlementWinRadarEngine
+from app.late_window_strategy import evaluate_late_window
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
 from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarReport, Signal
@@ -636,6 +637,30 @@ class PredictorOrchestrator:
                 status="UNAVAILABLE",
                 rationale=f"Win-radar diagnostic error isolated: {type(exc).__name__}",
             )
+        # Independent shadow-only late-window strategy. It observes official
+        # BRTI and the official Kalshi strike but never changes the core verdict
+        # or submits an order. Final-minute arithmetic is explicitly provisional
+        # until the exact settlement sampling convention is verified.
+        try:
+            late_window_strategy = evaluate_late_window(
+                now=ts,
+                ticker=new_contract.ticker,
+                open_timestamp=new_contract.open_timestamp,
+                close_timestamp=new_contract.close_timestamp,
+                official_strike=new_contract.strike_price,
+                strike_source=new_contract.strike_source,
+                official_brti_price=official_brti_price if brti_is_fresh else None,
+                official_brti_age_seconds=brti_age if brti_is_fresh else None,
+                official_brti_history=brti_history,
+                yes_ask=new_contract.yes_ask_dollars,
+                no_ask=new_contract.no_ask_dollars,
+            )
+        except Exception as exc:
+            logger.exception("Late-window shadow strategy failed; core prediction cycle continues")
+            late_window_strategy = {
+                "status": "UNAVAILABLE", "mode": "SHADOW_ONLY", "signal": "WAIT",
+                "rationale": f"Shadow diagnostic error isolated: {type(exc).__name__}",
+            }
         if (
             record_to_db
             and new_contract.is_official_kalshi
@@ -959,7 +984,8 @@ class PredictorOrchestrator:
             server_time_iso=iso_now(ts), contract=new_contract,
             feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness,
             absorption_reversal=absorption_reversal, radar_leadership=radar_leadership,
-            settlement_win_radar=settlement_win_radar, regime=regime, early=early,
+            settlement_win_radar=settlement_win_radar,
+            late_window_strategy=late_window_strategy, regime=regime, early=early,
             final=final, engines=engines_summary, forecast=forecast,
             checkpoint_predictions=prior.checkpoint_predictions if same_contract else [],
             checkpoint_scoreboard=prior.checkpoint_scoreboard if same_contract else [],
