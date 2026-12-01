@@ -62,8 +62,7 @@ def test_large_gap_fails_closed():
 
 
 def test_five_second_spike_is_weighted_only_by_its_observed_samples():
-    rows = _one_hz(price=100000.0)
-    rows = [(ts, 101000.0 if ts >= 1595.0 else price) for ts, price in rows]
+    rows = [(ts, 101000.0 if ts >= 1595.0 else 100000.0) for ts, _ in _one_hz(price=100000.0)]
     result = calculate_closing_window(rows, 1600.0)
     assert result["status"] == "READY"
     assert result["average"] == pytest.approx(100000.0 + (5.0 / 60.0) * 1000.0)
