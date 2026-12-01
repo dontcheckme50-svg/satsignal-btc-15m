@@ -1,0 +1,131 @@
+from uuid import uuid4
+
+import pytest
+
+from app.database import PredictionLedger
+from app.models import ContractInfo, EarlyPredictionReport, Signal
+from app.orchestrator import PredictorOrchestrator
+
+
+class _CheckpointLedger:
+    def __init__(self):
+        self.rows = []
+
+    def record_early_engine_checkpoint(self, **row):
+        self.rows.append(row)
+        return len(self.rows)
+
+
+def _contract(remaining=600.0, official=True):
+    return ContractInfo(
+        ticker="KXBTC15M-EARLY-TEST",
+        strike_price=100000.0,
+        strike_source="KALSHI_OFFICIAL" if official else "SYNTHETIC_OPEN_PROXY",
+        open_timestamp=0.0,
+        close_timestamp=900.0,
+        seconds_remaining=remaining,
+        checkpoint_seconds_remaining=60.0,
+        is_official_kalshi=official,
+    )
+
+
+def _report(active=True):
+    return EarlyPredictionReport(
+        active_window=active, signal=Signal.DOWN, confidence=62.0,
+        up_prob=0.38, down_prob=0.62, rationale="test checkpoint",
+    )
+
+
+def test_early_engine_checkpoint_captures_once_in_11_to_10_minute_window():
+    ledger = _CheckpointLedger()
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = ledger
+    orchestrator._early_checkpoint_recorded_ticker = None
+    contract = _contract()
+
+    first = orchestrator._maybe_record_early_engine_checkpoint(
+        contract, _report(), inputs_fresh=True, now=900000000.0, record_to_db=True
+    )
+    second = orchestrator._maybe_record_early_engine_checkpoint(
+        contract, _report(), inputs_fresh=True, now=900000001.0, record_to_db=True
+    )
+
+    assert first == 1
+    assert second is None
+    assert len(ledger.rows) == 1
+    assert ledger.rows[0]["seconds_remaining"] == 600.0
+    assert ledger.rows[0]["signal"] == "DOWN"
+
+
+@pytest.mark.parametrize(
+    "remaining,fresh,active,official,record",
+    [
+        (660.0, True, True, True, True),
+        (599.0, True, True, True, True),
+        (600.0, False, True, True, True),
+        (600.0, True, False, True, True),
+        (600.0, True, True, False, True),
+        (600.0, True, True, True, False),
+    ],
+)
+def test_early_engine_checkpoint_rejects_invalid_capture_conditions(
+    remaining, fresh, active, official, record
+):
+    ledger = _CheckpointLedger()
+    orchestrator = object.__new__(PredictorOrchestrator)
+    orchestrator.ledger = ledger
+    orchestrator._early_checkpoint_recorded_ticker = None
+
+    result = orchestrator._maybe_record_early_engine_checkpoint(
+        _contract(remaining=remaining, official=official), _report(active),
+        inputs_fresh=fresh, now=900000000.0, record_to_db=record,
+    )
+
+    assert result is None
+    assert ledger.rows == []
+
+
+def test_early_engine_checkpoint_is_immutable_and_only_verified_kalshi_grades_it():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-EARLY-LEDGER-" + uuid4().hex[:12]
+    args = dict(
+        contract_ticker=ticker,
+        timestamp_iso="2026-12-01 12:05:00 UTC",
+        epoch_ts=1796145900.0,
+        seconds_remaining=600.0,
+        strike_price=100000.0,
+        signal="DOWN",
+        confidence=62.0,
+        up_prob=0.38,
+        down_prob=0.62,
+    )
+    first_id = ledger.record_early_engine_checkpoint(**args)
+    duplicate_id = ledger.record_early_engine_checkpoint(**dict(args, signal="UP", confidence=90.0))
+    assert first_id == duplicate_id
+
+    ledger.settle_contract(
+        ticker, settlement_price=100100.0, official_result=None,
+        settlement_source="SPOT_CLOSE_PROXY",
+    )
+    with ledger._connection() as conn:
+        row = conn.execute(
+            "SELECT settled, signal, won FROM early_engine_checkpoints WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+    assert row["settled"] == 0
+    assert row["signal"] == "DOWN"
+
+    assert ticker in ledger.get_unsettled_contract_tickers()
+    ledger.settle_contract(
+        ticker, settlement_price=None, official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    with ledger._connection() as conn:
+        row = conn.execute(
+            "SELECT settled, actual_outcome, won, settlement_source FROM early_engine_checkpoints WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+    assert row["settled"] == 1
+    assert row["actual_outcome"] == "UP"
+    assert row["won"] == 0
+    assert row["settlement_source"] == "KALSHI_VERIFIED"
