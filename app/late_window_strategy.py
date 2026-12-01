@@ -14,6 +14,7 @@ ENTRY_MIN_REMAINING_SECONDS = 90.0
 ENTRY_MAX_REMAINING_SECONDS = 240.0
 MIN_HISTORY_MINUTES = 30
 MAX_HISTORY_MINUTES = 60
+MAX_MINUTE_CLOSE_AGE_SECONDS = 10.0
 Z_THRESHOLD = 1.75
 MAX_ASK_PRICE = 0.88
 FINAL_MINUTE_SECONDS = 60.0
@@ -43,6 +44,11 @@ def _minute_returns(observations: Iterable[tuple], now: float) -> list[float]:
             continue
         minute = int(ts // 60)
         if minute >= int(now // 60):  # ignore the still-forming UTC minute
+            continue
+        # A tick from early in a minute is not a defensible minute-close
+        # observation if the feed then went quiet. Require a recent sample
+        # near that UTC minute's end; otherwise fail closed on that bucket.
+        if ts < ((minute + 1) * 60.0 - MAX_MINUTE_CLOSE_AGE_SECONDS):
             continue
         previous = buckets.get(minute)
         if previous is None or ts > previous[0]:
