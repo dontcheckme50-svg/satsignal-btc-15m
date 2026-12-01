@@ -837,3 +837,92 @@ def test_atomic_market_snapshot_returns_independent_history_copies():
     assert len(hub.snapshot_brti_history()) == 1
     assert not hub.bids
     assert not hub.asks
+
+
+@pytest.mark.asyncio
+async def test_kalshi_contract_refresh_without_quotes_does_not_refresh_quote_clock(monkeypatch):
+    from types import SimpleNamespace
+    import app.feeds as feeds
+    from app.models import ContractInfo
+
+    monkeypatch.setattr(
+        feeds, "settings",
+        SimpleNamespace(
+            kalshi_public_base_url="https://api.elections.kalshi.com/trade-api/v2",
+            checkpoint_interval_sec=180,
+            kalshi_key_id=None,
+            kalshi_private_key=None,
+            kalshi_private_key_path=None,
+        ),
+    )
+    hub = MarketDataHub()
+    now = time.time()
+    hub._running = True
+    hub.last_kalshi_ts = now - 30.0
+    hub.kalshi_contract = ContractInfo(
+        ticker="KXBTC15M-OLD",
+        strike_price=89900.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 900.0,
+        close_timestamp=now - 1.0,
+        seconds_remaining=0.0,
+        checkpoint_seconds_remaining=0.0,
+        is_official_kalshi=True,
+    )
+    market = {
+        "ticker": "KXBTC15M-NEW",
+        "open_time": datetime.fromtimestamp(now - 30, timezone.utc).isoformat(),
+        "close_time": datetime.fromtimestamp(now + 870, timezone.utc).isoformat(),
+        "floor_strike": 90000,
+    }
+
+    class FakeResponse:
+        status = 200
+        async def json(self):
+            hub._running = False
+            return {"markets": [market]}
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeRequest:
+        async def __aenter__(self):
+            return FakeResponse()
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_args):
+            return False
+        def get(self, *_args, **_kwargs):
+            return FakeRequest()
+
+    monkeypatch.setattr(feeds.aiohttp, "ClientSession", FakeSession)
+    await hub._kalshi_market_loop()
+
+    assert hub.kalshi_contract.ticker == "KXBTC15M-NEW"
+    assert hub.last_kalshi_contract_ts >= now
+    assert hub.last_kalshi_ts == 0.0
+    statuses = {item.name: item for item in hub.get_feed_statuses()}
+    assert statuses["Kalshi KXBTC15M"].status == "UNAVAILABLE"
+    assert statuses["Kalshi KXBTC15M"].diagnostics["quote_snapshot_fresh"] is False
+
+
+def test_kalshi_rest_market_quotes_require_valid_non_crossed_values():
+    assert MarketDataHub._validated_kalshi_market_quotes({
+        "yes_bid_dollars": "0.45", "yes_ask_dollars": "0.46",
+        "no_bid_dollars": "0.54", "no_ask_dollars": "0.55",
+    }) == {
+        "yes_bid_dollars": 0.45, "yes_ask_dollars": 0.46,
+        "no_bid_dollars": 0.54, "no_ask_dollars": 0.55,
+    }
+    assert MarketDataHub._validated_kalshi_market_quotes({
+        "yes_bid_dollars": "0.97", "yes_ask_dollars": "0.96",
+    }) is None
+    assert MarketDataHub._validated_kalshi_market_quotes({
+        "yes_bid_dollars": "not-a-price",
+    }) is None
+    assert MarketDataHub._validated_kalshi_market_quotes({}) is None
