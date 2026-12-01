@@ -130,3 +130,16 @@ def test_minute_volatility_does_not_compress_missing_minute_buckets():
 def test_z_score_uses_final_minute_average_horizon():
     report = evaluate_late_window(**_args())
     assert report["settlement_average_horizon_minutes"] == round(200.0 / 60.0 - 2.0 / 3.0, 6)
+
+
+def test_minute_volatility_rejects_stale_early_minute_samples_as_closes():
+    from app.late_window_strategy import _minute_returns
+
+    now = 10000.0
+    rows = [
+        (float(now - 3600 + minute * 60 + 5), 100000.0 + minute * 10)
+        for minute in range(60)
+    ]
+    # Every sample is 55 seconds before its minute boundary; none is a
+    # trustworthy minute-close sample, so no one-minute returns are formed.
+    assert _minute_returns(rows, now) == []
