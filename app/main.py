@@ -469,6 +469,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
       <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are uncalibrated model estimates. Verified Kalshi settlements are recorded separately to measure accuracy and Brier score.</div>
     </div>
+    <div class="card" id="late-window-strategy">
+      <h3>Late-Window Strategy <span id="late-window-status" class="badge sig-WAIT">SHADOW ONLY</span></h3>
+      <div class="kv"><span>Shadow direction</span><span id="late-window-signal" class="badge sig-WAIT">WAIT</span></div>
+      <div class="kv"><span>Model Z-score</span><span id="late-window-z">--</span></div>
+      <div class="kv"><span>UP / DOWN probability</span><span id="late-window-prob">50% / 50%</span></div>
+      <div class="kv"><span>Kalshi ask / gross edge</span><span id="late-window-price">--</span></div>
+      <div class="kv"><span>Final-minute tracker</span><span id="late-window-average">NOT STARTED</span></div>
+      <div class="rationale" id="late-window-rationale">Waiting for official BRTI and the late-window entry interval.</div>
+      <div class="rationale">Independent research only. Does not change SATSIGNAL's verdict or locks and does not place orders. Probabilities are uncalibrated. Final-minute figures are provisional and are not Kalshi's official settlement calculation.</div>
+    </div>
     <div class="card" id="checkpoint-lifecycle">
       <h3>10m / 7m / 5m Checkpoint Ledger</h3>
       <div class="rationale">These research checkpoints are recorded separately from the official immutable prediction lock. A 5-minute backup is recorded only when the primary was passed or not confirmed.</div>
@@ -851,6 +861,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       Math.round(Number(winRadar.evidence_quality || 0) * 100) + "%";
     document.getElementById("win-radar-rationale").textContent =
       winRadar.rationale || "Waiting for official BRTI observations.";
+    const late = d.late_window_strategy || {};
+    const lateStatus = document.getElementById("late-window-status");
+    lateStatus.textContent = late.status || "WAIT";
+    lateStatus.className = "badge sig-" + (late.signal || "WAIT");
+    const lateSignal = document.getElementById("late-window-signal");
+    lateSignal.textContent = late.signal || "WAIT";
+    lateSignal.className = "badge sig-" + (late.signal || "WAIT");
+    document.getElementById("late-window-z").textContent =
+      late.z_score == null ? "--" : Number(late.z_score).toFixed(2);
+    document.getElementById("late-window-prob").textContent =
+      (Number(late.up_probability ?? 0.5) * 100).toFixed(1) + "% / "
+      + (Number(late.down_probability ?? 0.5) * 100).toFixed(1) + "%";
+    document.getElementById("late-window-price").textContent =
+      late.ask_price == null ? "--" : "$" + Number(late.ask_price).toFixed(2)
+      + (late.gross_edge_before_fees == null ? "" : " / " + (Number(late.gross_edge_before_fees) * 100).toFixed(1) + "%");
+    const finalMinute = late.final_minute || {};
+    document.getElementById("late-window-average").textContent =
+      (finalMinute.status || "NOT STARTED") + " · "
+      + Number(finalMinute.observed_seconds || 0) + "/60 sec";
+    document.getElementById("late-window-rationale").textContent =
+      late.rationale || "Waiting for official BRTI and the late-window entry interval.";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`
