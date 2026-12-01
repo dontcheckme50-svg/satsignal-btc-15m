@@ -50,13 +50,15 @@ def test_adaptive_opportunity_diagnostics_measure_first_core_agreement_vs_final_
 
     assert diagnostics["diagnostic_only"] is True
     assert diagnostics["not_a_prediction_or_lock_rule"] is True
-    assert diagnostics["first_core_agreement"]["contracts"] == 1
-    assert diagnostics["first_core_agreement"]["accuracy_pct"] == 100.0
-    assert diagnostics["first_core_agreement"]["mean_seconds_remaining"] == 600.0
-    assert diagnostics["first_final_direction"]["contracts"] == 1
-    assert diagnostics["first_final_direction"]["mean_seconds_remaining"] == 300.0
-    assert diagnostics["mean_core_to_final_delay_seconds"] == 300.0
-    assert diagnostics["contracts"][0]["core_to_final_delay_seconds"] == 300.0
+    assert diagnostics["milestones"]["first_evidence_direction"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_forecast_direction"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_core_agreement"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_core_agreement"]["accuracy_pct"] == 100.0
+    assert diagnostics["milestones"]["first_core_agreement"]["mean_seconds_remaining"] == 600.0
+    assert diagnostics["milestones"]["first_final_direction"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_final_direction"]["mean_seconds_remaining"] == 300.0
+    assert diagnostics["delay_summaries"]["first_core_agreement_to_first_final_direction_delay_seconds"]["mean_delay_seconds"] == 300.0
+    assert diagnostics["contracts"][0]["first_core_agreement_to_first_final_direction_delay_seconds"] == 300.0
 
 
 def test_adaptive_opportunity_diagnostics_do_not_treat_disagreement_as_eligibility():
@@ -70,10 +72,37 @@ def test_adaptive_opportunity_diagnostics_do_not_treat_disagreement_as_eligibili
     report = evaluate_engine_observations([row])
     diagnostics = report["adaptive_opportunity_diagnostics"]
 
-    assert diagnostics["first_core_agreement"]["contracts"] == 0
-    assert diagnostics["first_final_direction"]["contracts"] == 0
+    assert diagnostics["milestones"]["first_core_agreement"]["contracts"] == 0
+    assert diagnostics["milestones"]["first_final_direction"]["contracts"] == 0
     assert diagnostics["contracts"][0]["first_core_agreement"] is None
     assert diagnostics["contracts"][0]["first_final_direction"] is None
+
+
+def test_adaptive_opportunity_diagnostics_measure_official_brti_and_control_milestones():
+    row = _observation(
+        "KXBTC15M-ADAPTIVE-C", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="UP", forecast_model="UP", forecast_up=0.80,
+    )
+    row["payload"]["contract"]["strike_price"] = 100000.0
+    row["payload"]["settlement_win_radar"] = {
+        "status": "READY", "signal": "UP", "up_probability": 0.80,
+        "down_probability": 0.20, "evidence_quality": 0.90,
+        "brti_price": 100100.0, "strike_price": 100000.0,
+    }
+    row["payload"]["radar_leadership"] = {
+        "status": "READY", "effective_control": "UP",
+        "reversal_confirmed": True, "evidence_quality": 0.90,
+    }
+    row["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+
+    report = evaluate_engine_observations([row])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["milestones"]["first_official_brti_radar_ready"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_confirmed_radar_control"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_strong_consensus"]["contracts"] == 1
+    assert diagnostics["delay_summaries"]["first_strong_consensus_to_first_final_direction_delay_seconds"]["mean_delay_seconds"] == 0.0
+    assert diagnostics["contracts"][0]["agreement_status_counts"] == {"STRONG_CONSENSUS": 1}
 
 
 def test_engine_backtest_uses_only_verified_official_settled_contracts():
