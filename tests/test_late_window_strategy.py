@@ -93,3 +93,34 @@ def test_probability_outputs_are_finite_and_sum_to_one():
     assert math.isfinite(report["up_probability"])
     assert math.isfinite(report["down_probability"])
     assert report["up_probability"] + report["down_probability"] == 1.0
+
+
+
+def test_final_minute_tracker_fails_closed_when_an_elapsed_second_is_missing():
+    now = 9990.0
+    history = [(float(ts), 100010.0) for ts in range(9940, 9990) if ts != 9960]
+    report = evaluate_late_window(**_args(
+        now=now, official_brti_price=100010.0,
+        official_brti_age_seconds=0.1, official_brti_history=history,
+    ))
+    tracker = report["final_minute"]
+    assert tracker["status"] == "PROVISIONAL_GAPPED"
+    assert tracker["observed_seconds"] == 49
+    assert tracker["elapsed_seconds"] == 50
+    assert tracker["remaining_seconds"] == 10
+    assert tracker["missing_elapsed_seconds"] == [20]
+    assert tracker["required_remaining_average"] is None
+
+
+def test_minute_volatility_does_not_compress_missing_minute_buckets():
+    from app.late_window_strategy import _minute_returns
+
+    now = 10000.0
+    rows = [
+        (float(minute * 60 + 59), 100000.0 + minute * 10)
+        for minute in range(60) if minute != 30
+    ]
+    returns = _minute_returns(rows, now)
+    # The missing minute breaks two adjacent returns; it is not treated as
+    # one longer return mislabeled as a one-minute move.
+    assert len(returns) == 57
