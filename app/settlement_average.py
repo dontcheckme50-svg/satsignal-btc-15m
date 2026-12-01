@@ -119,6 +119,16 @@ def calculate_closing_window(
             "window_start": start_ts, "window_end": close_ts,
         }
 
+    # Reject a higher-rate stream before bucketing. A 5Hz feed can contain
+    # several distinct timestamps that round into the same one-second bucket;
+    # those are not interchangeable with one settlement observation/second.
+    if any((right[0] - left[0]) < 0.75 for left, right in zip(parsed, parsed[1:])):
+        return {
+            "status": "NOT_ONE_SECOND_SAMPLED", "average": None,
+            "rounded_average": None, "sample_count": len(parsed),
+            "window_start": start_ts, "window_end": close_ts,
+        }
+
     expected_seconds = set(range(int(round(start_ts)), int(round(close_ts))))
     observed_by_second = {}
     for ts, price in parsed:
