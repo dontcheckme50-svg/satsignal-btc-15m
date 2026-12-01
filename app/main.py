@@ -11,6 +11,7 @@ from app.models import DashboardSnapshot
 from app.orchestrator import PredictorOrchestrator
 from app.win_radar_backtest import evaluate_settlement_win_radar
 from app.engine_observation_backtest import evaluate_engine_observations
+from app.late_window_backtest import evaluate_late_window_history
 
 hub = MarketDataHub()
 ledger = PredictionLedger()
@@ -222,6 +223,16 @@ async def get_late_window_strategy_history(limit: int = 100, contract_ticker: Op
 @app.get("/api/late-window/stats")
 async def get_late_window_strategy_stats():
     return await asyncio.to_thread(ledger.get_late_window_strategy_stats)
+
+
+@app.get("/api/late-window/backtest")
+async def get_late_window_strategy_backtest(limit: int = Query(5000, ge=1, le=5000)):
+    """Read-only, contract-grouped evaluation using verified Kalshi settlements only."""
+    rows = await asyncio.to_thread(ledger.get_late_window_strategy_history, limit)
+    report = evaluate_late_window_history(rows)
+    report["history_limit"] = limit
+    report["history_rows_loaded"] = len(rows)
+    return report
 
 
 @app.get("/api/forecast")
