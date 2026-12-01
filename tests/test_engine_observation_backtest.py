@@ -417,3 +417,66 @@ def test_backtest_stratifies_final_performance_by_regime_and_weakness_context():
     assert medium_weakness["directional_accuracy_pct"] == 100.0
     assert context["diagnostic_only"] is True
     assert stable["is_directional_vote"] is False
+
+
+def test_adaptive_diagnostics_measure_exact_engine_input_eligibility_gates():
+    blocked = _observation(
+        "KXBTC15M-ELIGIBILITY-A", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    blocked["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": True,
+        "book_source_matches_spot": True,
+        "official_contract_fresh": False,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": False,
+    }
+    eligible = _observation(
+        "KXBTC15M-ELIGIBILITY-A", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    eligible["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": True,
+        "book_source_matches_spot": True,
+        "official_contract_fresh": True,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": True,
+    }
+
+    report = evaluate_engine_observations([eligible, blocked])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_engine_inputs_blocked"]["seconds_remaining"] == 700.0
+    assert contract["first_engine_inputs_blocked"]["official_contract_fresh"] is False
+    assert contract["first_engine_inputs_fresh"]["seconds_remaining"] == 400.0
+    assert contract["first_engine_inputs_fresh"]["official_brti_fresh"] is True
+    assert diagnostics["input_eligibility_first_seen"] == {
+        "first_engine_inputs_fresh": {
+            "contracts": 1, "mean_seconds_remaining": 400.0,
+        },
+        "first_engine_inputs_blocked": {
+            "contracts": 1, "mean_seconds_remaining": 700.0,
+        },
+    }
+
+
+def test_feed_live_labels_do_not_substitute_for_persisted_input_eligibility():
+    row = _observation(
+        "KXBTC15M-ELIGIBILITY-B", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    row["payload"]["feeds"] = [
+        {"name": "CF_BENCHMARKS_BRTI", "status": "LIVE", "age_seconds": 0.5},
+        {"name": "KALSHI", "status": "LIVE", "age_seconds": 0.5},
+    ]
+
+    report = evaluate_engine_observations([row])
+    contract = report["adaptive_opportunity_diagnostics"]["contracts"][0]
+
+    assert contract["first_engine_inputs_fresh"] is None
+    assert contract["first_engine_inputs_blocked"] is None
