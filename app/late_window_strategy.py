@@ -212,11 +212,11 @@ def evaluate_late_window(
         result.update(status="MONITORING", rationale="Outside the proposed 11:00–13:30 remaining-time window.")
         return result
 
-    # Zero-drift Brownian approximation for the final 60s arithmetic average.
-    # For an average over [T-1, T], Var(mean(B_t)) = T - 1/3 minutes
-    # when T >= 1 minute. This is the variance horizon relative to the
-    # current BRTI value; it is a model assumption, not a settlement guarantee.
-    horizon = max(0.0, remaining / 60.0 - (1.0 / 3.0))
+    # Zero-drift Brownian approximation for the final 60s arithmetic average:
+    # Var(avg - current) ~= (current*sigma)^2 * (H - 2/3), H in minutes.
+    # For an average over [T-1, T], the covariance integral is T - 2/3.
+    # This remains an uncalibrated research model, not a settlement guarantee.
+    horizon = max(0.0, remaining / 60.0 - (2.0 / 3.0))
     result["settlement_average_horizon_minutes"] = round(horizon, 6)
     if horizon <= 0:
         result.update(
