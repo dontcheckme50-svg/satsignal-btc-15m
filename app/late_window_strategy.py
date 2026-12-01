@@ -46,6 +46,9 @@ def _minute_returns(observations: Iterable[tuple], now: float) -> list[float]:
         if not math.isfinite(ts) or not _valid(price) or ts > now or ts < now - 3600:
             continue
         minute = int(ts // 60)
+        # Only completed UTC minute buckets are valid volatility samples.
+        if minute >= int(now // 60):
+            continue
         previous = buckets.get(minute)
         if previous is None or ts > previous[0]:
             buckets[minute] = (ts, price)
