@@ -1447,6 +1447,7 @@ class PredictionLedger:
                            WHERE id = ? AND settled = 0""",
                         (settlement_source, settlement_price, official_result, early_won, early_row["id"]),
                     )
+                    updated += 1
 
             open_trades = conn.execute("SELECT * FROM trades WHERE contract_ticker = ? AND status = 'OPEN'", (contract_ticker,)).fetchall()
             for tr in open_trades:
