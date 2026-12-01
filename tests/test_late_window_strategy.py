@@ -117,7 +117,7 @@ def test_minute_volatility_does_not_compress_missing_minute_buckets():
 
     now = 10000.0
     rows = [
-        (float(minute * 60 + 59), 100000.0 + minute * 10)
+        (float(now - 3600 + minute * 60 + 59), 100000.0 + minute * 10)
         for minute in range(60) if minute != 30
     ]
     returns = _minute_returns(rows, now)
