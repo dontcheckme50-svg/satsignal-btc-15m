@@ -64,6 +64,9 @@ def test_adaptive_opportunity_diagnostics_do_not_treat_disagreement_as_eligibili
         "KXBTC15M-ADAPTIVE-B", 400.0, 1000.0, 600.0,
         outcome="DOWN", final_signal="WAIT", forecast_model="UP", forecast_up=0.75,
     )
+    # The fixture defaults Evidence to UP; make the raw engines genuinely
+    # disagree so this test verifies directional arbitration, not outcome scoring.
+    row["payload"]["evidence"]["signal"] = "DOWN"
     report = evaluate_engine_observations([row])
     diagnostics = report["adaptive_opportunity_diagnostics"]
 
