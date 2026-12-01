@@ -494,6 +494,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         first_agreement_status: dict[str, dict] = {}
         feed_status_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         first_feed_status: dict[str, dict] = {}
+        first_feed_status_by_state: dict[str, dict[str, dict]] = defaultdict(dict)
         first_engine_inputs_fresh: dict | None = None
         first_engine_inputs_blocked: dict | None = None
         input_gate_first_seen: dict[str, dict[str, dict]] = defaultdict(dict)
@@ -624,13 +625,16 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                     feed_name = str(feed.get("name") or "UNKNOWN")
                     feed_status = str(feed.get("status") or "UNKNOWN")
                     feed_status_counts[feed_name][feed_status] += 1
+                    feed_capture = {
+                        "status": feed_status,
+                        "epoch_ts": row["epoch_ts"],
+                        "seconds_remaining": row["seconds_remaining"],
+                        "age_seconds": feed.get("age_seconds"),
+                    }
                     if feed_name not in first_feed_status:
-                        first_feed_status[feed_name] = {
-                            "status": feed_status,
-                            "epoch_ts": row["epoch_ts"],
-                            "seconds_remaining": row["seconds_remaining"],
-                            "age_seconds": feed.get("age_seconds"),
-                        }
+                        first_feed_status[feed_name] = feed_capture
+                    if feed_status not in first_feed_status_by_state[feed_name]:
+                        first_feed_status_by_state[feed_name][feed_status] = feed_capture
 
             agreement_status = str(final.get("agreement_status") or "UNKNOWN")
             agreement_status_counts[agreement_status] += 1
@@ -669,6 +673,9 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                 for name, statuses in sorted(feed_status_counts.items())
             },
             "first_feed_status": first_feed_status,
+            "first_feed_status_by_state": {
+                name: statuses for name, statuses in sorted(first_feed_status_by_state.items())
+            },
             "first_engine_inputs_fresh": first_engine_inputs_fresh,
             "first_engine_inputs_blocked": first_engine_inputs_blocked,
             "input_gate_first_seen": {
@@ -713,6 +720,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         name for item in records for name in item["first_feed_status"]
     })
     feed_status_first_seen = {}
+    feed_status_transitions_first_seen = {}
     for status in all_statuses:
         captures = [
             item["first_agreement_status"][status]
@@ -737,6 +745,32 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                 )
                 for status in {entry["status"] for entry in first}
             }.items())),
+        }
+        observed_states = sorted({
+            status
+            for item in records
+            for status in item["first_feed_status_by_state"].get(feed_name, {})
+        })
+        feed_status_transitions_first_seen[feed_name] = {
+            status: {
+                "contracts": sum(
+                    1 for item in records
+                    if status in item["first_feed_status_by_state"].get(feed_name, {})
+                ),
+                "mean_seconds_remaining": round(
+                    sum(
+                        item["first_feed_status_by_state"][feed_name][status]["seconds_remaining"]
+                        for item in records
+                        if status in item["first_feed_status_by_state"].get(feed_name, {})
+                    )
+                    / sum(
+                        1 for item in records
+                        if status in item["first_feed_status_by_state"].get(feed_name, {})
+                    ),
+                    1,
+                ),
+            }
+            for status in observed_states
         }
 
     eligibility_first_seen = {}
@@ -789,6 +823,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         "delay_summaries": delay_summaries,
         "agreement_status_first_seen": agreement_status_first_seen,
         "feed_status_first_seen": feed_status_first_seen,
+        "feed_status_transitions_first_seen": feed_status_transitions_first_seen,
         "input_eligibility_first_seen": eligibility_first_seen,
         "input_gate_first_seen": gate_first_seen_summary,
         "contracts": records,
