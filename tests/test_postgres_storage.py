@@ -376,3 +376,63 @@ def test_postgres_settlement_grades_all_research_records_once():
     assert radar["brier_score"] == pytest.approx(0.64)
     assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in
                (forecast, checkpoint, absorption, radar))
+
+
+
+def test_postgres_late_window_shadow_is_persisted_and_graded_only_by_official_result():
+    ticker = "KXBTC15M-LATE-" + uuid.uuid4().hex[:12]
+    ledger = PredictionLedger()
+    observation_id = ledger.record_late_window_strategy_observation(
+        contract_ticker=ticker,
+        epoch_ts=1795176101.0,
+        seconds_remaining=199.0,
+        strike_price=90000.0,
+        brti_price=90100.0,
+        up_probability=0.82,
+        down_probability=0.18,
+        signal="UP",
+        status="CANDIDATE",
+        z_score=1.9,
+        ask_price=0.70,
+        gross_edge_before_fees=0.12,
+        payload={"mode": "SHADOW_ONLY", "signal": "UP"},
+    )
+    assert observation_id > 0
+    # Repeated cycle in the same 10-second bucket is idempotent.
+    assert ledger.record_late_window_strategy_observation(
+        contract_ticker=ticker,
+        epoch_ts=1795176105.0,
+        seconds_remaining=195.0,
+        strike_price=90000.0,
+        brti_price=90110.0,
+        up_probability=0.83,
+        down_probability=0.17,
+        signal="UP",
+        status="CANDIDATE",
+        z_score=2.0,
+        ask_price=0.71,
+        gross_edge_before_fees=0.12,
+        payload={"mode": "SHADOW_ONLY", "signal": "UP"},
+    ) == observation_id
+    history = ledger.get_late_window_strategy_history(10, ticker)
+    assert len(history) == 1
+    assert history[0]["settled"] == 0
+
+    # Proxy/local settlement must not grade the shadow model.
+    ledger.settle_contract(
+        ticker, settlement_price=90050.0,
+        official_result=None, settlement_source="SPOT_CLOSE_PROXY",
+    )
+    assert ledger.get_late_window_strategy_history(10, ticker)[0]["settled"] == 0
+
+    # Only Kalshi's verified outcome is authoritative for this research score.
+    ledger.settle_contract(
+        ticker, settlement_price=None,
+        official_result="UP", settlement_source="KALSHI_VERIFIED",
+    )
+    graded = ledger.get_late_window_strategy_history(10, ticker)[0]
+    assert graded["settled"] == 1
+    assert graded["settlement_source"] == "KALSHI_VERIFIED"
+    assert graded["actual_outcome"] == "UP"
+    assert graded["direction_correct"] == 1
+    assert graded["brier_score"] == pytest.approx((0.82 - 1.0) ** 2)
