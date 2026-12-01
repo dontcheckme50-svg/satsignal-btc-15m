@@ -589,4 +589,3 @@ def test_contract_rollover_resets_early_engine_checkpoint_guard(tmp_path):
 
     assert snapshot.contract.ticker == second.ticker
     assert orchestrator._early_checkpoint_recorded_ticker is None
-
