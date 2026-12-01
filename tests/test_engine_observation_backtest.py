@@ -84,6 +84,9 @@ def test_adaptive_opportunity_diagnostics_measure_official_brti_and_control_mile
         outcome="UP", final_signal="UP", forecast_model="UP", forecast_up=0.80,
     )
     row["payload"]["contract"]["strike_price"] = 100000.0
+    # The radar milestone requires proof that official BRTI was fresh in
+    # this exact observation, not merely a READY radar status.
+    row["payload"]["input_eligibility"] = {"official_brti_fresh": True}
     row["payload"]["settlement_win_radar"] = {
         "status": "READY", "signal": "UP", "up_probability": 0.80,
         "down_probability": 0.20, "evidence_quality": 0.90,
