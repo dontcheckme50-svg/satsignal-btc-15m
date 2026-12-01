@@ -124,3 +124,9 @@ def test_minute_volatility_does_not_compress_missing_minute_buckets():
     # The missing minute breaks two adjacent returns; it is not treated as
     # one longer return mislabeled as a one-minute move.
     assert len(returns) == 57
+
+
+
+def test_z_score_uses_final_minute_average_horizon():
+    report = evaluate_late_window(**_args())
+    assert report["settlement_average_horizon_minutes"] == round(200.0 / 60.0 - 2.0 / 3.0, 6)
