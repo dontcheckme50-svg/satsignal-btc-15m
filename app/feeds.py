@@ -1183,6 +1183,14 @@ class MarketDataHub:
             return None
         return quotes
 
+    @classmethod
+    def _kalshi_quote_event_is_fresh(cls, event_quotes, merged_quotes) -> bool:
+        """Only a complete valid pair in this event may refresh quote age."""
+        return (
+            cls._validated_kalshi_market_quotes(event_quotes) is not None
+            and cls._validated_kalshi_market_quotes(merged_quotes) is not None
+        )
+
     async def _kalshi_market_loop(self) -> None:
         params = {"series_ticker": "KXBTC15M", "status": "open", "limit": 100}
         request_timeout = aiohttp.ClientTimeout(
@@ -1467,6 +1475,9 @@ class MarketDataHub:
                                         # opposite-side quote from an older snapshot.
                                         event_quote_snapshot = self._validated_kalshi_market_quotes(quotes)
                                         validated_quotes = self._validated_kalshi_market_quotes(candidate_quotes)
+                                        event_refreshes_freshness = self._kalshi_quote_event_is_fresh(
+                                            quotes, candidate_quotes
+                                        )
                                         has_complete_pair = (
                                             {"yes_bid_dollars", "yes_ask_dollars"}.issubset(
                                                 key for key, value in candidate_quotes.items() if value is not None
@@ -1482,7 +1493,7 @@ class MarketDataHub:
                                             continue
                                         updates.update(quotes)
                                         self.kalshi_contract = ContractInfo(**updates)
-                                        if event_quote_snapshot is not None and validated_quotes is not None:
+                                        if event_refreshes_freshness:
                                             self.last_kalshi_ts = source_ts
                                             self.kalshi_status_detail = (
                                                 f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
