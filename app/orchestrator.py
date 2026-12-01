@@ -34,6 +34,7 @@ class PredictorOrchestrator:
         self._engine_f_lock_candidate_ticker: Optional[str] = None
         self._engine_f_lock_candidate: Signal = Signal.WAIT
         self._engine_f_lock_candidate_count: int = 0
+        self._early_checkpoint_recorded_ticker: Optional[str] = None
         self.active_contract: Optional[ContractInfo] = None
         # A directional lock requires two consecutive one-second decisions
         # for the same official contract and direction.
@@ -404,6 +405,37 @@ class PredictorOrchestrator:
             "btc_price_at_lock": ev.live_price,
         })
 
+    def _maybe_record_early_engine_checkpoint(
+        self, contract: ContractInfo, early, inputs_fresh: bool,
+        now: float, record_to_db: bool,
+    ) -> Optional[int]:
+        """Capture Engine D once in the final minute of its first five-minute window."""
+        if (
+            not record_to_db or not inputs_fresh or not early.active_window
+            or not contract.is_official_kalshi
+            or contract.strike_source != "KALSHI_OFFICIAL"
+            or not contract.ticker.startswith("KXBTC15M")
+            or self._early_checkpoint_recorded_ticker == contract.ticker
+        ):
+            return None
+        elapsed = float(contract.close_timestamp) - float(contract.seconds_remaining) - float(contract.open_timestamp)
+        window_end = float(settings.early_window_seconds)
+        if not max(0.0, window_end - 60.0) <= elapsed <= window_end:
+            return None
+        checkpoint_id = self.ledger.record_early_engine_checkpoint(
+            contract_ticker=contract.ticker,
+            timestamp_iso=iso_now(now),
+            epoch_ts=now,
+            seconds_remaining=contract.seconds_remaining,
+            strike_price=contract.strike_price,
+            signal=early.signal.value,
+            confidence=early.confidence,
+            up_prob=early.up_prob,
+            down_prob=early.down_prob,
+        )
+        self._early_checkpoint_recorded_ticker = contract.ticker
+        return checkpoint_id
+
     def register_listener(self, cb: Callable[[DashboardSnapshot], None]) -> None:
         self._listeners.append(cb)
 
@@ -499,6 +531,7 @@ class PredictorOrchestrator:
             self.last_multi_exchange_logged_ts = 0.0
             self._reset_directional_lock_candidate()
             self._reset_engine_f_lock_candidate()
+            self._early_checkpoint_recorded_ticker = None
         self.active_contract = new_contract
         spot_age = safe_age_seconds(market_state["last_spot_ts"], ts)
         book_age = safe_age_seconds(market_state["last_book_ts"], ts)
@@ -690,6 +723,9 @@ class PredictorOrchestrator:
                 logger.exception("Failed to persist absorption/reversal research observation")
         regime = self.regime_engine.analyze(ev, weakness, observed_bars)
         early = self.early_engine.analyze(ev, weakness, new_contract)
+        self._maybe_record_early_engine_checkpoint(
+            new_contract, early, engine_inputs_fresh, ts, record_to_db
+        )
 
         # Engine F is a separate scoring model on the same validated market
         # inputs, not an independent exchange feed. It can vote only when the
