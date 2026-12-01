@@ -926,4 +926,7 @@ def test_kalshi_rest_market_quotes_require_valid_non_crossed_values():
     assert MarketDataHub._validated_kalshi_market_quotes({
         "yes_bid_dollars": "not-a-price",
     }) is None
+    assert MarketDataHub._validated_kalshi_market_quotes({
+        "yes_bid_dollars": "0.45",
+    }) is None
     assert MarketDataHub._validated_kalshi_market_quotes({}) is None
