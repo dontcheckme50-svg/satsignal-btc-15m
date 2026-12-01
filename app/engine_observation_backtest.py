@@ -488,6 +488,8 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         milestones: dict[str, dict | None] = {name: None for name in milestone_names}
         agreement_status_counts: dict[str, int] = defaultdict(int)
         first_agreement_status: dict[str, dict] = {}
+        feed_status_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        first_feed_status: dict[str, dict] = {}
         for row in ordered:
             payload = row["payload"]
             evidence = payload.get("evidence") or {}
@@ -562,6 +564,25 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                     row, radar_signal, evidence_quality=float(radar["evidence_quality"])
                 )
 
+            # Preserve the actual feed labels/statuses as observed. This
+            # is a feed-health timeline, not proof that every arbiter input
+            # (matching book, active contract refresh, BRTI age) was eligible.
+            feeds = payload.get("feeds") or []
+            if isinstance(feeds, list):
+                for feed in feeds:
+                    if not isinstance(feed, dict):
+                        continue
+                    feed_name = str(feed.get("name") or "UNKNOWN")
+                    feed_status = str(feed.get("status") or "UNKNOWN")
+                    feed_status_counts[feed_name][feed_status] += 1
+                    if feed_name not in first_feed_status:
+                        first_feed_status[feed_name] = {
+                            "status": feed_status,
+                            "epoch_ts": row["epoch_ts"],
+                            "seconds_remaining": row["seconds_remaining"],
+                            "age_seconds": feed.get("age_seconds"),
+                        }
+
             agreement_status = str(final.get("agreement_status") or "UNKNOWN")
             agreement_status_counts[agreement_status] += 1
             if agreement_status not in first_agreement_status:
@@ -594,6 +615,11 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             **milestones,
             "agreement_status_counts": dict(sorted(agreement_status_counts.items())),
             "first_agreement_status": first_agreement_status,
+            "feed_status_counts": {
+                name: dict(sorted(statuses.items()))
+                for name, statuses in sorted(feed_status_counts.items())
+            },
+            "first_feed_status": first_feed_status,
         }
         for left, right in (
             ("first_core_agreement", "first_final_direction"),
@@ -628,7 +654,11 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
     all_statuses = sorted({
         status for item in records for status in item["first_agreement_status"]
     })
-    agreement_status_first_seen = {}
+    agreement_status_first_seen = {};
+    feed_names = sorted({
+        name for item in records for name in item["first_feed_status"]
+    })
+    feed_status_first_seen = {}
     for status in all_statuses:
         captures = [
             item["first_agreement_status"][status]
@@ -639,6 +669,20 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             "mean_seconds_remaining": round(
                 sum(item["seconds_remaining"] for item in captures) / len(captures), 1
             ),
+        }
+
+    for feed_name in feed_names:
+        first = [item["first_feed_status"][feed_name] for item in records
+                 if feed_name in item["first_feed_status"]]
+        feed_status_first_seen[feed_name] = {
+            "contracts": len(first),
+            "statuses": dict(sorted({
+                status: sum(
+                    1 for item in records
+                    if item["first_feed_status"].get(feed_name, {}).get("status") == status
+                )
+                for status in {entry["status"] for entry in first}
+            }.items())),
         }
 
     delay_keys = (
@@ -664,6 +708,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         },
         "delay_summaries": delay_summaries,
         "agreement_status_first_seen": agreement_status_first_seen,
+        "feed_status_first_seen": feed_status_first_seen,
         "contracts": records,
         "interpretation": (
             "These milestones show when persisted evidence and control states first appeared. "
