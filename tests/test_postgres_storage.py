@@ -447,3 +447,39 @@ def test_postgres_late_window_shadow_is_persisted_and_graded_only_by_official_re
     assert stats["correct_calls"] == 1
     assert stats["accuracy_pct"] == 100.0
     assert stats["brier_score"] == pytest.approx((0.82 - 1.0) ** 2)
+
+
+def test_postgres_late_window_observation_after_official_settlement_is_graded_immediately():
+    ticker = "KXBTC15M-LATE-LATE-" + uuid.uuid4().hex[:12]
+    ledger = PredictionLedger()
+
+    # Settlement reconciliation may finish before a delayed research write arrives.
+    assert ledger.settle_contract(
+        ticker, settlement_price=None,
+        official_result="DOWN", settlement_source="KALSHI_VERIFIED",
+    ) == 0
+
+    observation_id = ledger.record_late_window_strategy_observation(
+        contract_ticker=ticker,
+        epoch_ts=1795176201.0,
+        seconds_remaining=99.0,
+        strike_price=90000.0,
+        brti_price=89900.0,
+        up_probability=0.20,
+        down_probability=0.80,
+        signal="DOWN",
+        status="CANDIDATE",
+        z_score=-2.0,
+        ask_price=0.70,
+        gross_edge_before_fees=0.10,
+        payload={"mode": "SHADOW_ONLY", "signal": "DOWN"},
+    )
+    rows = ledger.get_late_window_strategy_history(10, ticker)
+    assert len(rows) == 1
+    assert rows[0]["id"] == observation_id
+    assert rows[0]["settled"] == 1
+    assert rows[0]["settlement_source"] == "KALSHI_VERIFIED"
+    assert rows[0]["actual_outcome"] == "DOWN"
+    assert rows[0]["direction_correct"] == 1
+    assert rows[0]["brier_score"] == pytest.approx((0.20 - 0.0) ** 2)
+    assert ticker not in ledger.get_unsettled_contract_tickers()
