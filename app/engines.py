@@ -1560,9 +1560,6 @@ class FinalDecisionEngine:
                 "A confirmed safety control opposes the selected direction; the control withheld actionability."
             ]
             details.extend(control_conflicts)
-        elif early_required_but_neutral:
-            agreement = "INSUFFICIENT_EARLY_EVIDENCE"
-            details = ["Engine D is active but has no directional family reading; the early consistency check is not satisfied."]
         elif early_family_mismatch:
             agreement = "EARLY_FAMILY_MISMATCH"
             details = [
