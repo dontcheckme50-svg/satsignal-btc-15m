@@ -661,6 +661,35 @@ class PredictorOrchestrator:
                 "status": "UNAVAILABLE", "mode": "SHADOW_ONLY", "signal": "WAIT",
                 "rationale": f"Shadow diagnostic error isolated: {type(exc).__name__}",
             }
+        # Persist one research observation per 10-second bucket only
+        # when the late-window model has valid official inputs and is in its
+        # defined entry window. This ledger is separate from live locks/verdicts.
+        if (
+            record_to_db
+            and new_contract.is_official_kalshi
+            and new_contract.strike_source == "KALSHI_OFFICIAL"
+            and brti_is_fresh
+            and late_window_strategy.get("entry_window") is True
+            and late_window_strategy.get("z_score") is not None
+        ):
+            try:
+                self.ledger.record_late_window_strategy_observation(
+                    contract_ticker=new_contract.ticker,
+                    epoch_ts=ts,
+                    seconds_remaining=max(0.0, new_contract.seconds_remaining),
+                    strike_price=new_contract.strike_price,
+                    brti_price=official_brti_price,
+                    up_probability=late_window_strategy["up_probability"],
+                    down_probability=late_window_strategy["down_probability"],
+                    signal=late_window_strategy.get("signal", "WAIT"),
+                    status=late_window_strategy.get("status", "UNKNOWN"),
+                    z_score=late_window_strategy.get("z_score"),
+                    ask_price=late_window_strategy.get("ask_price"),
+                    gross_edge_before_fees=late_window_strategy.get("gross_edge_before_fees"),
+                    payload=late_window_strategy,
+                )
+            except Exception:
+                logger.exception("Failed to persist late-window shadow observation; core prediction cycle continues")
         if (
             record_to_db
             and new_contract.is_official_kalshi
