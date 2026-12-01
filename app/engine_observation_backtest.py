@@ -574,10 +574,14 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                 milestones["first_strong_consensus"] is None
                 and agreement_status == "STRONG_CONSENSUS"
             ):
-                selected = directional(final.get("signal")) or evidence_signal or forecast_signal
-                milestones["first_strong_consensus"] = capture(
-                    row, selected, agreement_status=agreement_status
-                )
+                # Consensus is only an actionable directional milestone when
+                # the final arbiter itself has issued UP or DOWN. Underlying
+                # engine directions do not count while the arbiter remains WAIT.
+                final_consensus_signal = directional(final.get("signal"))
+                if final_consensus_signal is not None:
+                    milestones["first_strong_consensus"] = capture(
+                        row, final_consensus_signal, agreement_status=agreement_status
+                    )
             final_signal = directional(final.get("signal"))
             if milestones["first_final_direction"] is None and final_signal:
                 milestones["first_final_direction"] = capture(
