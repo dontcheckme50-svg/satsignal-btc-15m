@@ -461,6 +461,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         "first_evidence_direction",
         "first_forecast_direction",
         "first_core_agreement",
+        "first_developing_radar_leader",
         "first_official_brti_radar_ready",
         "first_confirmed_radar_control",
         "first_strong_consensus",
@@ -606,6 +607,24 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
                     row, settlement_signal, evidence_quality=float(settlement["evidence_quality"])
                 )
 
+            # A provisional leader is a display/diagnostic observation, not a
+            # directional vote. Require the radar's own quality floor so empty
+            # or low-quality snapshots cannot look like early detection.
+            provisional_signal = directional(radar.get("provisional_leader"))
+            provisional_quality = radar.get("provisional_quality")
+            if (
+                milestones["first_developing_radar_leader"] is None
+                and provisional_signal is not None
+                and _finite(provisional_quality)
+                and float(provisional_quality) >= 0.35
+            ):
+                milestones["first_developing_radar_leader"] = capture(
+                    row, provisional_signal,
+                    provisional_quality=float(provisional_quality),
+                    leadership_state=str(radar.get("leadership_state") or "UNKNOWN"),
+                    radar_status=str(radar.get("status") or "UNKNOWN"),
+                )
+
             radar_signal = directional(radar.get("effective_control"))
             radar_ready = (
                 radar.get("status") == "READY"
@@ -688,6 +707,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         }
         for left, right in (
             ("first_core_agreement", "first_final_direction"),
+            ("first_developing_radar_leader", "first_final_direction"),
             ("first_official_brti_radar_ready", "first_final_direction"),
             ("first_confirmed_radar_control", "first_final_direction"),
             ("first_strong_consensus", "first_final_direction"),
@@ -805,6 +825,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
 
     delay_keys = (
         "first_core_agreement_to_first_final_direction_delay_seconds",
+        "first_developing_radar_leader_to_first_final_direction_delay_seconds",
         "first_official_brti_radar_ready_to_first_final_direction_delay_seconds",
         "first_confirmed_radar_control_to_first_final_direction_delay_seconds",
         "first_strong_consensus_to_first_final_direction_delay_seconds",
@@ -833,6 +854,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         "contracts": records,
         "interpretation": (
             "These milestones show when persisted evidence and control states first appeared. "
+            "Developing radar leader timing is sampled only at the stored observation cadence and is not a core vote. "
             "They do not reconstruct missing ticks, infer unrecorded feed freshness, or bypass "
             "the live official-contract, BRTI, volatility, confidence, consensus, or lock gates."
         ),
