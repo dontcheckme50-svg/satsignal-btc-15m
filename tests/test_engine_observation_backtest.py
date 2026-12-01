@@ -180,6 +180,12 @@ def test_adaptive_diagnostics_report_observed_feed_health_without_inventing_read
     assert diagnostics["feed_status_first_seen"]["KALSHI"] == {
         "contracts": 1, "statuses": {"STALE": 1},
     }
+    assert contract["first_feed_status_by_state"]["KALSHI"]["STALE"]["seconds_remaining"] == 700.0
+    assert contract["first_feed_status_by_state"]["KALSHI"]["LIVE"]["seconds_remaining"] == 400.0
+    assert diagnostics["feed_status_transitions_first_seen"]["KALSHI"] == {
+        "LIVE": {"contracts": 1, "mean_seconds_remaining": 400.0},
+        "STALE": {"contracts": 1, "mean_seconds_remaining": 700.0},
+    }
     # Feed status observations are reported separately; they do not imply
     # the complete live arbiter input contract was fresh or actionable.
     assert diagnostics["diagnostic_only"] is True
