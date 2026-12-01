@@ -1,0 +1,221 @@
+"""Late-window BTC strategy research signal.
+
+Shadow-only: this module never places orders or changes SATSIGNAL's verdict.
+It uses official Kalshi strike and official CF Benchmarks BRTI only. Probabilities
+are uncalibrated research estimates, not promised win rates.
+"""
+from __future__ import annotations
+
+import math
+from statistics import stdev
+from typing import Iterable
+
+
+ENTRY_MIN_REMAINING_SECONDS = 90.0
+ENTRY_MAX_REMAINING_SECONDS = 240.0
+MIN_HISTORY_MINUTES = 30
+MAX_HISTORY_MINUTES = 60
+Z_THRESHOLD = 1.75
+MAX_ASK_PRICE = 0.88
+FINAL_MINUTE_SECONDS = 60.0
+
+
+def _normal_cdf(value: float) -> float:
+    return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
+
+
+def _valid(value) -> bool:
+    try:
+        return math.isfinite(float(value)) and float(value) > 0
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _minute_returns(observations: Iterable[tuple], now: float) -> list[float]:
+    """Build minute-close log returns from official BRTI ticks, no proxy fills."""
+    buckets: dict[int, tuple[float, float]] = {}
+    try:
+        rows = list(observations)
+    except TypeError:
+        return []
+    for item in rows:
+        try:
+            ts, price = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError, OverflowError):
+            continue
+        if not math.isfinite(ts) or not _valid(price) or ts > now or ts < now - 3600:
+            continue
+        minute = int(ts // 60)
+        previous = buckets.get(minute)
+        if previous is None or ts > previous[0]:
+            buckets[minute] = (ts, price)
+    closes = [buckets[key][1] for key in sorted(buckets)]
+    return [
+        math.log(right / left)
+        for left, right in zip(closes, closes[1:])
+        if _valid(left) and _valid(right)
+    ][-MAX_HISTORY_MINUTES:]
+
+
+def evaluate_late_window(
+    *,
+    now: float,
+    ticker: str,
+    open_timestamp: float,
+    close_timestamp: float,
+    official_strike: float,
+    strike_source: str,
+    official_brti_price: float | None,
+    official_brti_age_seconds: float | None,
+    official_brti_history: Iterable[tuple],
+    yes_ask: float | None = None,
+    no_ask: float | None = None,
+) -> dict:
+    """Return shadow entry assessment plus a clearly provisional final-minute tracker."""
+    result = {
+        "status": "WAIT",
+        "mode": "SHADOW_ONLY",
+        "ticker": ticker,
+        "signal": "WAIT",
+        "seconds_remaining": None,
+        "z_score": None,
+        "up_probability": 0.5,
+        "down_probability": 0.5,
+        "sigma_1m": None,
+        "history_minutes": 0,
+        "entry_window": False,
+        "ask_price": None,
+        "gross_edge_before_fees": None,
+        "price_filter_passed": False,
+        "final_minute": {
+            "status": "NOT_STARTED",
+            "observed_seconds": 0,
+            "required_remaining_average": None,
+            "provisional_average": None,
+            "sampling_note": "Not an official settlement calculation; feed transport is 5Hz.",
+        },
+        "rationale": "",
+    }
+    try:
+        now = float(now)
+        opened = float(open_timestamp)
+        closed = float(close_timestamp)
+        strike = float(official_strike)
+    except (TypeError, ValueError, OverflowError):
+        result["status"] = "INVALID_CONTRACT"
+        result["rationale"] = "Contract timestamps or official strike are invalid."
+        return result
+    if (
+        not all(math.isfinite(x) for x in (now, opened, closed, strike))
+        or opened <= 0 or closed <= opened or strike <= 0
+        or strike_source != "KALSHI_OFFICIAL"
+        or not str(ticker or "").startswith("KXBTC15M")
+    ):
+        result["status"] = "BLOCKED_NON_OFFICIAL_CONTRACT"
+        result["rationale"] = "Requires the active official KXBTC15M contract and Kalshi floor_strike."
+        return result
+
+    remaining = closed - now
+    result["seconds_remaining"] = round(max(0.0, remaining), 3)
+    if not opened <= now < closed:
+        result["status"] = "CONTRACT_NOT_ACTIVE"
+        result["rationale"] = "The official contract is not active."
+        return result
+    if (
+        not _valid(official_brti_price)
+        or official_brti_age_seconds is None
+        or not math.isfinite(float(official_brti_age_seconds))
+        or not 0 <= float(official_brti_age_seconds) <= 5.0
+    ):
+        result["status"] = "WAITING_FOR_OFFICIAL_BRTI"
+        result["rationale"] = "Official BRTI is stale or unavailable; no spot or synthetic substitute is used."
+        return result
+
+    current = float(official_brti_price)
+    history = list(official_brti_history or [])
+    returns = _minute_returns(history, now)
+    result["history_minutes"] = len(returns)
+    if len(returns) >= MIN_HISTORY_MINUTES:
+        sigma = stdev(returns)
+        result["sigma_1m"] = sigma
+    else:
+        sigma = None
+
+    # Final-minute running diagnostic: one last official tick per elapsed
+    # second, selected from the 5Hz transport. This is explicitly provisional.
+    if remaining <= FINAL_MINUTE_SECONDS:
+        start = closed - FINAL_MINUTE_SECONDS
+        by_second: dict[int, tuple[float, float]] = {}
+        for item in history:
+            try:
+                ts, price = float(item[0]), float(item[1])
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
+            if not math.isfinite(ts) or not _valid(price) or not start <= ts <= now:
+                continue
+            second = int(ts)
+            previous = by_second.get(second)
+            if previous is None or ts > previous[0]:
+                by_second[second] = (ts, price)
+        elapsed = sorted(by_second)
+        values = [by_second[second][1] for second in elapsed]
+        if values:
+            running_sum = sum(values)
+            elapsed_count = len(values)
+            remaining_count = max(0, 60 - elapsed_count)
+            required = (
+                (60.0 * strike - running_sum) / remaining_count
+                if remaining_count else None
+            )
+            result["final_minute"] = {
+                "status": "PROVISIONAL_INCOMPLETE" if remaining_count else "PROVISIONAL_COMPLETE",
+                "observed_seconds": elapsed_count,
+                "remaining_seconds": remaining_count,
+                "provisional_average": running_sum / elapsed_count,
+                "required_remaining_average": required,
+                "sampling_note": (
+                    "One latest official BRTI transport tick per elapsed second; "
+                    "provisional only, not verified against Kalshi's settlement sampling."
+                ),
+            }
+        else:
+            result["final_minute"]["status"] = "NO_FINAL_MINUTE_OBSERVATIONS"
+
+    if sigma is None or not math.isfinite(sigma) or sigma <= 0:
+        result["status"] = "BUILDING_VOLATILITY_HISTORY"
+        result["rationale"] = "At least 30 valid one-minute BRTI returns are required; no probability is asserted."
+        return result
+
+    # Entry window excludes the final 60-second averaging interval itself.
+    in_window = ENTRY_MIN_REMAINING_SECONDS <= remaining <= ENTRY_MAX_REMAINING_SECONDS
+    result["entry_window"] = in_window
+    if not in_window:
+        result["status"] = "MONITORING"
+        result["rationale"] = "Waiting for the 11:00–13:30 remaining-time entry window."
+        return result
+
+    z = math.log(current / strike) / (sigma * math.sqrt(remaining / 60.0))
+    up = min(0.999, max(0.001, _normal_cdf(z)))
+    down = 1.0 - up
+    signal = "UP" if z >= Z_THRESHOLD else ("DOWN" if z <= -Z_THRESHOLD else "WAIT")
+    ask = yes_ask if signal == "UP" else (no_ask if signal == "DOWN" else None)
+    valid_ask = ask is not None and math.isfinite(float(ask)) and 0.0 <= float(ask) <= 1.0
+    price_pass = bool(signal in ("UP", "DOWN") and valid_ask and float(ask) <= MAX_ASK_PRICE)
+    probability = up if signal == "UP" else down if signal == "DOWN" else max(up, down)
+    result.update({
+        "status": "CANDIDATE" if price_pass else ("PRICE_FILTERED" if signal in ("UP", "DOWN") else "WAIT"),
+        "signal": signal if price_pass else "WAIT",
+        "z_score": round(z, 5),
+        "up_probability": round(up, 6),
+        "down_probability": round(down, 6),
+        "ask_price": float(ask) if valid_ask else None,
+        "gross_edge_before_fees": round(probability - float(ask), 6) if valid_ask else None,
+        "price_filter_passed": price_pass,
+        "rationale": (
+            "Shadow candidate only; 1.75 Z threshold and $0.88 ask ceiling are unvalidated hypotheses. "
+            "Probability assumes a diffusion model and is not calibrated to settlement-average outcomes."
+            if price_pass else
+            "No shadow entry: directional threshold or ask-price filter was not satisfied."
+        ),
+    })
+    return result
