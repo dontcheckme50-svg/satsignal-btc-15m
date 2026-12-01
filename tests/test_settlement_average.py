@@ -25,7 +25,7 @@ def test_calculates_complete_one_hz_sixty_second_average():
 
 def test_five_hz_transport_updates_are_not_misread_as_sixty_settlement_seconds():
     result = calculate_closing_window(_five_hz(), 1600.0)
-    assert result["status"] == "DUPLICATE_OR_OUTSIDE_SECOND_BUCKET"
+    assert result["status"] == "NOT_ONE_SECOND_SAMPLED"
     assert result["average"] is None
 
 
