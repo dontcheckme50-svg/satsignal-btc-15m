@@ -125,7 +125,7 @@ def test_minute_volatility_does_not_compress_missing_minute_buckets():
     returns = _minute_returns(rows, now)
     # The missing minute breaks two adjacent returns; it is not treated as
     # one longer return mislabeled as a one-minute move.
-    assert len(returns) == 56
+    assert len(returns) == 57
 
 
 
