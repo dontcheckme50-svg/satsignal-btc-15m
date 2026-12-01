@@ -134,7 +134,8 @@ class PredictionLedger:
                     won INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS verified_contract_settlements (
-                    contract_ticker TEXT PRIMARY KEY,
+                    id BIGSERIAL PRIMARY KEY,
+                    contract_ticker TEXT NOT NULL UNIQUE,
                     actual_outcome TEXT NOT NULL CHECK (actual_outcome IN ('UP','DOWN')),
                     settlement_price DOUBLE PRECISION,
                     settlement_source TEXT NOT NULL,
