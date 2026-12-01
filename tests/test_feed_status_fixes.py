@@ -570,6 +570,7 @@ def test_kalshi_ticker_parser_accepts_valid_incremental_quote_updates():
         "yes_ask_dollars": 0.47,
     }
     assert MarketDataHub._validated_kalshi_market_quotes(parsed[2]) is None
+    assert MarketDataHub._kalshi_quote_event_is_fresh(parsed[2], merged) is False
 
     # A complete pair in the event itself is eligible to refresh freshness.
     complete_event = {
@@ -577,6 +578,7 @@ def test_kalshi_ticker_parser_accepts_valid_incremental_quote_updates():
         "yes_ask_dollars": 0.47,
     }
     assert MarketDataHub._validated_kalshi_market_quotes(complete_event) == complete_event
+    assert MarketDataHub._kalshi_quote_event_is_fresh(complete_event, complete_event) is True
 
     # A first partial update on a new contract remains incomplete.
     assert MarketDataHub._validated_kalshi_market_quotes(parsed[2]) is None
