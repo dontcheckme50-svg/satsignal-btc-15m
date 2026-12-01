@@ -141,12 +141,21 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
         official_result="UP", settlement_source="KALSHI_VERIFIED",
     ) == 1
 
+    # Simulate a contract settled before the verified-settlement registry
+    # existed. The legacy official prediction row must remain a valid source.
+    with ledger._connection(immediate=True) as conn:
+        conn.execute(
+            "DELETE FROM verified_contract_settlements WHERE contract_ticker = ?",
+            (ticker,),
+        )
+
     rows = ledger.get_engine_observation_backtest_rows()
     matching = [row for row in rows if row["contract_ticker"] == ticker]
     assert len(matching) == 2
     assert [row["seconds_remaining"] for row in matching] == [299.0, 298.0]
     assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in matching)
     assert all(row["actual_outcome"] == "UP" for row in matching)
+    assert all(row["locked_strike_price"] == 90000.0 for row in matching)
     assert all(row["payload"]["contract"]["ticker"] == ticker for row in matching)
 
 
