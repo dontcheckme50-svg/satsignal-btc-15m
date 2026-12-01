@@ -1349,10 +1349,10 @@ class MarketDataHub:
                 if value is None:
                     return None
                 quotes[field] = value
-        # A ticker message may be incremental. Do not let one updated side
-        # refresh the timestamp for a complete quote snapshot; require the
-        # message itself to contain a valid YES or NO bid/ask pair.
-        if cls._validated_kalshi_market_quotes(quotes) is None:
+        # Kalshi ticker events may be incremental: accept valid changed
+        # fields, then validate the merged same-contract quote snapshot in
+        # the WebSocket loop before advancing quote freshness.
+        if not quotes:
             return None
         return expected_ticker, source_ts, quotes
 
@@ -1447,12 +1447,31 @@ class MarketDataHub:
                                         if current is None or current.ticker != contract.ticker:
                                             break
                                         updates = current.model_dump()
+                                        candidate_quotes = {
+                                            field: updates.get(field)
+                                            for field in (
+                                                "yes_bid_dollars", "yes_ask_dollars",
+                                                "no_bid_dollars", "no_ask_dollars",
+                                            )
+                                        }
+                                        candidate_quotes.update(quotes)
+                                        validated_quotes = self._validated_kalshi_market_quotes(candidate_quotes)
+                                        has_complete_pair = (
+                                            {"yes_bid_dollars", "yes_ask_dollars"}.issubset(
+                                                key for key, value in candidate_quotes.items() if value is not None
+                                            )
+                                            or {"no_bid_dollars", "no_ask_dollars"}.issubset(
+                                                key for key, value in candidate_quotes.items() if value is not None
+                                            )
+                                        )
+                                        # Reject a crossed merged pair without corrupting the
+                                        # last good snapshot. Incomplete first updates may be kept,
+                                        # but cannot refresh quote freshness until a pair is complete.
+                                        if has_complete_pair and validated_quotes is None:
+                                            continue
                                         updates.update(quotes)
                                         self.kalshi_contract = ContractInfo(**updates)
-                                        # A ticker event may contain only one side. That is a valid
-                                        # incremental update, but it must not make a new contract's
-                                        # incomplete quote snapshot look fresh/actionable.
-                                        if self._validated_kalshi_market_quotes(updates) is not None:
+                                        if validated_quotes is not None:
                                             self.last_kalshi_ts = source_ts
                                             self.kalshi_status_detail = (
                                                 f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
