@@ -133,6 +133,13 @@ class PredictionLedger:
                     actual_outcome TEXT,
                     won INTEGER
                 );
+                CREATE TABLE IF NOT EXISTS verified_contract_settlements (
+                    contract_ticker TEXT PRIMARY KEY,
+                    actual_outcome TEXT NOT NULL CHECK (actual_outcome IN ('UP','DOWN')),
+                    settlement_price DOUBLE PRECISION,
+                    settlement_source TEXT NOT NULL,
+                    settled_at_epoch DOUBLE PRECISION NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS prediction_observations (
                     id BIGSERIAL PRIMARY KEY,
                     contract_ticker TEXT NOT NULL,
@@ -1172,6 +1179,11 @@ class PredictionLedger:
                          AND contract_ticker LIKE 'KXBTC15M%'
                        GROUP BY contract_ticker
                        UNION ALL
+                       SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                       FROM prediction_observations
+                       WHERE contract_ticker LIKE 'KXBTC15M%'
+                       GROUP BY contract_ticker
+                       UNION ALL
                        SELECT contract_ticker,
                               COALESCE(
                                   EXTRACT(EPOCH FROM MIN(timestamp_iso::timestamptz)),
@@ -1237,6 +1249,14 @@ class PredictionLedger:
             if settlement_price is not None and (not math.isfinite(settlement_price) or settlement_price <= 0):
                 settlement_price = None
         with self._connection(immediate=True) as conn:
+            if settlement_source == "KALSHI_VERIFIED" and official_result in ("UP", "DOWN"):
+                conn.execute(
+                    """INSERT INTO verified_contract_settlements
+                       (contract_ticker, actual_outcome, settlement_price, settlement_source, settled_at_epoch)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT (contract_ticker) DO NOTHING""",
+                    (contract_ticker, official_result, settlement_price, settlement_source, time.time()),
+                )
             rows = conn.execute("SELECT * FROM predictions WHERE contract_ticker = ? AND is_official_lock = 1 AND settled = 0", (contract_ticker,)).fetchall()
             updated = 0
             for r in rows:
@@ -1613,16 +1633,14 @@ class PredictionLedger:
         with self._connection() as conn:
             rows = conn.execute(
                 """SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
-                          o.payload_json, p.actual_outcome, p.settlement_source,
-                          p.settled, p.strike_price AS locked_strike_price
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, NULL AS locked_strike_price
                    FROM prediction_observations o
-                   INNER JOIN predictions p
-                     ON p.contract_ticker = o.contract_ticker
-                    AND p.is_official_lock = 1
-                   WHERE p.settled = 1
-                     AND p.settlement_source = 'KALSHI_VERIFIED'
-                     AND p.actual_outcome IN ('UP', 'DOWN')
-                   ORDER BY p.epoch_ts ASC, o.epoch_ts ASC"""
+                   INNER JOIN verified_contract_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   WHERE s.settlement_source = 'KALSHI_VERIFIED'
+                     AND s.actual_outcome IN ('UP', 'DOWN')
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
             ).fetchall()
         result = []
         for row in rows:
