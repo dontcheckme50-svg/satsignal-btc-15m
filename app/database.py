@@ -1643,14 +1643,32 @@ class PredictionLedger:
         """Load only observations attached to verified, settled official contracts."""
         with self._connection() as conn:
             rows = conn.execute(
-                """SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch, NULL AS locked_strike_price
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch,
+                              p.strike_price AS locked_strike_price
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
                           o.payload_json, s.actual_outcome, s.settlement_source,
-                          1 AS settled, NULL AS locked_strike_price
+                          1 AS settled, s.locked_strike_price
                    FROM prediction_observations o
-                   INNER JOIN verified_contract_settlements s
+                   INNER JOIN verified_settlements s
                      ON s.contract_ticker = o.contract_ticker
-                   WHERE s.settlement_source = 'KALSHI_VERIFIED'
-                     AND s.actual_outcome IN ('UP', 'DOWN')
                    ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
             ).fetchall()
         result = []
