@@ -492,6 +492,11 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         first_feed_status: dict[str, dict] = {}
         first_engine_inputs_fresh: dict | None = None
         first_engine_inputs_blocked: dict | None = None
+        input_gate_first_seen: dict[str, dict[str, dict]] = defaultdict(dict)
+        input_gate_names = (
+            "spot_fresh", "book_fresh", "book_source_matches_spot",
+            "official_contract_fresh", "official_brti_fresh",
+        )
         for row in ordered:
             payload = row["payload"]
             evidence = payload.get("evidence") or {}
@@ -518,6 +523,13 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
 
             # Only use explicitly persisted gate booleans. Feed labels alone
             # cannot reconstruct matching-book, official-contract, or BRTI readiness.
+            for gate_name in input_gate_names:
+                gate_value = input_eligibility.get(gate_name)
+                if isinstance(gate_value, bool) and gate_value not in input_gate_first_seen[gate_name]:
+                    input_gate_first_seen[gate_name][str(gate_value).lower()] = {
+                        "epoch_ts": row["epoch_ts"],
+                        "seconds_remaining": row["seconds_remaining"],
+                    }
             if input_eligibility and (
                 first_engine_inputs_fresh is None
                 and input_eligibility.get("engine_inputs_fresh") is True
@@ -658,6 +670,9 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             "first_feed_status": first_feed_status,
             "first_engine_inputs_fresh": first_engine_inputs_fresh,
             "first_engine_inputs_blocked": first_engine_inputs_blocked,
+            "input_gate_first_seen": {
+                name: statuses for name, statuses in sorted(input_gate_first_seen.items())
+            },
         }
         for left, right in (
             ("first_core_agreement", "first_final_direction"),
@@ -733,6 +748,22 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             ) if captures else None,
         }
 
+    gate_first_seen_summary = {}
+    for gate_name in input_gate_names:
+        gate_first_seen_summary[gate_name] = {}
+        for gate_state in ("false", "true"):
+            captures = [
+                item["input_gate_first_seen"].get(gate_name, {}).get(gate_state)
+                for item in records
+            ]
+            captures = [item for item in captures if item is not None]
+            gate_first_seen_summary[gate_name][gate_state] = {
+                "contracts": len(captures),
+                "mean_seconds_remaining": round(
+                    sum(item["seconds_remaining"] for item in captures) / len(captures), 1
+                ) if captures else None,
+            }
+
     delay_keys = (
         "first_core_agreement_to_first_final_direction_delay_seconds",
         "first_official_brti_radar_ready_to_first_final_direction_delay_seconds",
@@ -758,6 +789,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         "agreement_status_first_seen": agreement_status_first_seen,
         "feed_status_first_seen": feed_status_first_seen,
         "input_eligibility_first_seen": eligibility_first_seen,
+        "input_gate_first_seen": gate_first_seen_summary,
         "contracts": records,
         "interpretation": (
             "These milestones show when persisted evidence and control states first appeared. "
