@@ -852,4 +852,3 @@ def test_official_brti_history_retains_full_sixty_minute_5hz_window():
     assert len(history) == 18_000
     assert history[0] == (start_ts + 0.2, 90_001.0)
     assert history[-1] == (start_ts + 3_600.0, 108_000.0)
-
