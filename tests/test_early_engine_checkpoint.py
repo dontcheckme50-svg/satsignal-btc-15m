@@ -163,3 +163,39 @@ def test_early_engine_checkpoint_database_failure_is_non_fatal_and_retryable():
     assert second == 1
     assert orchestrator._early_checkpoint_recorded_ticker == contract.ticker
     assert len(ledger.rows) == 1
+
+
+
+def test_early_engine_wait_is_verified_but_excluded_from_directional_accuracy():
+    ledger = PredictionLedger()
+    before = ledger.get_scoreboard()
+    ticker = "KXBTC15M-EARLY-WAIT-" + uuid4().hex[:12]
+    ledger.record_early_engine_checkpoint(
+        contract_ticker=ticker,
+        timestamp_iso="2026-12-01 12:05:00 UTC",
+        epoch_ts=1796126700.0,
+        seconds_remaining=600.0,
+        strike_price=100000.0,
+        signal="WAIT",
+        confidence=50.0,
+        up_prob=0.5,
+        down_prob=0.5,
+    )
+
+    ledger.settle_contract(
+        ticker, settlement_price=None, official_result="DOWN",
+        settlement_source="KALSHI_VERIFIED",
+    )
+    with ledger._connection() as conn:
+        row = conn.execute(
+            "SELECT settled, actual_outcome, won FROM early_engine_checkpoints WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+
+    after = ledger.get_scoreboard()
+    assert row["settled"] == 1
+    assert row["actual_outcome"] == "DOWN"
+    assert row["won"] is None
+    assert after.early_checkpoint_scored == before.early_checkpoint_scored
+    assert after.early_checkpoint_wins == before.early_checkpoint_wins
+    assert after.early_checkpoint_losses == before.early_checkpoint_losses
