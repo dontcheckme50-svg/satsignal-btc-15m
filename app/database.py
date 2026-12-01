@@ -1320,6 +1320,11 @@ class PredictionLedger:
                         FROM settlement_win_radar_observations
                         WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
                         GROUP BY contract_ticker
+                        UNION ALL
+                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                        FROM late_window_strategy_observations
+                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                        GROUP BY contract_ticker
                    )
                    SELECT contract_ticker, MIN(first_seen) AS first_seen
                    FROM pending
