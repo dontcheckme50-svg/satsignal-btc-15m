@@ -1349,14 +1349,11 @@ class MarketDataHub:
                 if value is None:
                     return None
                 quotes[field] = value
-        if not quotes:
+        # A ticker message may be incremental. Do not let one updated side
+        # refresh the timestamp for a complete quote snapshot; require the
+        # message itself to contain a valid YES or NO bid/ask pair.
+        if cls._validated_kalshi_market_quotes(quotes) is None:
             return None
-        if "yes_bid_dollars" in quotes and "yes_ask_dollars" in quotes:
-            if quotes["yes_bid_dollars"] > quotes["yes_ask_dollars"]:
-                return None
-        if "no_bid_dollars" in quotes and "no_ask_dollars" in quotes:
-            if quotes["no_bid_dollars"] > quotes["no_ask_dollars"]:
-                return None
         return expected_ticker, source_ts, quotes
 
     async def _kalshi_ticker_websocket_loop(self) -> None:
