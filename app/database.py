@@ -174,6 +174,23 @@ class PredictionLedger:
                     payload_json TEXT NOT NULL DEFAULT '{}',
                     UNIQUE (contract_ticker, checkpoint_type)
                 );
+                CREATE TABLE IF NOT EXISTS early_engine_checkpoints (
+                    id BIGSERIAL PRIMARY KEY,
+                    contract_ticker TEXT NOT NULL UNIQUE,
+                    timestamp_iso TEXT NOT NULL,
+                    epoch_ts DOUBLE PRECISION NOT NULL,
+                    seconds_remaining DOUBLE PRECISION NOT NULL,
+                    strike_price DOUBLE PRECISION NOT NULL,
+                    signal TEXT NOT NULL CHECK (signal IN ('UP','DOWN','WAIT')),
+                    confidence DOUBLE PRECISION NOT NULL,
+                    up_prob DOUBLE PRECISION NOT NULL,
+                    down_prob DOUBLE PRECISION NOT NULL,
+                    settled INTEGER NOT NULL DEFAULT 0,
+                    settlement_source TEXT,
+                    settlement_price DOUBLE PRECISION,
+                    actual_outcome TEXT,
+                    won INTEGER
+                );
                 CREATE TABLE IF NOT EXISTS absorption_reversal_observations (
                     id BIGSERIAL PRIMARY KEY,
                     contract_ticker TEXT NOT NULL,
@@ -249,6 +266,7 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_observation_contract_epoch ON prediction_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_checkpoint_contract_epoch ON checkpoint_predictions(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_checkpoint_unsettled ON checkpoint_predictions(settled);
+                CREATE INDEX IF NOT EXISTS idx_early_engine_checkpoints_unsettled ON early_engine_checkpoints(settled);
                 CREATE INDEX IF NOT EXISTS idx_absorption_contract_epoch ON absorption_reversal_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_absorption_unsettled ON absorption_reversal_observations(settled);
                 CREATE INDEX IF NOT EXISTS idx_win_radar_contract_epoch ON settlement_win_radar_observations(contract_ticker, epoch_ts);
@@ -323,6 +341,7 @@ class PredictionLedger:
                     """SELECT 'predictions' AS table_name, COUNT(*) AS row_count FROM predictions
                        UNION ALL SELECT 'prediction_observations', COUNT(*) FROM prediction_observations
                        UNION ALL SELECT 'checkpoint_predictions', COUNT(*) FROM checkpoint_predictions
+                       UNION ALL SELECT 'early_engine_checkpoints', COUNT(*) FROM early_engine_checkpoints
                        UNION ALL SELECT 'absorption_reversal_observations', COUNT(*) FROM absorption_reversal_observations
                        UNION ALL SELECT 'settlement_win_radar_observations', COUNT(*) FROM settlement_win_radar_observations
                        UNION ALL SELECT 'forecast_locks', COUNT(*) FROM forecast_locks
@@ -351,6 +370,57 @@ class PredictionLedger:
                 "connection_check": "failed",
                 "error_type": type(exc).__name__,
             }
+
+    def record_early_engine_checkpoint(
+        self, *, contract_ticker: str, timestamp_iso: str, epoch_ts: float,
+        seconds_remaining: float, strike_price: float, signal: str,
+        confidence: float, up_prob: float, down_prob: float,
+    ) -> int:
+        """Persist one immutable Early Engine checkpoint for an official contract."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Early Engine checkpoints require an official KXBTC15M ticker")
+        if signal not in ("UP", "DOWN", "WAIT"):
+            raise ValueError("Early Engine signal must be UP, DOWN, or WAIT")
+        numeric = {
+            "epoch_ts": epoch_ts, "seconds_remaining": seconds_remaining,
+            "strike_price": strike_price, "confidence": confidence,
+            "up_prob": up_prob, "down_prob": down_prob,
+        }
+        for name, value in numeric.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"Invalid Early Engine checkpoint {name}") from None
+            if not math.isfinite(number):
+                raise ValueError(f"Invalid Early Engine checkpoint {name}")
+            numeric[name] = number
+        if numeric["seconds_remaining"] < 0 or numeric["strike_price"] <= 0:
+            raise ValueError("Early Engine checkpoint strike and time are invalid")
+        if not 0.0 <= numeric["confidence"] <= 100.0:
+            raise ValueError("Early Engine confidence must be between 0 and 100")
+        if not 0.0 <= numeric["up_prob"] <= 1.0 or not 0.0 <= numeric["down_prob"] <= 1.0:
+            raise ValueError("Early Engine probabilities must be between 0 and 1")
+        if abs(numeric["up_prob"] + numeric["down_prob"] - 1.0) > 0.02:
+            raise ValueError("Early Engine probabilities must sum to approximately 1")
+        _validate_prediction_timestamp_pair(timestamp_iso, numeric["epoch_ts"])
+        with self._connection() as conn:
+            conn.execute(
+                """INSERT INTO early_engine_checkpoints (
+                    contract_ticker, timestamp_iso, epoch_ts, seconds_remaining,
+                    strike_price, signal, confidence, up_prob, down_prob
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contract_ticker) DO NOTHING""",
+                (contract_ticker, timestamp_iso, numeric["epoch_ts"],
+                 numeric["seconds_remaining"], numeric["strike_price"], signal,
+                 numeric["confidence"], numeric["up_prob"], numeric["down_prob"]),
+            )
+            row = conn.execute(
+                "SELECT id FROM early_engine_checkpoints WHERE contract_ticker = ?",
+                (contract_ticker,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("Early Engine checkpoint insert could not be verified")
+            return int(row["id"])
 
     def record_multi_exchange_reference(self, epoch_ts: float, contract_ticker: str, strike_price: Optional[float], primary_spot_price: Optional[float], official_brti_price: Optional[float], snapshot: dict) -> int:
         reference_price = snapshot.get("reference_price")
@@ -1205,6 +1275,11 @@ class PredictionLedger:
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                       FROM early_engine_checkpoints
+                       WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                       GROUP BY contract_ticker
+                       UNION ALL
+                       SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM forecast_locks
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
                        GROUP BY contract_ticker
@@ -1358,6 +1433,21 @@ class PredictionLedger:
                     (settlement_source, settlement_price, outcome, won, contract_ticker),
                 )
 
+            # Only a verified Kalshi result may grade this independent checkpoint.
+            if settlement_source == "KALSHI_VERIFIED" and official_result in ("UP", "DOWN"):
+                early_rows = conn.execute(
+                    "SELECT id, signal FROM early_engine_checkpoints WHERE contract_ticker = ? AND settled = 0",
+                    (contract_ticker,),
+                ).fetchall()
+                for early_row in early_rows:
+                    early_won = None if early_row["signal"] == "WAIT" else int(early_row["signal"] == official_result)
+                    conn.execute(
+                        """UPDATE early_engine_checkpoints SET settled = 1,
+                           settlement_source = ?, settlement_price = ?, actual_outcome = ?, won = ?
+                           WHERE id = ? AND settled = 0""",
+                        (settlement_source, settlement_price, official_result, early_won, early_row["id"]),
+                    )
+
             open_trades = conn.execute("SELECT * FROM trades WHERE contract_ticker = ? AND status = 'OPEN'", (contract_ticker,)).fetchall()
             for tr in open_trades:
                 pred_row = conn.execute("SELECT strike_price, actual_outcome FROM predictions WHERE contract_ticker = ? AND is_official_lock = 1 LIMIT 1", (contract_ticker,)).fetchone()
@@ -1458,6 +1548,11 @@ class PredictionLedger:
                        ) AS market_wins
                    FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"""
             ).fetchone()
+            early_stats = conn.execute(
+                """SELECT COUNT(*) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL) AS n,
+                          COALESCE(SUM(won) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL), 0) AS wins
+                   FROM early_engine_checkpoints WHERE settled = 1"""
+            ).fetchone()
             trade_stats = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
             ).fetchone()
@@ -1469,6 +1564,7 @@ class PredictionLedger:
         f_n, f_wins, f_losses, f_acc = metrics(p["final_n"], p["final_wins"])
         m_n, m_wins, m_losses, m_acc = metrics(p["main_n"], p["main_wins"])
         e_n, e_wins, e_losses, e_acc = metrics(p["early_n"], p["early_wins"])
+        ec_n, ec_wins, ec_losses, ec_acc = metrics(early_stats["n"], early_stats["wins"])
         ff_n, ff_wins, ff_losses, ff_acc = metrics(f["n"], f["wins"])
         fb_n, fb_wins, fb_losses, fb_acc = metrics(f["brti_n"], f["brti_wins"])
         ft_n, ft_wins, ft_losses, ft_acc = metrics(f["tape_n"], f["tape_wins"])
@@ -1481,6 +1577,8 @@ class PredictionLedger:
             final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
             main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
             early_accuracy_pct=e_acc,
+            early_checkpoint_scored=ec_n, early_checkpoint_wins=ec_wins,
+            early_checkpoint_losses=ec_losses, early_checkpoint_accuracy_pct=ec_acc,
             forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
             forecast_accuracy_pct=ff_acc,
             forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
