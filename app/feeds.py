@@ -1473,7 +1473,6 @@ class MarketDataHub:
                                         # Freshness must be earned by this WebSocket event
                                         # itself, not by combining one new side with an
                                         # opposite-side quote from an older snapshot.
-                                        event_quote_snapshot = self._validated_kalshi_market_quotes(quotes)
                                         validated_quotes = self._validated_kalshi_market_quotes(candidate_quotes)
                                         event_refreshes_freshness = self._kalshi_quote_event_is_fresh(
                                             quotes, candidate_quotes
