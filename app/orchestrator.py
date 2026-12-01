@@ -790,6 +790,26 @@ class PredictorOrchestrator:
                 # arbiter-overwritten display signal for leakage-safe scoring.
                 "forecast": forecast.model_dump(),
                 "final": final.model_dump(),
+                # Persist the exact input-freshness gates used in this cycle.
+                # These fields are observational only; they do not alter any
+                # engine, arbiter, checkpoint, or lock decision.
+                "input_eligibility": {
+                    "evaluated_at_ts": ts,
+                    "spot_fresh": bool(
+                        spot_age is not None
+                        and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
+                    ),
+                    "spot_age_seconds": None if spot_age is None else round(spot_age, 3),
+                    "book_fresh": bool(book_fresh),
+                    "book_age_seconds": None if book_age is None else round(book_age, 3),
+                    "book_source_matches_spot": bool(book_source_matches),
+                    "official_contract_fresh": bool(official_contract_fresh),
+                    "kalshi_age_seconds": None if kalshi_age is None else round(kalshi_age, 3),
+                    "official_brti_fresh": bool(brti_is_fresh),
+                    "brti_age_seconds": None if brti_age is None else round(brti_age, 3),
+                    "research_inputs_fresh": bool(research_inputs_fresh),
+                    "engine_inputs_fresh": bool(engine_inputs_fresh),
+                },
                 "feeds": [feed.model_dump() for feed in self.hub.get_feed_statuses()],
             }
             self.ledger.record_prediction_observation(

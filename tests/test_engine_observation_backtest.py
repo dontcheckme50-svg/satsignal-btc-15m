@@ -34,6 +34,166 @@ def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP
     }
 
 
+
+def test_adaptive_opportunity_diagnostics_measure_first_core_agreement_vs_final_direction():
+    early = _observation(
+        "KXBTC15M-ADAPTIVE-A", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="WAIT", forecast_model="UP", forecast_up=0.75,
+    )
+    late = _observation(
+        "KXBTC15M-ADAPTIVE-A", 700.0, 1000.0, 300.0,
+        outcome="UP", final_signal="UP", forecast_model="UP", forecast_up=0.80,
+    )
+
+    report = evaluate_engine_observations([late, early])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["diagnostic_only"] is True
+    assert diagnostics["not_a_prediction_or_lock_rule"] is True
+    assert diagnostics["milestones"]["first_evidence_direction"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_forecast_direction"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_core_agreement"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_core_agreement"]["accuracy_pct"] == 100.0
+    assert diagnostics["milestones"]["first_core_agreement"]["mean_seconds_remaining"] == 600.0
+    assert diagnostics["milestones"]["first_final_direction"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_final_direction"]["mean_seconds_remaining"] == 300.0
+    assert diagnostics["delay_summaries"]["first_core_agreement_to_first_final_direction_delay_seconds"]["mean_delay_seconds"] == 300.0
+    assert diagnostics["contracts"][0]["first_core_agreement_to_first_final_direction_delay_seconds"] == 300.0
+
+
+def test_adaptive_opportunity_diagnostics_do_not_treat_disagreement_as_eligibility():
+    row = _observation(
+        "KXBTC15M-ADAPTIVE-B", 400.0, 1000.0, 600.0,
+        outcome="DOWN", final_signal="WAIT", forecast_model="UP", forecast_up=0.75,
+    )
+    # The fixture defaults Evidence to UP; make the raw engines genuinely
+    # disagree so this test verifies directional arbitration, not outcome scoring.
+    row["payload"]["evidence"]["signal"] = "DOWN"
+    report = evaluate_engine_observations([row])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["milestones"]["first_core_agreement"]["contracts"] == 0
+    assert diagnostics["milestones"]["first_final_direction"]["contracts"] == 0
+    assert diagnostics["contracts"][0]["first_core_agreement"] is None
+    assert diagnostics["contracts"][0]["first_final_direction"] is None
+
+
+def test_adaptive_opportunity_diagnostics_measure_official_brti_and_control_milestones():
+    row = _observation(
+        "KXBTC15M-ADAPTIVE-C", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="UP", forecast_model="UP", forecast_up=0.80,
+    )
+    row["payload"]["contract"]["strike_price"] = 100000.0
+    # The radar milestone requires proof that official BRTI was fresh in
+    # this exact observation, not merely a READY radar status.
+    row["payload"]["input_eligibility"] = {"official_brti_fresh": True}
+    row["payload"]["settlement_win_radar"] = {
+        "status": "READY", "signal": "UP", "up_probability": 0.80,
+        "down_probability": 0.20, "evidence_quality": 0.90,
+        "brti_price": 100100.0, "strike_price": 100000.0,
+    }
+    row["payload"]["radar_leadership"] = {
+        "status": "READY", "effective_control": "UP",
+        "reversal_confirmed": True, "evidence_quality": 0.90,
+    }
+    row["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+
+    report = evaluate_engine_observations([row])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["milestones"]["first_official_brti_radar_ready"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_confirmed_radar_control"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_strong_consensus"]["contracts"] == 1
+    assert diagnostics["delay_summaries"]["first_strong_consensus_to_first_final_direction_delay_seconds"]["mean_delay_seconds"] == 0.0
+    assert diagnostics["contracts"][0]["agreement_status_counts"] == {"STRONG_CONSENSUS": 1}
+
+
+def test_strong_consensus_wait_does_not_count_until_final_direction():
+    waiting_consensus = _observation(
+        "KXBTC15M-ADAPTIVE-E", 300.0, 1000.0, 700.0,
+        outcome="UP", final_signal="WAIT", forecast_model="UP",
+    )
+    waiting_consensus["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+    directional_consensus = _observation(
+        "KXBTC15M-ADAPTIVE-E", 600.0, 1000.0, 400.0,
+        outcome="UP", final_signal="UP", forecast_model="UP",
+    )
+    directional_consensus["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+
+    report = evaluate_engine_observations([directional_consensus, waiting_consensus])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["milestones"]["first_strong_consensus"]["contracts"] == 1
+    assert diagnostics["milestones"]["first_strong_consensus"]["mean_seconds_remaining"] == 400.0
+    assert diagnostics["contracts"][0]["first_strong_consensus"]["signal"] == "UP"
+
+
+def test_adaptive_opportunity_diagnostics_track_first_arbiter_wait_states():
+    blocked = _observation(
+        "KXBTC15M-ADAPTIVE-D", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    blocked["payload"]["final"]["agreement_status"] = "BLOCKED_INPUTS"
+    blocked["payload"]["final"]["rationale"] = "WAIT: Live inputs are stale."
+    consensus = _observation(
+        "KXBTC15M-ADAPTIVE-D", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    consensus["payload"]["final"]["agreement_status"] = "STRONG_CONSENSUS"
+
+    report = evaluate_engine_observations([consensus, blocked])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_agreement_status"]["BLOCKED_INPUTS"]["seconds_remaining"] == 700.0
+    assert contract["first_agreement_status"]["STRONG_CONSENSUS"]["seconds_remaining"] == 400.0
+    assert diagnostics["agreement_status_first_seen"]["BLOCKED_INPUTS"] == {
+        "contracts": 1, "mean_seconds_remaining": 700.0,
+    }
+    assert diagnostics["agreement_status_first_seen"]["STRONG_CONSENSUS"] == {
+        "contracts": 1, "mean_seconds_remaining": 400.0,
+    }
+
+
+def test_adaptive_diagnostics_report_observed_feed_health_without_inventing_readiness():
+    live = _observation(
+        "KXBTC15M-ADAPTIVE-F", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    live["payload"]["feeds"] = [
+        {"name": "CF_BENCHMARKS_BRTI", "status": "LIVE", "age_seconds": 0.8},
+        {"name": "KALSHI", "status": "STALE", "age_seconds": 18.0},
+    ]
+    later = _observation(
+        "KXBTC15M-ADAPTIVE-F", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    later["payload"]["feeds"] = [
+        {"name": "CF_BENCHMARKS_BRTI", "status": "LIVE", "age_seconds": 0.7},
+        {"name": "KALSHI", "status": "LIVE", "age_seconds": 1.0},
+    ]
+
+    report = evaluate_engine_observations([later, live])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_feed_status"]["CF_BENCHMARKS_BRTI"]["status"] == "LIVE"
+    assert contract["first_feed_status"]["KALSHI"]["status"] == "STALE"
+    assert contract["feed_status_counts"]["KALSHI"] == {"LIVE": 1, "STALE": 1}
+    assert diagnostics["feed_status_first_seen"]["KALSHI"] == {
+        "contracts": 1, "statuses": {"STALE": 1},
+    }
+    assert contract["first_feed_status_by_state"]["KALSHI"]["STALE"]["seconds_remaining"] == 700.0
+    assert contract["first_feed_status_by_state"]["KALSHI"]["LIVE"]["seconds_remaining"] == 400.0
+    assert diagnostics["feed_status_transitions_first_seen"]["KALSHI"] == {
+        "LIVE": {"contracts": 1, "mean_seconds_remaining": 400.0},
+        "STALE": {"contracts": 1, "mean_seconds_remaining": 700.0},
+    }
+    # Feed status observations are reported separately; they do not imply
+    # the complete live arbiter input contract was fresh or actionable.
+    assert diagnostics["diagnostic_only"] is True
+
+
 def test_engine_backtest_uses_only_verified_official_settled_contracts():
     rows = [
         _observation("KXBTC15M-A", 400.0, 1000.0, 600.0),
@@ -266,3 +426,179 @@ def test_backtest_stratifies_final_performance_by_regime_and_weakness_context():
     assert medium_weakness["directional_accuracy_pct"] == 100.0
     assert context["diagnostic_only"] is True
     assert stable["is_directional_vote"] is False
+
+
+def test_adaptive_diagnostics_measure_exact_engine_input_eligibility_gates():
+    blocked = _observation(
+        "KXBTC15M-ELIGIBILITY-A", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    blocked["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": True,
+        "book_source_matches_spot": True,
+        "official_contract_fresh": False,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": False,
+    }
+    eligible = _observation(
+        "KXBTC15M-ELIGIBILITY-A", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    eligible["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": True,
+        "book_source_matches_spot": True,
+        "official_contract_fresh": True,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": True,
+    }
+
+    report = evaluate_engine_observations([eligible, blocked])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_engine_inputs_blocked"]["seconds_remaining"] == 700.0
+    assert contract["first_engine_inputs_blocked"]["official_contract_fresh"] is False
+    assert contract["first_engine_inputs_fresh"]["seconds_remaining"] == 400.0
+    assert contract["first_engine_inputs_fresh"]["official_brti_fresh"] is True
+    assert diagnostics["input_eligibility_first_seen"] == {
+        "first_engine_inputs_fresh": {
+            "contracts": 1, "mean_seconds_remaining": 400.0,
+        },
+        "first_engine_inputs_blocked": {
+            "contracts": 1, "mean_seconds_remaining": 700.0,
+        },
+    }
+
+
+def test_feed_live_labels_do_not_substitute_for_persisted_input_eligibility():
+    row = _observation(
+        "KXBTC15M-ELIGIBILITY-B", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    row["payload"]["feeds"] = [
+        {"name": "CF_BENCHMARKS_BRTI", "status": "LIVE", "age_seconds": 0.5},
+        {"name": "KALSHI", "status": "LIVE", "age_seconds": 0.5},
+    ]
+
+    report = evaluate_engine_observations([row])
+    contract = report["adaptive_opportunity_diagnostics"]["contracts"][0]
+
+    assert contract["first_engine_inputs_fresh"] is None
+    assert contract["first_engine_inputs_blocked"] is None
+
+
+def test_adaptive_diagnostics_track_first_transition_of_each_required_input_gate():
+    blocked = _observation(
+        "KXBTC15M-GATE-TIMELINE", 300.0, 1000.0, 700.0,
+        final_signal="WAIT", forecast_model="UP",
+    )
+    blocked["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": False,
+        "book_source_matches_spot": False,
+        "official_contract_fresh": False,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": False,
+    }
+    later = _observation(
+        "KXBTC15M-GATE-TIMELINE", 600.0, 1000.0, 400.0,
+        final_signal="UP", forecast_model="UP",
+    )
+    later["payload"]["input_eligibility"] = {
+        "spot_fresh": True,
+        "book_fresh": True,
+        "book_source_matches_spot": True,
+        "official_contract_fresh": True,
+        "official_brti_fresh": True,
+        "research_inputs_fresh": True,
+        "engine_inputs_fresh": True,
+    }
+
+    report = evaluate_engine_observations([later, blocked])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["input_gate_first_seen"]["book_fresh"]["false"]["seconds_remaining"] == 700.0
+    assert contract["input_gate_first_seen"]["book_fresh"]["true"]["seconds_remaining"] == 400.0
+    assert contract["input_gate_first_seen"]["official_contract_fresh"]["false"]["seconds_remaining"] == 700.0
+    assert contract["input_gate_first_seen"]["official_contract_fresh"]["true"]["seconds_remaining"] == 400.0
+    assert diagnostics["input_gate_first_seen"]["book_fresh"] == {
+        "false": {"contracts": 1, "mean_seconds_remaining": 700.0},
+        "true": {"contracts": 1, "mean_seconds_remaining": 400.0},
+    }
+
+
+def test_adaptive_diagnostics_with_no_rows_returns_empty_gate_summaries():
+    report = evaluate_engine_observations([])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+
+    assert diagnostics["contract_count"] == 0
+    assert diagnostics["input_gate_first_seen"]["official_brti_fresh"] == {
+        "false": {"contracts": 0, "mean_seconds_remaining": None},
+        "true": {"contracts": 0, "mean_seconds_remaining": None},
+    }
+
+def test_adaptive_diagnostics_preserve_first_timestamp_for_repeated_gate_states():
+    snapshots = []
+    for epoch, remaining, book_fresh in (
+        (300.0, 700.0, False),
+        (400.0, 600.0, False),
+        (500.0, 500.0, True),
+        (600.0, 400.0, True),
+    ):
+        row = _observation(
+            "KXBTC15M-GATE-FIRST-SEEN", epoch, 1000.0, remaining,
+            final_signal="WAIT", forecast_model="UP",
+        )
+        row["payload"]["input_eligibility"] = {
+            "spot_fresh": True,
+            "book_fresh": book_fresh,
+            "book_source_matches_spot": True,
+            "official_contract_fresh": True,
+            "official_brti_fresh": True,
+            "research_inputs_fresh": True,
+            "engine_inputs_fresh": False,
+        }
+        snapshots.append(row)
+
+    report = evaluate_engine_observations(snapshots)
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    gates = diagnostics["contracts"][0]["input_gate_first_seen"]
+
+    assert gates["book_fresh"]["false"]["seconds_remaining"] == 700.0
+    assert gates["book_fresh"]["true"]["seconds_remaining"] == 500.0
+
+
+
+def test_official_brti_radar_milestone_requires_persisted_freshness_gate():
+    stale = _observation(
+        "KXBTC15M-ADAPTIVE-BRTI-FRESHNESS", 300.0, 1000.0, 700.0,
+        outcome="UP", final_signal="WAIT", forecast_model="UP",
+    )
+    stale["payload"]["contract"]["strike_price"] = 100000.0
+    stale["payload"]["settlement_win_radar"] = {
+        "status": "READY", "signal": "UP", "up_probability": 0.80,
+        "down_probability": 0.20, "evidence_quality": 0.90,
+        "brti_price": 100100.0, "strike_price": 100000.0,
+    }
+    stale["payload"]["input_eligibility"] = {"official_brti_fresh": False}
+
+    fresh = _observation(
+        "KXBTC15M-ADAPTIVE-BRTI-FRESHNESS", 600.0, 1000.0, 400.0,
+        outcome="UP", final_signal="UP", forecast_model="UP",
+    )
+    fresh["payload"]["contract"]["strike_price"] = 100000.0
+    fresh["payload"]["settlement_win_radar"] = dict(stale["payload"]["settlement_win_radar"])
+    fresh["payload"]["input_eligibility"] = {"official_brti_fresh": True}
+
+    report = evaluate_engine_observations([fresh, stale])
+    diagnostics = report["adaptive_opportunity_diagnostics"]
+    contract = diagnostics["contracts"][0]
+
+    assert contract["first_official_brti_radar_ready"]["seconds_remaining"] == 400.0
+    assert diagnostics["milestones"]["first_official_brti_radar_ready"]["contracts"] == 1

@@ -130,17 +130,81 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
         ticker, epoch_ts=1795176001.0, seconds_remaining=299.0,
         payload=payload,
     )
+    # Every periodic snapshot for the contract must remain available to the
+    # retrospective evaluator, including observations before the official lock.
+    ledger.record_prediction_observation(
+        ticker, epoch_ts=1795176002.0, seconds_remaining=298.0,
+        payload={**payload, "evidence": {"signal": "DOWN", "evidence_families": {}}},
+    )
     assert ledger.settle_contract(
         ticker, settlement_price=90020.0,
         official_result="UP", settlement_source="KALSHI_VERIFIED",
     ) == 1
 
+    # Simulate a contract settled before the verified-settlement registry
+    # existed. The legacy official prediction row must remain a valid source.
+    with ledger._connection(immediate=True) as conn:
+        conn.execute(
+            "DELETE FROM verified_contract_settlements WHERE contract_ticker = ?",
+            (ticker,),
+        )
+
     rows = ledger.get_engine_observation_backtest_rows()
     matching = [row for row in rows if row["contract_ticker"] == ticker]
-    assert len(matching) == 1
-    assert matching[0]["settlement_source"] == "KALSHI_VERIFIED"
-    assert matching[0]["actual_outcome"] == "UP"
-    assert matching[0]["payload"]["contract"]["ticker"] == ticker
+    assert len(matching) == 2
+    assert [row["seconds_remaining"] for row in matching] == [299.0, 298.0]
+    assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in matching)
+    assert all(row["actual_outcome"] == "UP" for row in matching)
+    assert all(row["locked_strike_price"] == 90000.0 for row in matching)
+    assert all(row["payload"]["contract"]["ticker"] == ticker for row in matching)
+
+
+def test_postgres_verified_settlement_includes_contract_without_directional_lock():
+    ticker = "KXBTC15M-WAIT-" + uuid.uuid4().hex[:12]
+    ledger = PredictionLedger()
+    close_ts = 1795176300.0
+    payload = {
+        "contract": {
+            "ticker": ticker,
+            "is_official_kalshi": True,
+            "strike_source": "KALSHI_OFFICIAL",
+            "open_timestamp": close_ts - 900.0,
+            "close_timestamp": close_ts,
+            "strike_price": 90000.0,
+        },
+        "evidence": {"signal": "WAIT", "evidence_families": {}},
+        "forecast": {"signal": "WAIT", "model_signal": "WAIT"},
+        "final": {"signal": "WAIT"},
+    }
+    ledger.record_prediction_observation(
+        ticker, epoch_ts=1795176001.0, seconds_remaining=299.0,
+        payload=payload,
+    )
+
+    # Observation-only contracts must enter official settlement reconciliation.
+    assert ticker in ledger.get_unsettled_contract_tickers()
+    # No directional prediction lock exists, so no scoreboard row is graded.
+    assert ledger.settle_contract(
+        ticker, settlement_price=None,
+        official_result="UP", settlement_source="KALSHI_VERIFIED",
+    ) == 0
+
+    rows = [row for row in ledger.get_engine_observation_backtest_rows()
+            if row["contract_ticker"] == ticker]
+    assert len(rows) == 1
+    assert rows[0]["actual_outcome"] == "UP"
+    assert rows[0]["settlement_source"] == "KALSHI_VERIFIED"
+    assert rows[0]["payload"]["final"]["signal"] == "WAIT"
+
+    # Verified contract outcomes are first-write-wins and cannot be overwritten.
+    ledger.settle_contract(
+        ticker, settlement_price=None,
+        official_result="DOWN", settlement_source="KALSHI_VERIFIED",
+    )
+    rows = [row for row in ledger.get_engine_observation_backtest_rows()
+            if row["contract_ticker"] == ticker]
+    assert len(rows) == 1
+    assert rows[0]["actual_outcome"] == "UP"
 
 
 def test_postgres_contract_scoped_locks_are_first_write_wins_under_concurrency():

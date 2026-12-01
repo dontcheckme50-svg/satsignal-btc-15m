@@ -447,6 +447,398 @@ def _score_context(rows: list[dict]) -> dict:
     }
 
 
+def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
+    """Measure when persisted engine and control milestones first appear.
+
+    This is retrospective instrumentation only. None of these milestones
+    grants permission to predict, lock, or bypass the live arbiter.
+    """
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_contract[row["contract_ticker"]].append(row)
+
+    milestone_names = (
+        "first_evidence_direction",
+        "first_forecast_direction",
+        "first_core_agreement",
+        "first_official_brti_radar_ready",
+        "first_confirmed_radar_control",
+        "first_strong_consensus",
+        "first_final_direction",
+    )
+    records = []
+    input_gate_names = (
+        "spot_fresh", "book_fresh", "book_source_matches_spot",
+        "official_contract_fresh", "official_brti_fresh",
+    )
+
+    def directional(value: Any) -> str | None:
+        signal = str(value or "").upper()
+        return signal if signal in ("UP", "DOWN") else None
+
+    def capture(row: dict, signal: str | None, **extra: Any) -> dict | None:
+        if signal not in ("UP", "DOWN"):
+            return None
+        return {
+            "epoch_ts": row["epoch_ts"],
+            "seconds_remaining": row["seconds_remaining"],
+            "signal": signal,
+            "correct": signal == row["actual_outcome"],
+            **extra,
+        }
+
+    for ticker, contract_rows in by_contract.items():
+        ordered = sorted(contract_rows, key=lambda item: item["epoch_ts"])
+        milestones: dict[str, dict | None] = {name: None for name in milestone_names}
+        agreement_status_counts: dict[str, int] = defaultdict(int)
+        first_agreement_status: dict[str, dict] = {}
+        feed_status_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        first_feed_status: dict[str, dict] = {}
+        first_feed_status_by_state: dict[str, dict[str, dict]] = defaultdict(dict)
+        first_engine_inputs_fresh: dict | None = None
+        first_engine_inputs_blocked: dict | None = None
+        input_gate_first_seen: dict[str, dict[str, dict]] = defaultdict(dict)
+        for row in ordered:
+            payload = row["payload"]
+            evidence = payload.get("evidence") or {}
+            forecast = payload.get("forecast") or {}
+            settlement = payload.get("settlement_win_radar") or {}
+            radar = payload.get("radar_leadership") or {}
+            final = payload.get("final") or {}
+            contract = payload.get("contract") or {}
+            input_eligibility = payload.get("input_eligibility") or {}
+            if not isinstance(input_eligibility, dict):
+                input_eligibility = {}
+            if not isinstance(evidence, dict):
+                evidence = {}
+            if not isinstance(forecast, dict):
+                forecast = {}
+            if not isinstance(settlement, dict):
+                settlement = {}
+            if not isinstance(radar, dict):
+                radar = {}
+            if not isinstance(final, dict):
+                final = {}
+            if not isinstance(contract, dict):
+                contract = {}
+
+            # Only use explicitly persisted gate booleans. Feed labels alone
+            # cannot reconstruct matching-book, official-contract, or BRTI readiness.
+            for gate_name in input_gate_names:
+                gate_value = input_eligibility.get(gate_name)
+                gate_state = str(gate_value).lower()
+                if isinstance(gate_value, bool) and gate_state not in input_gate_first_seen[gate_name]:
+                    input_gate_first_seen[gate_name][gate_state] = {
+                        "epoch_ts": row["epoch_ts"],
+                        "seconds_remaining": row["seconds_remaining"],
+                    }
+            if input_eligibility and (
+                first_engine_inputs_fresh is None
+                and input_eligibility.get("engine_inputs_fresh") is True
+            ):
+                first_engine_inputs_fresh = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "spot_fresh": input_eligibility.get("spot_fresh"),
+                    "book_fresh": input_eligibility.get("book_fresh"),
+                    "book_source_matches_spot": input_eligibility.get("book_source_matches_spot"),
+                    "official_contract_fresh": input_eligibility.get("official_contract_fresh"),
+                    "official_brti_fresh": input_eligibility.get("official_brti_fresh"),
+                    "research_inputs_fresh": input_eligibility.get("research_inputs_fresh"),
+                }
+            if input_eligibility and (
+                first_engine_inputs_blocked is None
+                and input_eligibility.get("engine_inputs_fresh") is False
+            ):
+                first_engine_inputs_blocked = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "spot_fresh": input_eligibility.get("spot_fresh"),
+                    "book_fresh": input_eligibility.get("book_fresh"),
+                    "book_source_matches_spot": input_eligibility.get("book_source_matches_spot"),
+                    "official_contract_fresh": input_eligibility.get("official_contract_fresh"),
+                    "official_brti_fresh": input_eligibility.get("official_brti_fresh"),
+                    "research_inputs_fresh": input_eligibility.get("research_inputs_fresh"),
+                }
+
+            evidence_signal = directional(evidence.get("signal"))
+            forecast_signal = directional(forecast.get("model_signal"))
+            if milestones["first_evidence_direction"] is None and evidence_signal:
+                milestones["first_evidence_direction"] = capture(row, evidence_signal)
+            if milestones["first_forecast_direction"] is None and forecast_signal:
+                milestones["first_forecast_direction"] = capture(row, forecast_signal)
+            if (
+                milestones["first_core_agreement"] is None
+                and evidence_signal is not None
+                and evidence_signal == forecast_signal
+            ):
+                milestones["first_core_agreement"] = capture(row, evidence_signal)
+
+            settlement_signal = directional(settlement.get("signal"))
+            settlement_probability = (
+                settlement.get("up_probability") if settlement_signal == "UP"
+                else settlement.get("down_probability") if settlement_signal == "DOWN"
+                else None
+            )
+            contract_strike = contract.get("strike_price")
+            settlement_strike = settlement.get("strike_price")
+            same_strike = (
+                _finite(contract_strike) and _finite(settlement_strike)
+                and math.isclose(float(contract_strike), float(settlement_strike),
+                                 rel_tol=0.0, abs_tol=0.01)
+            )
+            settlement_ready = (
+                # A READY radar payload alone is not sufficient proof of an
+                # official-BRTI opportunity in historical diagnostics. Require
+                # the exact persisted official freshness gate from that cycle.
+                input_eligibility.get("official_brti_fresh") is True
+                and settlement.get("status") == "READY"
+                and settlement_signal is not None
+                and _finite(settlement.get("evidence_quality"))
+                and float(settlement["evidence_quality"]) >= 0.60
+                and _finite(settlement_probability)
+                and float(settlement_probability) >= 0.58
+                and same_strike
+                and _finite(settlement.get("brti_price"))
+            )
+            if milestones["first_official_brti_radar_ready"] is None and settlement_ready:
+                milestones["first_official_brti_radar_ready"] = capture(
+                    row, settlement_signal, evidence_quality=float(settlement["evidence_quality"])
+                )
+
+            radar_signal = directional(radar.get("effective_control"))
+            radar_ready = (
+                radar.get("status") == "READY"
+                and radar_signal is not None
+                and radar.get("reversal_confirmed") is True
+                and _finite(radar.get("evidence_quality"))
+            )
+            if milestones["first_confirmed_radar_control"] is None and radar_ready:
+                milestones["first_confirmed_radar_control"] = capture(
+                    row, radar_signal, evidence_quality=float(radar["evidence_quality"])
+                )
+
+            # Preserve the actual feed labels/statuses as observed. This
+            # is a feed-health timeline, not proof that every arbiter input
+            # (matching book, active contract refresh, BRTI age) was eligible.
+            feeds = payload.get("feeds") or []
+            if isinstance(feeds, list):
+                for feed in feeds:
+                    if not isinstance(feed, dict):
+                        continue
+                    feed_name = str(feed.get("name") or "UNKNOWN")
+                    feed_status = str(feed.get("status") or "UNKNOWN")
+                    feed_status_counts[feed_name][feed_status] += 1
+                    feed_capture = {
+                        "status": feed_status,
+                        "epoch_ts": row["epoch_ts"],
+                        "seconds_remaining": row["seconds_remaining"],
+                        "age_seconds": feed.get("age_seconds"),
+                    }
+                    if feed_name not in first_feed_status:
+                        first_feed_status[feed_name] = feed_capture
+                    if feed_status not in first_feed_status_by_state[feed_name]:
+                        first_feed_status_by_state[feed_name][feed_status] = feed_capture
+
+            agreement_status = str(final.get("agreement_status") or "UNKNOWN")
+            agreement_status_counts[agreement_status] += 1
+            if agreement_status not in first_agreement_status:
+                first_agreement_status[agreement_status] = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "rationale": str(final.get("rationale") or ""),
+                }
+            if (
+                milestones["first_strong_consensus"] is None
+                and agreement_status == "STRONG_CONSENSUS"
+            ):
+                # Consensus is only an actionable directional milestone when
+                # the final arbiter itself has issued UP or DOWN. Underlying
+                # engine directions do not count while the arbiter remains WAIT.
+                final_consensus_signal = directional(final.get("signal"))
+                if final_consensus_signal is not None:
+                    milestones["first_strong_consensus"] = capture(
+                        row, final_consensus_signal, agreement_status=agreement_status
+                    )
+            final_signal = directional(final.get("signal"))
+            if milestones["first_final_direction"] is None and final_signal:
+                milestones["first_final_direction"] = capture(
+                    row, final_signal, agreement_status=agreement_status
+                )
+
+        record = {
+            "contract_ticker": ticker,
+            "actual_outcome": ordered[0]["actual_outcome"],
+            **milestones,
+            "agreement_status_counts": dict(sorted(agreement_status_counts.items())),
+            "first_agreement_status": first_agreement_status,
+            "feed_status_counts": {
+                name: dict(sorted(statuses.items()))
+                for name, statuses in sorted(feed_status_counts.items())
+            },
+            "first_feed_status": first_feed_status,
+            "first_feed_status_by_state": {
+                name: statuses for name, statuses in sorted(first_feed_status_by_state.items())
+            },
+            "first_engine_inputs_fresh": first_engine_inputs_fresh,
+            "first_engine_inputs_blocked": first_engine_inputs_blocked,
+            "input_gate_first_seen": {
+                name: statuses for name, statuses in sorted(input_gate_first_seen.items())
+            },
+        }
+        for left, right in (
+            ("first_core_agreement", "first_final_direction"),
+            ("first_official_brti_radar_ready", "first_final_direction"),
+            ("first_confirmed_radar_control", "first_final_direction"),
+            ("first_strong_consensus", "first_final_direction"),
+        ):
+            a, b = record[left], record[right]
+            record[f"{left}_to_{right}_delay_seconds"] = (
+                round(b["epoch_ts"] - a["epoch_ts"], 1)
+                if a is not None and b is not None else None
+            )
+        records.append(record)
+
+    def summarise(key: str) -> dict:
+        candidates = [item[key] for item in records if item[key] is not None]
+        if not candidates:
+            return {
+                "contracts": 0, "accuracy_pct": None,
+                "mean_seconds_remaining": None,
+            }
+        return {
+            "contracts": len(candidates),
+            "accuracy_pct": round(
+                sum(bool(item["correct"]) for item in candidates) / len(candidates) * 100.0, 2
+            ),
+            "mean_seconds_remaining": round(
+                sum(item["seconds_remaining"] for item in candidates) / len(candidates), 1
+            ),
+        }
+
+    all_statuses = sorted({
+        status for item in records for status in item["first_agreement_status"]
+    })
+    agreement_status_first_seen = {};
+    feed_names = sorted({
+        name for item in records for name in item["first_feed_status"]
+    })
+    feed_status_first_seen = {}
+    feed_status_transitions_first_seen = {}
+    for status in all_statuses:
+        captures = [
+            item["first_agreement_status"][status]
+            for item in records if status in item["first_agreement_status"]
+        ]
+        agreement_status_first_seen[status] = {
+            "contracts": len(captures),
+            "mean_seconds_remaining": round(
+                sum(item["seconds_remaining"] for item in captures) / len(captures), 1
+            ),
+        }
+
+    for feed_name in feed_names:
+        first = [item["first_feed_status"][feed_name] for item in records
+                 if feed_name in item["first_feed_status"]]
+        feed_status_first_seen[feed_name] = {
+            "contracts": len(first),
+            "statuses": dict(sorted({
+                status: sum(
+                    1 for item in records
+                    if item["first_feed_status"].get(feed_name, {}).get("status") == status
+                )
+                for status in {entry["status"] for entry in first}
+            }.items())),
+        }
+        observed_states = sorted({
+            status
+            for item in records
+            for status in item["first_feed_status_by_state"].get(feed_name, {})
+        })
+        feed_status_transitions_first_seen[feed_name] = {
+            status: {
+                "contracts": sum(
+                    1 for item in records
+                    if status in item["first_feed_status_by_state"].get(feed_name, {})
+                ),
+                "mean_seconds_remaining": round(
+                    sum(
+                        item["first_feed_status_by_state"][feed_name][status]["seconds_remaining"]
+                        for item in records
+                        if status in item["first_feed_status_by_state"].get(feed_name, {})
+                    )
+                    / sum(
+                        1 for item in records
+                        if status in item["first_feed_status_by_state"].get(feed_name, {})
+                    ),
+                    1,
+                ),
+            }
+            for status in observed_states
+        }
+
+    eligibility_first_seen = {}
+    for key in ("first_engine_inputs_fresh", "first_engine_inputs_blocked"):
+        captures = [item[key] for item in records if item[key] is not None]
+        eligibility_first_seen[key] = {
+            "contracts": len(captures),
+            "mean_seconds_remaining": round(
+                sum(item["seconds_remaining"] for item in captures) / len(captures), 1
+            ) if captures else None,
+        }
+
+    gate_first_seen_summary = {}
+    for gate_name in input_gate_names:
+        gate_first_seen_summary[gate_name] = {}
+        for gate_state in ("false", "true"):
+            captures = [
+                item["input_gate_first_seen"].get(gate_name, {}).get(gate_state)
+                for item in records
+            ]
+            captures = [item for item in captures if item is not None]
+            gate_first_seen_summary[gate_name][gate_state] = {
+                "contracts": len(captures),
+                "mean_seconds_remaining": round(
+                    sum(item["seconds_remaining"] for item in captures) / len(captures), 1
+                ) if captures else None,
+            }
+
+    delay_keys = (
+        "first_core_agreement_to_first_final_direction_delay_seconds",
+        "first_official_brti_radar_ready_to_first_final_direction_delay_seconds",
+        "first_confirmed_radar_control_to_first_final_direction_delay_seconds",
+        "first_strong_consensus_to_first_final_direction_delay_seconds",
+    )
+    delay_summaries = {}
+    for key in delay_keys:
+        values = [item[key] for item in records if item[key] is not None]
+        delay_summaries[key] = {
+            "contracts": len(values),
+            "mean_delay_seconds": round(sum(values) / len(values), 1) if values else None,
+        }
+
+    return {
+        "diagnostic_only": True,
+        "not_a_prediction_or_lock_rule": True,
+        "contract_count": len(records),
+        "milestones": {
+            name: summarise(name) for name in milestone_names
+        },
+        "delay_summaries": delay_summaries,
+        "agreement_status_first_seen": agreement_status_first_seen,
+        "feed_status_first_seen": feed_status_first_seen,
+        "feed_status_transitions_first_seen": feed_status_transitions_first_seen,
+        "input_eligibility_first_seen": eligibility_first_seen,
+        "input_gate_first_seen": gate_first_seen_summary,
+        "contracts": records,
+        "interpretation": (
+            "These milestones show when persisted evidence and control states first appeared. "
+            "They do not reconstruct missing ticks, infer unrecorded feed freshness, or bypass "
+            "the live official-contract, BRTI, volatility, confidence, consensus, or lock gates."
+        ),
+    }
+
+
 def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
     """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
 
@@ -550,6 +942,7 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             partition: _score_context(partition_rows)
             for partition, partition_rows in partitions.items()
         },
+        "adaptive_opportunity_diagnostics": _first_opportunity_diagnostics(accepted),
         "checkpoint_metrics": {},
         "context": {
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
