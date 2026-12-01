@@ -368,6 +368,7 @@ class DashboardSnapshot(BaseModel):
     absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
     radar_leadership: RadarLeadershipReport = Field(default_factory=RadarLeadershipReport)
     settlement_win_radar: SettlementWinRadarReport = Field(default_factory=SettlementWinRadarReport)
+    late_window_strategy: dict = Field(default_factory=dict)
     checkpoint_predictions: List[CheckpointPrediction] = Field(default_factory=list)
     checkpoint_scoreboard: List[CheckpointScoreboard] = Field(default_factory=list)
     scoreboard: Scoreboard
