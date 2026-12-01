@@ -131,7 +131,8 @@ def calculate_closing_window(
     covered_span = timestamps[-1] - timestamps[0]
     edge_tolerance = max(cadence * 1.5, 0.25)
     if (
-        len(parsed) < minimum_count
+        len(parsed) != expected_count
+        or len(parsed) < minimum_count
         or covered_span < MIN_WINDOW_COVERAGE_SECONDS
         or timestamps[0] > start_ts + edge_tolerance
         or timestamps[-1] < close_ts - edge_tolerance
