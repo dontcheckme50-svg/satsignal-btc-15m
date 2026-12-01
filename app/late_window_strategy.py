@@ -89,6 +89,7 @@ def evaluate_late_window(
         "up_probability": 0.5,
         "down_probability": 0.5,
         "sigma_1m": None,
+        "settlement_average_horizon_minutes": None,
         "history_minutes": 0,
         "entry_window": False,
         "ask_price": None,
@@ -201,7 +202,21 @@ def evaluate_late_window(
         result["rationale"] = "Waiting for the 11:00–13:30 remaining-time entry window."
         return result
 
-    z = math.log(current / strike) / (sigma * math.sqrt(remaining / 60.0))
+    # Approximate variance of the final 60-second arithmetic average, not
+    # merely the BTC price at expiry or at the midpoint of that minute.
+    # For a zero-drift Brownian price process with constant per-minute
+    # volatility, Var(avg[close-1m, close] - current) = sigma^2 * (H - 2/3),
+    # where H is minutes remaining. sigma is relative log-return volatility,
+    # so current * sigma approximates dollar volatility. This is a research
+    # approximation requiring calibration against official Kalshi settlements.
+    horizon_minutes = max(0.0, remaining / 60.0 - (2.0 / 3.0))
+    result["settlement_average_horizon_minutes"] = round(horizon_minutes, 6)
+    if horizon_minutes <= 0:
+        result["status"] = "WAITING_FOR_SETTLEMENT_AVERAGING_HORIZON"
+        result["rationale"] = "Insufficient time remains for the modeled final-minute average horizon."
+        return result
+    denominator = sigma * math.sqrt(horizon_minutes)
+    z = ((current / strike) - 1.0) / denominator
     up = min(0.999, max(0.001, _normal_cdf(z)))
     down = 1.0 - up
     signal = "UP" if z >= Z_THRESHOLD else ("DOWN" if z <= -Z_THRESHOLD else "WAIT")
