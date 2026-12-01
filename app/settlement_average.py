@@ -57,10 +57,10 @@ def calculate_closing_window(
     """Calculate a strict 60-second BRTI sample mean ending at close_timestamp.
 
     The half-open interval is [close_timestamp - 60, close_timestamp). The
-    feed can provide either its standard ~1Hz channel or its ~5Hz channel, so
-    expected sample count is inferred from the observed cadence rather than
-    hard-coded to 60. A cadence change, duplicate timestamp, missing sample,
-    or inadequate edge coverage makes the result unavailable. No stale-value
+    requires exactly one official BRTI value in each of the 60 one-second
+    buckets. The 5Hz transport stream is not averaged as though its five
+    updates per second were five settlement seconds. A missing or duplicate
+    second makes the result unavailable. No stale-value
     carry-forward, interpolation, spot proxy, or synthetic value is permitted.
 
     This is a local diagnostic calculation; Kalshi's verified expiration_value
@@ -112,14 +112,6 @@ def calculate_closing_window(
     # KXBTC15M's rule specifies sixty one-second BRTI values. Do not
     # average all 5Hz transport updates: those are a separate, higher-rate
     # stream and are not interchangeable with the 60 one-second samples.
-    if len(parsed) != 60:
-        return {
-            "status": "UNEXPECTED_SAMPLE_COUNT", "average": None,
-            "rounded_average": None, "sample_count": len(parsed),
-            "expected_sample_count": 60,
-            "window_start": start_ts, "window_end": close_ts,
-        }
-
     if abs(close_ts - round(close_ts)) > 1e-6:
         return {
             "status": "NON_WHOLE_SECOND_CLOSE", "average": None,
@@ -167,10 +159,7 @@ def calculate_closing_window(
         "average": average,
         "rounded_average": rounded_average,
         "sample_count": len(parsed),
-        "expected_sample_count": expected_count,
-        "median_sample_interval_seconds": cadence,
-        "max_gap_seconds": max_gap,
-        "covered_span_seconds": covered_span,
+        "expected_sample_count": 60,
         "window_start": start_ts,
         "window_end": close_ts,
     }
