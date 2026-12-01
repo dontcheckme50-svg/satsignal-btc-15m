@@ -555,9 +555,9 @@ def test_kalshi_ticker_parser_accepts_valid_incremental_quote_updates():
         {"yes_bid_dollars": 0.45},
     )
 
-    # The WebSocket handler merges this changed field only into the exact
-    # active ticker's prior snapshot. It becomes fresh only when that merge
-    # still forms a complete, valid, non-crossed pair.
+    # The handler may merge an incremental field into the active ticker's
+    # display snapshot, but that must not refresh quote freshness: the event
+    # itself did not contain a complete pair.
     existing = {
         "yes_bid_dollars": 0.42,
         "yes_ask_dollars": 0.47,
@@ -569,6 +569,14 @@ def test_kalshi_ticker_parser_accepts_valid_incremental_quote_updates():
         "yes_bid_dollars": 0.45,
         "yes_ask_dollars": 0.47,
     }
+    assert MarketDataHub._validated_kalshi_market_quotes(parsed[2]) is None
+
+    # A complete pair in the event itself is eligible to refresh freshness.
+    complete_event = {
+        "yes_bid_dollars": 0.45,
+        "yes_ask_dollars": 0.47,
+    }
+    assert MarketDataHub._validated_kalshi_market_quotes(complete_event) == complete_event
 
     # A first partial update on a new contract remains incomplete.
     assert MarketDataHub._validated_kalshi_market_quotes(parsed[2]) is None
