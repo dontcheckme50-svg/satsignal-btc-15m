@@ -537,6 +537,38 @@ def test_kalshi_ticker_parser_rejects_wrong_market_stale_and_unknown_channel(eve
     ) is None
 
 
+def test_kalshi_ticker_parser_rejects_fresh_but_one_sided_quote_updates():
+    one_sided = {
+        "type": "ticker",
+        "msg": {
+            "market_ticker": "KXBTC15M-TEST",
+            "yes_bid_dollars": 0.45,
+            "ts_ms": 1_800_000_000_000,
+        },
+    }
+    complete_pair = {
+        "type": "ticker",
+        "msg": {
+            "market_ticker": "KXBTC15M-TEST",
+            "yes_bid_dollars": 0.45,
+            "yes_ask_dollars": 0.47,
+            "ts_ms": 1_800_000_000_000,
+        },
+    }
+
+    assert MarketDataHub._parse_kalshi_ticker_message(
+        one_sided, "KXBTC15M-TEST", now=1_800_000_000.25
+    ) is None
+    parsed = MarketDataHub._parse_kalshi_ticker_message(
+        complete_pair, "KXBTC15M-TEST", now=1_800_000_000.25
+    )
+    assert parsed == (
+        "KXBTC15M-TEST",
+        1_800_000_000.0,
+        {"yes_bid_dollars": 0.45, "yes_ask_dollars": 0.47},
+    )
+
+
 def test_kalshi_ticker_parser_rejects_crossed_or_invalid_quotes():
     crossed = {
         "type": "ticker",
