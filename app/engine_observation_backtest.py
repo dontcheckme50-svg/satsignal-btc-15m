@@ -487,6 +487,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
         ordered = sorted(contract_rows, key=lambda item: item["epoch_ts"])
         milestones: dict[str, dict | None] = {name: None for name in milestone_names}
         agreement_status_counts: dict[str, int] = defaultdict(int)
+        first_agreement_status: dict[str, dict] = {}
         for row in ordered:
             payload = row["payload"]
             evidence = payload.get("evidence") or {}
@@ -563,6 +564,12 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
 
             agreement_status = str(final.get("agreement_status") or "UNKNOWN")
             agreement_status_counts[agreement_status] += 1
+            if agreement_status not in first_agreement_status:
+                first_agreement_status[agreement_status] = {
+                    "epoch_ts": row["epoch_ts"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "rationale": str(final.get("rationale") or ""),
+                }
             if (
                 milestones["first_strong_consensus"] is None
                 and agreement_status == "STRONG_CONSENSUS"
@@ -582,6 +589,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             "actual_outcome": ordered[0]["actual_outcome"],
             **milestones,
             "agreement_status_counts": dict(sorted(agreement_status_counts.items())),
+            "first_agreement_status": first_agreement_status,
         }
         for left, right in (
             ("first_core_agreement", "first_final_direction"),
@@ -613,6 +621,22 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             ),
         }
 
+    all_statuses = sorted({
+        status for item in records for status in item["first_agreement_status"]
+    })
+    agreement_status_first_seen = {}
+    for status in all_statuses:
+        captures = [
+            item["first_agreement_status"][status]
+            for item in records if status in item["first_agreement_status"]
+        ]
+        agreement_status_first_seen[status] = {
+            "contracts": len(captures),
+            "mean_seconds_remaining": round(
+                sum(item["seconds_remaining"] for item in captures) / len(captures), 1
+            ),
+        }
+
     delay_keys = (
         "first_core_agreement_to_first_final_direction_delay_seconds",
         "first_official_brti_radar_ready_to_first_final_direction_delay_seconds",
@@ -635,6 +659,7 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
             name: summarise(name) for name in milestone_names
         },
         "delay_summaries": delay_summaries,
+        "agreement_status_first_seen": agreement_status_first_seen,
         "contracts": records,
         "interpretation": (
             "These milestones show when persisted evidence and control states first appeared. "
