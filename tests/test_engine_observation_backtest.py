@@ -640,3 +640,27 @@ def test_official_brti_radar_milestone_requires_persisted_freshness_gate():
 
     assert contract["first_official_brti_radar_ready"]["seconds_remaining"] == 400.0
     assert diagnostics["milestones"]["first_official_brti_radar_ready"]["contracts"] == 1
+
+
+def test_radar_diagnostics_score_early_read_provisional_leader_before_full_ready_state():
+    row = _observation(
+        "KXBTC15M-EARLY-READ-RADAR", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="WAIT", forecast_model="WAIT",
+    )
+    row["payload"]["radar_leadership"] = {
+        "status": "EARLY_READ",
+        "provisional_leader": "UP",
+        "leadership_state": "BUILDING",
+        "provisional_quality": 0.40,
+        "effective_control": "WAIT",
+        "evidence_quality": 0.20,
+    }
+
+    report = evaluate_engine_observations([row])
+    provisional = report["radar_diagnostics"]["train"]["provisional_leader"]
+
+    assert provisional["directional_calls"] == 1
+    assert provisional["directional_accuracy_pct"] == 100.0
+    assert provisional["minimum_quality_for_scoring"] == 0.35
+    assert provisional["is_independent_vote"] is False
+    assert provisional["diagnostic_only"] is True
