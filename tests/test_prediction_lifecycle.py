@@ -292,6 +292,9 @@ def test_contract_rollover_resets_directional_confirmation(tmp_path):
     orchestrator.final_engine.decide = lambda *args, **kwargs: _final_report(Signal.UP)
     orchestrator.evaluate_once(now=now)
     assert orchestrator._directional_lock_candidate_count == 1
+    # Test-mode lifecycle simulations may exercise lock persistence, but must
+    # never contaminate the historical market-observation ledger.
+    assert ledger.get_recent_prediction_observations(limit=20) == []
 
     next_now = now + 1.0
     second = _official_contract("KXBTC15M-NEW", next_now)
