@@ -1031,9 +1031,20 @@ class RegimeEngine:
 class EarlyPredictionEngine:
     def analyze(self, ev: EvidenceMetrics, weakness: WeaknessReport, contract: ContractInfo, structure_hold: Optional[StructureHoldReport] = None) -> EarlyPredictionReport:
         in_early_window = max(0.0, 900.0 - contract.seconds_remaining) <= settings.early_window_seconds
-        structure_score = float(np.clip(structure_hold.score, -1.0, 1.0)) if structure_hold is not None else 0.0
         structure_quality = clamp_quality(structure_hold.quality) if structure_hold is not None else 0.0
-        structure_qualified = bool(structure_hold is not None and structure_hold.status == "READY" and structure_quality >= 0.55 and structure_hold.signal in (Signal.UP, Signal.DOWN))
+        structure_qualified = bool(
+            structure_hold is not None
+            and structure_hold.status == "READY"
+            and structure_quality >= 0.55
+            and structure_hold.signal in (Signal.UP, Signal.DOWN)
+        )
+        # Only a fully qualified structure report may affect this engine.
+        structure_score = (
+            float(np.clip(structure_hold.score, -1.0, 1.0))
+            if structure_qualified else 0.0
+        )
+        if not structure_qualified:
+            structure_quality = 0.0
 
         # This engine is intentionally independent of strike-distance probability.
         # FinalDecisionEngine already models distance-to-strike; reusing it here
@@ -1353,8 +1364,8 @@ class FinalDecisionEngine:
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
                 + 0.90 * float(np.clip(structure_hold.score, -1.0, 1.0)) * clamp_quality(structure_hold.quality)
-                if structure_hold is not None else
-                (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
+                if structure_hold is not None and structure_hold.status == "READY" and structure_hold.quality >= 0.60 and structure_hold.signal in (Signal.UP, Signal.DOWN)
+                else (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
             raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
