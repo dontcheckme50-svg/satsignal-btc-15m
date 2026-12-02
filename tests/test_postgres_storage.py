@@ -376,3 +376,56 @@ def test_postgres_settlement_grades_all_research_records_once():
     assert radar["brier_score"] == pytest.approx(0.64)
     assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in
                (forecast, checkpoint, absorption, radar))
+
+
+
+def test_checkpoint_scoreboard_requires_verified_settlement_and_upgrades_proxy_grade():
+    ticker = "KXBTC15M-CP-SCORE-" + uuid.uuid4().hex[:12]
+    ledger = PredictionLedger()
+    ledger.record_checkpoint_prediction(
+        contract_ticker=ticker,
+        checkpoint_type="PRIMARY_10M",
+        timestamp_iso="2026-12-02 12:00:00 UTC",
+        epoch_ts=1796212800.0,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        seconds_remaining=600.0,
+        signal="UP",
+        confidence=70.0,
+        up_prob=0.70,
+        down_prob=0.30,
+        status="LOCKED",
+        rationale="immutable checkpoint for settlement-grade test",
+    )
+
+    # A proxy outcome must not count as official forecast performance.
+    ledger.settle_contract(
+        ticker, settlement_price=90020.0,
+        official_result="UP", settlement_source="SPOT_CLOSE_PROXY",
+    )
+    score = next(row for row in ledger.get_checkpoint_scoreboard()
+                 if row["checkpoint_type"] == "PRIMARY_10M")
+    assert score["verified_scored"] == 0
+    assert score["wins"] == 0 and score["losses"] == 0
+    assert score["unverified_settled"] >= 1
+
+    # Later verified settlement upgrades only settlement metadata, not the
+    # original checkpoint direction or probabilities.
+    ledger.settle_contract(
+        ticker, settlement_price=89990.0,
+        official_result="DOWN", settlement_source="KALSHI_VERIFIED",
+    )
+    checkpoint = next(row for row in ledger.get_checkpoint_predictions(ticker)
+                      if row["checkpoint_type"] == "PRIMARY_10M")
+    assert checkpoint["signal"] == "UP"
+    assert checkpoint["up_prob"] == pytest.approx(0.70)
+    assert checkpoint["actual_outcome"] == "DOWN"
+    assert checkpoint["settlement_source"] == "KALSHI_VERIFIED"
+    assert checkpoint["won"] is False
+
+    score = next(row for row in ledger.get_checkpoint_scoreboard()
+                 if row["checkpoint_type"] == "PRIMARY_10M")
+    assert score["verified_scored"] == 1
+    assert score["wins"] == 0 and score["losses"] == 1
+    assert score["accuracy_pct"] == 0.0
+    assert score["brier_score"] == pytest.approx(0.49)
