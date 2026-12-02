@@ -276,7 +276,7 @@ async def test_spot_stream_circuit_breaker_prevents_rapid_source_flapping(monkey
     assert attempts == ["binance", "coinbase", "binance", "coinbase"]
     # Both failed sources receive a 10-second first cooldown. The loop waits
     # for that cooldown instead of retrying either source every 1.5 seconds.
-    assert attempt_times[2] - attempt_times[1] >= 10.0
+    assert attempt_times[2] - attempt_times[0] >= 10.0
     diagnostics = hub._spot_diagnostics_snapshot()
     assert diagnostics["binance_failures"] == 2
     assert diagnostics["coinbase_failures"] == 2
