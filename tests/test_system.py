@@ -503,7 +503,7 @@ def test_orchestrator_only_passes_fresh_official_brti_to_evidence(monkeypatch, t
 def test_final_decision_uses_blended_official_brti_strike_evidence():
     from scipy.stats import norm
     from app.engines import FinalDecisionEngine
-    from app.models import EarlyPredictionReport, WeaknessReport
+    from app.models import EarlyPredictionReport, RadarLeadershipReport, StructureHoldReport, WeaknessReport
 
     now = 1_000_000.0
     contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
@@ -547,8 +547,45 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
     )
     micro_drift_z = (evidence.raw_score / 100.0) * 0.40
     expected_probability = round(float(norm.cdf(expected_official_z + micro_drift_z)), 4)
+    expected_direction = Signal.UP if expected_probability > 0.5 else Signal.DOWN
+
+    # A fast structure control may withhold actionability, but it must not
+    # rewrite the independently calculated BRTI/evidence forecast probability.
+    opposing_structure = StructureHoldReport(
+        status="READY",
+        signal=Signal.DOWN if expected_direction == Signal.UP else Signal.UP,
+        score=-1.0 if expected_direction == Signal.UP else 1.0,
+        quality=1.0,
+    )
+    final_with_structure = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+        structure_hold=opposing_structure,
+    )
+
+    # Kalshi's market quote is a separate actionability control, not a
+    # directional probability input.
+    opposing_market = RadarLeadershipReport(
+        status="READY",
+        kalshi_market_status="READY",
+        kalshi_market_signal=Signal.DOWN if expected_direction == Signal.UP else Signal.UP,
+    )
+    final_with_market = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+        radar_leadership=opposing_market,
+    )
 
     assert final.up_probability == expected_probability
+    assert final.directional_signal == expected_direction
+    assert final_with_structure.up_probability == final.up_probability
+    assert final_with_structure.directional_signal == expected_direction
+    assert final_with_market.up_probability == final.up_probability
+    assert final_with_market.directional_signal == expected_direction
 
 
 def test_early_prediction_is_independent_of_blended_brti_strike_probability():

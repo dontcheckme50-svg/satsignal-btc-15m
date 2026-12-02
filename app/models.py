@@ -218,7 +218,21 @@ class EarlyPredictionReport(BaseModel):
     rationale: str
 
 class FinalDecisionReport(BaseModel):
+    # Actionable verdict after all controls; may remain WAIT during a conflict.
     signal: Signal
+    # Probability-qualified forecast direction before actionability controls.
+    directional_signal: Signal = Signal.WAIT
+    # Raw per-cycle model probabilities retained for calibration/diagnostics.
+    raw_up_probability: Optional[float] = None
+    raw_down_probability: Optional[float] = None
+    # Temporally smoothed probabilities drive the stable dashboard presentation.
+    stability_status: str = "UNINITIALIZED"
+    stability_candidate_seconds: float = 0.0
+    # Display-only smoothed values; never feed checkpoint or official-lock logic.
+    stability_signal: Signal = Signal.WAIT
+    stability_up_probability: Optional[float] = None
+    stability_down_probability: Optional[float] = None
+    stability_confidence: Optional[float] = None
     confidence: float
     up_probability: float
     down_probability: float

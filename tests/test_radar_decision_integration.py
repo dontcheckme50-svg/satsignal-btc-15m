@@ -91,6 +91,9 @@ def test_structure_and_official_brti_forecast_can_resolve_early_direction():
         forecast=forecast, inputs_fresh=True, structure_hold=structure,
     )
     assert report.signal == Signal.DOWN
+    assert report.directional_signal == Signal.DOWN
+    assert report.down_probability >= 0.60
+    assert report.confidence == 65.0
     assert report.agreement_status == "STRONG_CONSENSUS"
     assert "Structure Hold=DOWN" in report.agreement_details
 

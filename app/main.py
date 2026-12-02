@@ -390,8 +390,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="card">
       <h3>Final Decision (Engine E) <span id="ws-status" style="color:var(--wait)">CONNECTING</span></h3>
       <div style="display:flex;align-items:center;justify-content:space-between;"><span id="final-badge" class="badge sig-WAIT">WAIT</span><span class="big-val" id="final-conf">50.0%</span></div>
-      <div class="bar-wrap" style="margin-top:12px;"><div class="bar-label"><span style="color:var(--up)">UP Probability</span><span id="up-prob">50.0%</span></div><div class="bar-track"><div id="up-bar" class="bar-fill-up" style="width:50%"></div></div></div>
-      <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">DOWN Probability</span><span id="down-prob">50.0%</span></div><div class="bar-track"><div id="down-bar" class="bar-fill-down" style="width:50%"></div></div></div>
+      <div class="bar-wrap" style="margin-top:12px;"><div class="bar-label"><span style="color:var(--up)">Smoothed UP Probability</span><span id="up-prob">50.0%</span></div><div class="bar-track"><div id="up-bar" class="bar-fill-up" style="width:50%"></div></div></div>
+      <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">Smoothed DOWN Probability</span><span id="down-prob">50.0%</span></div><div class="bar-track"><div id="down-bar" class="bar-fill-down" style="width:50%"></div></div></div>
+      <div class="kv"><span>Qualified Forecast Direction</span><span id="directional-signal">WAIT</span></div>
       <div class="rationale" id="final-rationale">Awaiting initial live market ticks...</div>
     </div>
     <div class="card">
@@ -648,11 +649,22 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     contractOpenEpochMs = Number(d.contract.open_timestamp) * 1000;
     document.getElementById("contract-meta").innerHTML = `Contract: <b>${d.contract.ticker}</b> | Kalshi Official: ${d.contract.is_official_kalshi ? "YES" : "NO (UTC Proxy)"} | <a class="api-link" href="/docs" target="_blank">API Docs</a>`;
     tickTimers();
-    const fb = document.getElementById("final-badge"); fb.textContent = d.final.signal; fb.className = `badge sig-${d.final.signal}`;
-    document.getElementById("final-conf").textContent = `${d.final.confidence.toFixed(1)}%`;
-    const upP = (d.final.up_probability*100).toFixed(1), dnP = (d.final.down_probability*100).toFixed(1);
+    const stableSignal = d.final.stability_signal || d.final.directional_signal || d.final.signal;
+    const modelConfidence = Number.isFinite(Number(d.final.confidence))
+      ? Number(d.final.confidence) : 50;
+    const stableUp = d.final.stability_up_probability != null
+      && Number.isFinite(Number(d.final.stability_up_probability))
+      ? Number(d.final.stability_up_probability) : Number(d.final.up_probability);
+    const stableDown = d.final.stability_down_probability != null
+      && Number.isFinite(Number(d.final.stability_down_probability))
+      ? Number(d.final.stability_down_probability) : Number(d.final.down_probability);
+    const fb = document.getElementById("final-badge"); fb.textContent = stableSignal; fb.className = `badge sig-${stableSignal}`;
+    document.getElementById("final-conf").textContent = `${modelConfidence.toFixed(1)}%`;
+    const upP = (stableUp*100).toFixed(1), dnP = (stableDown*100).toFixed(1);
     document.getElementById("up-prob").textContent = `${upP}%`; document.getElementById("down-prob").textContent = `${dnP}%`;
     document.getElementById("up-bar").style.width = `${upP}%`; document.getElementById("down-bar").style.width = `${dnP}%`;
+    const qualifiedSignal = d.final.directional_signal || d.final.signal;
+    document.getElementById("directional-signal").textContent = `${stableSignal} stable display · model: ${qualifiedSignal} · action: ${d.final.signal} · ${d.final.stability_status || "STABILITY_PENDING"}`;
     document.getElementById("final-rationale").textContent = d.final.rationale;
     document.getElementById("live-price").textContent = fmtUSD(d.evidence.live_price);
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);

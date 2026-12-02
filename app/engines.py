@@ -1360,12 +1360,12 @@ class FinalDecisionEngine:
         if z_terminal is None:
             up_prob = down_prob = 0.5
         else:
+            # Probability is based on official-BRTI strike odds plus bounded
+            # evidence/absorption drift. Structure Hold is a fast control
+            # signal; it may veto actionability, but must not swing the
+            # settlement probability by a large additive amount.
             micro_drift_z = (
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
-                + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
-                + 0.90 * float(np.clip(structure_hold.score, -1.0, 1.0)) * clamp_quality(structure_hold.quality)
-                if structure_hold is not None and structure_hold.status == "READY" and structure_hold.quality >= 0.60 and structure_hold.signal in (Signal.UP, Signal.DOWN)
-                else (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
             raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
@@ -1530,16 +1530,32 @@ class FinalDecisionEngine:
             )
         )
         # A qualified official-BRTI structure + Engine F agreement is a
-        # distinct early settlement path. It can resolve a spot/tape disagreement
-        # only when the calibrated final probability clears the same regime bar.
+        # distinct early settlement path. Its qualification must use Engine F's
+        # own official-BRTI directional probability, not the separate spot/tape
+        # probability above (which intentionally no longer includes Structure
+        # Hold as a large additive score).
         structure_direction_probability = (
-            up_prob if structure_signal == Signal.UP
-            else down_prob if structure_signal == Signal.DOWN
+            float(forecast.up_probability) if forecast is not None and structure_signal == Signal.UP
+            else float(forecast.down_probability) if forecast is not None and structure_signal == Signal.DOWN
             else 0.5
+        )
+        forecast_probability_total = (
+            float(forecast.up_probability) + float(forecast.down_probability)
+            if forecast is not None
+            and math.isfinite(float(forecast.up_probability))
+            and math.isfinite(float(forecast.down_probability))
+            else 0.0
+        )
+        forecast_probabilities_valid = bool(
+            forecast is not None
+            and 0.0 <= float(forecast.up_probability) <= 1.0
+            and 0.0 <= float(forecast.down_probability) <= 1.0
+            and 0.98 <= forecast_probability_total <= 1.02
         )
         structure_override = bool(
             structure_confirmed
             and forecast is not None
+            and forecast_probabilities_valid
             and forecast.research_mode == "OFFICIAL_BRTI"
             and forecast.model_signal in (Signal.UP, Signal.DOWN)
             and forecast.confidence >= 55.0
@@ -1548,6 +1564,11 @@ class FinalDecisionEngine:
                 0.60, regime.min_confidence_required / 100.0
             )
         )
+        if structure_override and forecast is not None:
+            # Keep the returned probability/confidence aligned with the
+            # official-BRTI model that actually qualified this override.
+            up_prob = round(float(forecast.up_probability) / forecast_probability_total, 4)
+            down_prob = round(1.0 - up_prob, 4)
         decision_signal = ev.signal if core_agrees else (
             benchmark_signal if benchmark_override else
             structure_signal if structure_override else Signal.WAIT
@@ -1751,8 +1772,24 @@ class FinalDecisionEngine:
         else:
             rationale = "WAIT: Consensus direction is not supported by the calibrated official-BRTI probability."
 
+        directional_sig = Signal.WAIT
+        directional_eligible = bool(
+            contract.is_official_kalshi
+            and contract.strike_source == "KALSHI_OFFICIAL"
+            and inputs_fresh
+            and not weakness.feed_degraded
+            and volatility_probability_ready
+            and confidence >= regime.min_confidence_required
+        )
+        if directional_eligible:
+            if up_prob > 0.5:
+                directional_sig = Signal.UP
+            elif down_prob > 0.5:
+                directional_sig = Signal.DOWN
+
         return FinalDecisionReport(
             signal=final_sig,
+            directional_signal=directional_sig,
             confidence=confidence,
             up_probability=up_prob,
             down_probability=down_prob,

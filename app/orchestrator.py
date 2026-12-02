@@ -8,6 +8,7 @@ from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.win_radar import SettlementWinRadarEngine
 from app.structure_hold import StructureHoldEngine
+from app.forecast_stability import ForecastStabilityFilter
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
 from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarReport, StructureHoldReport, Signal
@@ -28,6 +29,8 @@ class PredictorOrchestrator:
         self.radar_leadership_engine = RadarLeadershipEngine()
         self.settlement_win_radar_engine = SettlementWinRadarEngine()
         self.structure_hold_engine = StructureHoldEngine()
+        # Time-based smoothing/hysteresis prevents one-second direction churn.
+        self._forecast_stability_filter = ForecastStabilityFilter()
         self.regime_engine = RegimeEngine()
         self.early_engine = EarlyPredictionEngine()
         self.final_engine = FinalDecisionEngine()
@@ -103,6 +106,11 @@ class PredictorOrchestrator:
         )
         records = {row["checkpoint_type"]: row for row in existing_rows}
 
+        def forecast_direction() -> Signal:
+            # Checkpoint the qualified model direction independently from
+            # actionability controls (e.g. a Kalshi quote conflict).
+            return getattr(final, "directional_signal", final.signal)
+
         def persist(
             checkpoint_type: str,
             signal: Signal,
@@ -140,14 +148,16 @@ class PredictorOrchestrator:
 
         primary = records.get("PRIMARY_10M")
         if primary is None and 420.0 < remaining <= 600.0:
-            signal = final.signal
+            signal = forecast_direction()
             late = remaining < 585.0
             status = "LOCKED" if signal in (Signal.UP, Signal.DOWN) else "PASS"
+            if signal in (Signal.UP, Signal.DOWN) and final.signal != signal:
+                status = "LOCKED_CONFLICT"
             if late:
                 status = "LATE_" + status
             persist(
                 "PRIMARY_10M", signal, status,
-                f"10-minute primary checkpoint captured with {remaining:.1f}s remaining. {final.rationale}",
+                f"10-minute primary forecast captured with {remaining:.1f}s remaining; actionability is recorded separately. {final.rationale}",
                 capture_target_seconds=600.0,
                 late_capture=late,
             )
@@ -156,7 +166,7 @@ class PredictorOrchestrator:
         confirmation = records.get("CONFIRM_7M")
         if confirmation is None and remaining <= 420.0 and remaining > 300.0:
             primary_signal = Signal(primary["signal"]) if primary else Signal.WAIT
-            current_signal = final.signal
+            current_signal = forecast_direction()
             if primary is None:
                 status = "NO_PRIMARY"
                 rationale = "7-minute confirmation window reached without a recorded 10-minute primary checkpoint."
@@ -164,8 +174,8 @@ class PredictorOrchestrator:
                 status = "PRIMARY_PASS"
                 rationale = "Primary checkpoint was WAIT; this 7-minute read is not a confirmation of a directional lock."
             elif current_signal == primary_signal:
-                status = "CONFIRMED"
-                rationale = f"7-minute confirmation supports the immutable primary {primary_signal.value} checkpoint."
+                status = "CONFIRMED" if final.signal == current_signal else "CONFIRMED_CONFLICT"
+                rationale = f"7-minute forecast confirms the immutable primary {primary_signal.value} direction; actionability controls remain separate."
             elif current_signal in (Signal.UP, Signal.DOWN):
                 status = "REVERSED"
                 rationale = f"7-minute confirmation opposes the immutable primary {primary_signal.value} checkpoint."
@@ -203,15 +213,18 @@ class PredictorOrchestrator:
                 else:
                     reason = "the primary checkpoint was not confirmed at seven minutes"
                     status = "BACKUP_AFTER_UNCONFIRMED_PRIMARY"
-                if final.signal == Signal.WAIT:
+                backup_signal = forecast_direction()
+                if backup_signal == Signal.WAIT:
                     status += "_PASS"
+                elif final.signal != backup_signal:
+                    status += "_LOCKED_CONFLICT"
                 else:
                     status += "_LOCKED"
                 late = remaining < 285.0
                 if late:
                     status = "LATE_" + status
                 persist(
-                    "BACKUP_5M", final.signal, status,
+                    "BACKUP_5M", backup_signal, status,
                     f"5-minute backup captured because {reason}. {final.rationale}",
                     reference_signal=primary_signal if primary else None,
                     capture_target_seconds=300.0,
@@ -806,9 +819,10 @@ class PredictorOrchestrator:
             interlock_reason = "official CF Benchmarks BRTI is stale or unavailable"
         elif ev.brti_conflict and not final.benchmark_override:
             interlock_reason = "spot and official BRTI disagree across the strike without strict settlement consensus"
-        if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
+        if interlock_reason:
             final = final.model_copy(update={
                 "signal": Signal.WAIT,
+                "directional_signal": Signal.WAIT,
                 "confidence": 50.0,
                 "up_probability": 0.5,
                 "down_probability": 0.5,
@@ -818,6 +832,31 @@ class PredictorOrchestrator:
                 ],
                 "rationale": f"WAIT: {interlock_reason}; no directional prediction is actionable.",
             })
+
+        # Stability is an observational/display layer only. Preserve the
+        # qualified model verdict, calibrated probabilities, checkpoint inputs,
+        # and official lock lifecycle exactly as calculated above.
+        raw_up_probability = float(final.up_probability)
+        raw_down_probability = float(final.down_probability)
+        stability = self._forecast_stability_filter.update(
+            new_contract.ticker,
+            final.directional_signal,
+            raw_up_probability,
+            ts,
+        )
+        stable_up_probability = stability.smoothed_up_probability
+        stable_down_probability = round(1.0 - stable_up_probability, 4)
+        stable_confidence = round(float(final.confidence), 1)  # Preserve model confidence; smoothing is display-only.
+        final = final.model_copy(update={
+            "raw_up_probability": raw_up_probability,
+            "raw_down_probability": raw_down_probability,
+            "stability_signal": stability.signal,
+            "stability_up_probability": stable_up_probability,
+            "stability_down_probability": stable_down_probability,
+            "stability_confidence": stable_confidence,
+            "stability_status": stability.status,
+            "stability_candidate_seconds": stability.candidate_seconds,
+        })
 
         # The 10m/7m/5m checkpoint ledger is independent of the final
         # immutable scoreboard lock. It records only official contracts and
