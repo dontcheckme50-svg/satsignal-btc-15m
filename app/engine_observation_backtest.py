@@ -875,6 +875,12 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
 
     if radar.get("status") not in ("EARLY_READ", "READY"):
         return None
+    # Match the live arbiter's minimum Radar evidence-quality gate. A strong
+    # provisional label alone is insufficient when the underlying Radar
+    # evidence sample is weak or missing.
+    radar_evidence_quality = radar.get("evidence_quality")
+    if not _finite(radar_evidence_quality) or float(radar_evidence_quality) < 0.45:
+        return None
 
     families = evidence.get("evidence_families") or {}
     family_quality_overrides = weakness.get("family_quality") or {}
