@@ -893,13 +893,14 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
     flow_component = scores["aggressive_flow"] * flow_quality
     response_component = scores["price_response"] * qualities["price_response"]
     liquidity_component = scores["passive_liquidity"] * qualities["passive_liquidity"]
-    try:
-        absorption_bias = float(weakness.get("absorption_bias_score") or 0.0)
-        weakness_score = max(0.0, float(weakness.get("weakness_score") or 0.0))
-    except (TypeError, ValueError, OverflowError):
+    # Fail closed when the persisted weakness snapshot is incomplete. A missing
+    # feed-health flag or score must never be interpreted as a healthy market.
+    if weakness.get("feed_degraded") is not False:
         return None
-    if not math.isfinite(absorption_bias) or not math.isfinite(weakness_score):
+    if not _finite(weakness.get("absorption_bias_score")) or not _finite(weakness.get("weakness_score")):
         return None
+    absorption_bias = float(weakness["absorption_bias_score"])
+    weakness_score = max(0.0, float(weakness["weakness_score"]))
 
     logit = (
         0.80 * flow_component
@@ -914,7 +915,7 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
     confidence = max(up_probability, 1.0 - up_probability) * 100.0
     direction = "UP" if logit >= 0.36 else "DOWN" if logit <= -0.36 else "WAIT"
 
-    if weakness.get("feed_degraded") is True or flow_quality < 0.35 or confidence < 55.0:
+    if flow_quality < 0.35 or confidence < 55.0:
         direction = "WAIT"
         path = "BLOCKED_QUALITY"
     else:
