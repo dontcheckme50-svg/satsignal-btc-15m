@@ -1149,7 +1149,7 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             "calibration_bins_are_snapshot_weighted_descriptive_diagnostics": True,
         },
         "limitations": [
-            "Repeated 30-second snapshots within a contract are correlated and are not independent samples.",
+            "Repeated 15-second snapshots within a contract are correlated and are not independent samples.",
             "Calibration-bin gaps are descriptive; use contract-balanced Brier/log-loss and holdout results for model comparisons.",
             "Only persisted snapshots attached to verified official settlements are scored.",
             "This is not a raw-tick replay and cannot recreate observations that were never stored.",
