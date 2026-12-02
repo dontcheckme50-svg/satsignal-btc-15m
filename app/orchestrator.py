@@ -55,6 +55,8 @@ class PredictorOrchestrator:
         self.last_cycle_duration_sec: Optional[float] = None
         # Diagnostic-only stage timings; never used by prediction or gating logic.
         self.last_cycle_stage_durations_ms: dict = {}
+        self.last_cycle_post_stage_durations_ms: dict = {}
+        self.last_cycle_loop_work_duration_sec: Optional[float] = None
         self.last_cycle_error: Optional[str] = None
         self.consecutive_cycle_errors: int = 0
         self.total_cycle_errors: int = 0
@@ -1220,6 +1222,8 @@ class PredictorOrchestrator:
             "last_cycle_age_seconds": cycle_age,
             "last_cycle_duration_seconds": self.last_cycle_duration_sec,
             "cycle_stage_durations_ms": dict(getattr(self, "last_cycle_stage_durations_ms", {}) or {}),
+            "cycle_post_stage_durations_ms": dict(getattr(self, "last_cycle_post_stage_durations_ms", {}) or {}),
+            "cycle_loop_work_duration_seconds": getattr(self, "last_cycle_loop_work_duration_sec", None),
             "radar_absorption_duration_ms": getattr(self, "last_radar_absorption_duration_ms", None),
             "radar_leadership_duration_ms": getattr(self, "last_radar_leadership_duration_ms", None),
             "radar_absorption_errors": getattr(self, "radar_absorption_errors", 0),
@@ -1298,7 +1302,10 @@ class PredictorOrchestrator:
                 self.total_cycle_errors += 1
                 self.last_cycle_duration_sec = round(time.time() - cycle_started, 4)
                 logger.exception("SATSignal prediction cycle failed; worker will continue")
+            post_stage_durations_ms = {}
+            post_started = time.perf_counter()
             if snap is not None:
+                stage_started = time.perf_counter()
                 try:
                     await self.executor.evaluate_and_execute(
                         cycle_started, snap.contract, snap.final,
@@ -1308,6 +1315,8 @@ class PredictorOrchestrator:
                 except Exception as exc:
                     self.last_execution_error = f"{type(exc).__name__}: {exc}"
                     logger.exception("SATSignal execution evaluation failed; prediction worker continues")
+                post_stage_durations_ms["execution_evaluation"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+                stage_started = time.perf_counter()
                 try:
                     # These ledger reads can block on PostgreSQL too; do not run them
                     # on the event loop after the evaluation has completed.
@@ -1338,11 +1347,15 @@ class PredictorOrchestrator:
                     )
                 except Exception:
                     logger.exception("Could not refresh scoreboard/history for snapshot")
+                post_stage_durations_ms["dashboard_history_reads_and_publish"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+                stage_started = time.perf_counter()
                 for cb in list(self._listeners):
                     try:
                         cb(snap)
                     except Exception:
                         logger.exception("Snapshot listener failed; other listeners will still be notified")
+                post_stage_durations_ms["snapshot_listeners"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+            stage_started = time.perf_counter()
             market_state = self.hub.snapshot_market_state()
             market = market_state["kalshi_contract"]
             now = time.time()
@@ -1354,6 +1367,9 @@ class PredictorOrchestrator:
                 else ""
             )
             self._schedule_settlement_reconciliation(current_ticker, market_state["live_price"] or 0.0)
+            post_stage_durations_ms["settlement_scheduling_and_market_snapshot"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+            self.last_cycle_post_stage_durations_ms = post_stage_durations_ms
+            self.last_cycle_loop_work_duration_sec = round(time.perf_counter() - cycle_started, 4)
             await asyncio.sleep(1.0)
 
     def stop(self) -> None:
