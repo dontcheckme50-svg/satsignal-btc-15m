@@ -8,6 +8,7 @@ from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.win_radar import SettlementWinRadarEngine
 from app.structure_hold import StructureHoldEngine
+from app.forecast_stability import ForecastStabilityFilter
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
 from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarReport, StructureHoldReport, Signal
@@ -28,6 +29,8 @@ class PredictorOrchestrator:
         self.radar_leadership_engine = RadarLeadershipEngine()
         self.settlement_win_radar_engine = SettlementWinRadarEngine()
         self.structure_hold_engine = StructureHoldEngine()
+        # Time-based smoothing/hysteresis prevents one-second direction churn.
+        self._forecast_stability_filter = ForecastStabilityFilter()
         self.regime_engine = RegimeEngine()
         self.early_engine = EarlyPredictionEngine()
         self.final_engine = FinalDecisionEngine()
@@ -816,9 +819,10 @@ class PredictorOrchestrator:
             interlock_reason = "official CF Benchmarks BRTI is stale or unavailable"
         elif ev.brti_conflict and not final.benchmark_override:
             interlock_reason = "spot and official BRTI disagree across the strike without strict settlement consensus"
-        if interlock_reason and final.signal in (Signal.UP, Signal.DOWN):
+        if interlock_reason:
             final = final.model_copy(update={
                 "signal": Signal.WAIT,
+                "directional_signal": Signal.WAIT,
                 "confidence": 50.0,
                 "up_probability": 0.5,
                 "down_probability": 0.5,
@@ -828,6 +832,48 @@ class PredictorOrchestrator:
                 ],
                 "rationale": f"WAIT: {interlock_reason}; no directional prediction is actionable.",
             })
+
+        # Smooth the qualified forecast over seconds, not individual ticks.
+        # Raw probabilities remain attached for audit/calibration; the stable
+        # probabilities and direction are what the dashboard/checkpoints show.
+        raw_up_probability = float(final.up_probability)
+        raw_down_probability = float(final.down_probability)
+        stability = self._forecast_stability_filter.update(
+            new_contract.ticker,
+            final.directional_signal,
+            raw_up_probability,
+            ts,
+        )
+        stable_up_probability = stability.smoothed_up_probability
+        stable_down_probability = round(1.0 - stable_up_probability, 4)
+        stable_confidence = round(max(stable_up_probability, stable_down_probability) * 100.0, 1)
+        stability_updates = {
+            "directional_signal": stability.signal,
+            "raw_up_probability": raw_up_probability,
+            "raw_down_probability": raw_down_probability,
+            "up_probability": stable_up_probability,
+            "down_probability": stable_down_probability,
+            "confidence": stable_confidence,
+            "stability_status": stability.status,
+            "stability_candidate_seconds": stability.candidate_seconds,
+        }
+        if final.signal in (Signal.UP, Signal.DOWN) and (
+            final.signal != stability.signal
+            or stable_confidence < regime.min_confidence_required
+        ):
+            stability_updates.update({
+                "signal": Signal.WAIT,
+                "agreement_status": "DIRECTION_STABILITY_PENDING",
+                "agreement_details": list(final.agreement_details) + [
+                    f"Temporal stability filter is {stability.status}; directional action waits for persistent evidence."
+                ],
+                "rationale": (
+                    f"WAIT: Directional evidence has not held long enough "
+                    f"({stability.status}, {stability.candidate_seconds:.1f}s candidate); "
+                    "brief counter-moves are filtered before actionability."
+                ),
+            })
+        final = final.model_copy(update=stability_updates)
 
         # The 10m/7m/5m checkpoint ledger is independent of the final
         # immutable scoreboard lock. It records only official contracts and
