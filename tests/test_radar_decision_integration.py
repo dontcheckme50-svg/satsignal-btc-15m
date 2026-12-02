@@ -92,7 +92,7 @@ def test_structure_and_official_brti_forecast_can_resolve_early_direction():
     )
     assert report.signal == Signal.DOWN
     assert report.agreement_status == "STRONG_CONSENSUS"
-    assert "Structure Hold/Failure=DOWN" in report.agreement_details
+    assert "Structure Hold=DOWN" in report.agreement_details
 
 def test_confirmed_radar_control_opposing_consensus_withholds_direction():
     baseline = _decide()
