@@ -529,8 +529,9 @@ class PredictorOrchestrator:
 
     def _evaluate_once_unlocked(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
         ts = now if now is not None else time.time()
+        evaluation_started = time.perf_counter()
         stage_durations_ms = {}
-        stage_started = time.perf_counter()
+        stage_started = evaluation_started
         market_state = self.hub.snapshot_market_state()
         stage_durations_ms["market_state_snapshot"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
         live_price = market_state["live_price"]
@@ -1028,7 +1029,7 @@ class PredictorOrchestrator:
             recent_trades=prior.recent_trades if same_contract else [],
         )
         stage_durations_ms["checkpoint_lock_and_snapshot_publish"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
-        stage_durations_ms["evaluation_total"] = round(sum(stage_durations_ms.values()), 3)
+        stage_durations_ms["evaluation_total"] = round((time.perf_counter() - evaluation_started) * 1000.0, 3)
         self.last_cycle_stage_durations_ms = stage_durations_ms
         return self.latest_snapshot
 
