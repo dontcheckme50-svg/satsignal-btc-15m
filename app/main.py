@@ -446,6 +446,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Structure score / quality</span><span id="structure-hold-score">0.00 / 0%</span></div>
       <div class="kv"><span>Higher high / higher low</span><span id="structure-hold-hhhl">-- / --</span></div>
       <div class="kv"><span>Lower high / lower low</span><span id="structure-hold-lhll">-- / --</span></div>
+      <div class="kv"><span>Recent range break</span><span id="structure-hold-break">NONE</span></div>
       <div class="kv"><span>Structure trend (15s / 60s)</span><span id="structure-hold-trend">--</span></div>
       <div class="rationale" id="structure-hold-rationale">Waiting for enough fresh official BRTI structure history.</div>
       <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are uncalibrated model estimates. Verified Kalshi settlements are recorded separately to measure accuracy and Brier score.</div>
@@ -848,6 +849,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       (structure.higher_high ? "YES" : "NO") + " / " + (structure.higher_low ? "YES" : "NO");
     document.getElementById("structure-hold-lhll").textContent =
       (structure.lower_high ? "YES" : "NO") + " / " + (structure.lower_low ? "YES" : "NO");
+    document.getElementById("structure-hold-break").textContent =
+      structure.break_down_confirmed ? "DOWN — HIGH FAILING" : structure.break_up_confirmed ? "UP — LOW FAILING" : "NONE";
     document.getElementById("structure-hold-trend").textContent =
       winNum(structure.trend_15s_bps, 3) + " / " + winNum(structure.trend_60s_bps, 3) + " bps";
     document.getElementById("structure-hold-rationale").textContent =
