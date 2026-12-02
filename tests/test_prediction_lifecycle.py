@@ -496,21 +496,23 @@ def test_price_only_settlement_without_contract_strike_leaves_trade_open(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "response_ticker,expected",
+    "response_ticker,status,expected",
     [
-        ("KXBTC15M-REQUESTED", ("UP", None)),
-        ("KXBTC15M-DIFFERENT", None),
+        ("KXBTC15M-REQUESTED", "finalized", ("UP", None)),
+        ("KXBTC15M-REQUESTED", "settled", ("UP", None)),  # legacy compatibility
+        ("KXBTC15M-REQUESTED", "determined", None),       # not final
+        ("KXBTC15M-DIFFERENT", "finalized", None),
     ],
 )
 @pytest.mark.asyncio
-async def test_verified_settlement_requires_exact_requested_market_ticker(
-    monkeypatch, response_ticker, expected
+async def test_verified_settlement_requires_finalized_exact_market_ticker(
+    monkeypatch, response_ticker, status, expected
 ):
     import app.feeds as feeds_module
 
     market = {
         "ticker": response_ticker,
-        "status": "settled",
+        "status": status,
         "result": "yes",
         "expiration_value": None,
     }
