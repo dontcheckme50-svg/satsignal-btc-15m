@@ -88,8 +88,9 @@ class PredictorOrchestrator:
         evidence,
         now: float,
         record_to_db: bool,
+        settlement_win_radar=None,
     ) -> None:
-        """Persist immutable 10m, 7m, and 5m checkpoint records separately from the official lock."""
+        """Persist immutable 10m, 7m, and 5m forecast checkpoints separately from trade actionability."""
         if (
             not record_to_db
             or not contract.is_official_kalshi
@@ -107,9 +108,43 @@ class PredictorOrchestrator:
         records = {row["checkpoint_type"]: row for row in existing_rows}
 
         def forecast_direction() -> Signal:
-            # Checkpoint the qualified model direction independently from
-            # actionability controls (e.g. a Kalshi quote conflict).
-            return getattr(final, "directional_signal", final.signal)
+            # Prefer the qualified multi-evidence model direction. If it has no
+            # side, use the independent official-BRTI settlement probability as
+            # a directional fallback. Actionability WAIT must not erase either.
+            direction = getattr(final, "directional_signal", final.signal)
+            if direction in (Signal.UP, Signal.DOWN):
+                return direction
+            if (
+                settlement_win_radar is not None
+                and settlement_win_radar.status == "READY"
+                and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
+            ):
+                return settlement_win_radar.signal
+            return Signal.WAIT
+
+        def forecast_metrics():
+            direction = getattr(final, "directional_signal", final.signal)
+            if direction in (Signal.UP, Signal.DOWN):
+                return final.confidence, final.up_probability, final.down_probability
+            if (
+                settlement_win_radar is not None
+                and settlement_win_radar.status == "READY"
+                and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
+            ):
+                return (
+                    settlement_win_radar.confidence,
+                    settlement_win_radar.up_probability,
+                    settlement_win_radar.down_probability,
+                )
+            return final.confidence, final.up_probability, final.down_probability
+
+        def forecast_rationale() -> str:
+            direction = getattr(final, "directional_signal", final.signal)
+            if direction in (Signal.UP, Signal.DOWN):
+                return final.rationale
+            if settlement_win_radar is not None and settlement_win_radar.status == "READY":
+                return settlement_win_radar.rationale
+            return final.rationale
 
         def persist(
             checkpoint_type: str,
@@ -120,6 +155,7 @@ class PredictorOrchestrator:
             capture_target_seconds: Optional[float] = None,
             late_capture: bool = False,
         ) -> None:
+            forecast_confidence, forecast_up_prob, forecast_down_prob = forecast_metrics()
             payload = {
                 "capture_target_seconds": capture_target_seconds,
                 "late_capture": late_capture,
@@ -136,9 +172,9 @@ class PredictorOrchestrator:
                 btc_price_at_pred=evidence.live_price,
                 seconds_remaining=round(remaining, 1),
                 signal=signal.value,
-                confidence=final.confidence,
-                up_prob=final.up_probability,
-                down_prob=final.down_probability,
+                confidence=forecast_confidence,
+                up_prob=forecast_up_prob,
+                down_prob=forecast_down_prob,
                 status=status,
                 reference_signal=reference_signal.value if reference_signal else None,
                 rationale=rationale,
@@ -151,13 +187,11 @@ class PredictorOrchestrator:
             signal = forecast_direction()
             late = remaining < 585.0
             status = "LOCKED" if signal in (Signal.UP, Signal.DOWN) else "PASS"
-            if signal in (Signal.UP, Signal.DOWN) and final.signal != signal:
-                status = "LOCKED_CONFLICT"
             if late:
                 status = "LATE_" + status
             persist(
                 "PRIMARY_10M", signal, status,
-                f"10-minute primary forecast captured with {remaining:.1f}s remaining; actionability is recorded separately. {final.rationale}",
+                f"10-minute primary forecast captured with {remaining:.1f}s remaining; actionability is recorded separately. {forecast_rationale()}",
                 capture_target_seconds=600.0,
                 late_capture=late,
             )
@@ -174,8 +208,8 @@ class PredictorOrchestrator:
                 status = "PRIMARY_PASS"
                 rationale = "Primary checkpoint was WAIT; this 7-minute read is not a confirmation of a directional lock."
             elif current_signal == primary_signal:
-                status = "CONFIRMED" if final.signal == current_signal else "CONFIRMED_CONFLICT"
-                rationale = f"7-minute forecast confirms the immutable primary {primary_signal.value} direction; actionability controls remain separate."
+                status = "CONFIRMED"
+                rationale = f"7-minute forecast independently confirms the immutable primary {primary_signal.value} direction; actionability controls remain separate."
             elif current_signal in (Signal.UP, Signal.DOWN):
                 status = "REVERSED"
                 rationale = f"7-minute confirmation opposes the immutable primary {primary_signal.value} checkpoint."
@@ -216,8 +250,6 @@ class PredictorOrchestrator:
                 backup_signal = forecast_direction()
                 if backup_signal == Signal.WAIT:
                     status += "_PASS"
-                elif final.signal != backup_signal:
-                    status += "_LOCKED_CONFLICT"
                 else:
                     status += "_LOCKED"
                 late = remaining < 285.0
@@ -225,7 +257,7 @@ class PredictorOrchestrator:
                     status = "LATE_" + status
                 persist(
                     "BACKUP_5M", backup_signal, status,
-                    f"5-minute backup captured because {reason}. {final.rationale}",
+                    f"5-minute backup captured because {reason}. {forecast_rationale()}",
                     reference_signal=primary_signal if primary else None,
                     capture_target_seconds=300.0,
                     late_capture=late,
@@ -820,17 +852,16 @@ class PredictorOrchestrator:
         elif ev.brti_conflict and not final.benchmark_override:
             interlock_reason = "spot and official BRTI disagree across the strike without strict settlement consensus"
         if interlock_reason:
+            # Block the trade/action verdict only. Preserve the model's
+            # directional forecast and probabilities so early checkpoints,
+            # forecast display, and settlement scoring still know the side.
             final = final.model_copy(update={
                 "signal": Signal.WAIT,
-                "directional_signal": Signal.WAIT,
-                "confidence": 50.0,
-                "up_probability": 0.5,
-                "down_probability": 0.5,
                 "agreement_status": "BLOCKED_BY_ACTIONABILITY_INTERLOCK",
                 "agreement_details": list(final.agreement_details) + [
                     "Independent orchestrator interlock withheld the directional verdict."
                 ],
-                "rationale": f"WAIT: {interlock_reason}; no directional prediction is actionable.",
+                "rationale": f"Trade action WAIT: {interlock_reason}. Directional forecast remains {final.directional_signal.value} with model probabilities {final.up_probability:.3f}/{final.down_probability:.3f}.",
             })
 
         # Stability is an observational/display layer only. Preserve the
@@ -863,7 +894,8 @@ class PredictorOrchestrator:
         # never changes the current UP/DOWN/WAIT verdict.
         try:
             self._update_checkpoint_lifecycle(
-                new_contract, final, radar_leadership, ev, ts, record_to_db
+                new_contract, final, radar_leadership, ev, ts, record_to_db,
+                settlement_win_radar=settlement_win_radar,
             )
             self.last_checkpoint_error = None
         except Exception as exc:
@@ -1061,7 +1093,7 @@ class PredictorOrchestrator:
             engine_b_weakness={"status": "DEGRADED_FEED" if weakness.feed_degraded else "ACTIVE", "weakness_score": weakness.weakness_score, "flags": weakness.flags, "input_health": engine_input_health},
             engine_c_regime={"status": engine_block_status, "regime": regime.regime.value, "min_confidence_required": regime.min_confidence_required, "chop_index": regime.chop_index, "input_health": engine_input_health},
             engine_d_early={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else ("ACTIVE_WINDOW" if early.active_window else "MONITORING"), "signal": early.signal.value, "confidence": early.confidence, "input_health": engine_input_health},
-            engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": final.signal.value, "confidence": final.confidence, "agreement": final.agreement_status, "input_health": engine_input_health},
+            engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": (final.directional_signal if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.signal).value, "directional_signal": final.directional_signal.value, "actionability": final.signal.value, "confidence": final.confidence if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.confidence, "up_probability": final.up_probability if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.up_probability, "down_probability": final.down_probability if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.down_probability, "agreement": final.agreement_status, "input_health": engine_input_health},
             engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "research_eligible": forecast.research_eligible, "research_mode": forecast.research_mode, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
         )
         stored_forecast_lock = self.ledger.get_forecast_lock(new_contract.ticker) if new_contract.is_official_kalshi else None
