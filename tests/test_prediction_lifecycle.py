@@ -603,18 +603,27 @@ def test_early_engine_checkpoint_is_persisted_through_live_orchestrator_path(tmp
     hub = _ready_hub(contract, now)
     orchestrator = PredictorOrchestrator(hub, ledger)
 
-    snapshot = orchestrator.evaluate_once(now=now)
+    try:
+        snapshot = orchestrator.evaluate_once(now=now)
 
-    assert snapshot is not None
-    assert snapshot.contract.ticker == contract.ticker
-    with ledger._connection() as conn:
-        rows = conn.execute(
-            "SELECT contract_ticker, seconds_remaining, signal "
-            "FROM early_engine_checkpoints WHERE contract_ticker = ?",
-            (contract.ticker,),
-        ).fetchall()
-    assert len(rows) == 1
-    assert rows[0]["contract_ticker"] == contract.ticker
-    assert rows[0]["seconds_remaining"] == 600.0
-    assert rows[0]["signal"] in {"UP", "DOWN", "WAIT"}
-    assert orchestrator._early_checkpoint_recorded_ticker == contract.ticker
+        assert snapshot is not None
+        assert snapshot.contract.ticker == contract.ticker
+        with ledger._connection() as conn:
+            rows = conn.execute(
+                "SELECT contract_ticker, seconds_remaining, signal "
+                "FROM early_engine_checkpoints WHERE contract_ticker = ?",
+                (contract.ticker,),
+            ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["contract_ticker"] == contract.ticker
+        assert rows[0]["seconds_remaining"] == 600.0
+        assert rows[0]["signal"] in {"UP", "DOWN", "WAIT"}
+        assert orchestrator._early_checkpoint_recorded_ticker == contract.ticker
+    finally:
+        # The CI suite shares a PostgreSQL database across tests. Remove only
+        # this test's synthetic checkpoint so settlement-queue tests stay isolated.
+        with ledger._connection() as conn:
+            conn.execute(
+                "DELETE FROM early_engine_checkpoints WHERE contract_ticker = ?",
+                (contract.ticker,),
+            )
