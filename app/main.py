@@ -650,14 +650,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("contract-meta").innerHTML = `Contract: <b>${d.contract.ticker}</b> | Kalshi Official: ${d.contract.is_official_kalshi ? "YES" : "NO (UTC Proxy)"} | <a class="api-link" href="/docs" target="_blank">API Docs</a>`;
     tickTimers();
     const stableSignal = d.final.stability_signal || d.final.directional_signal || d.final.signal;
-    const stableConfidence = Number.isFinite(Number(d.final.stability_confidence))
-      ? Number(d.final.stability_confidence) : Number(d.final.confidence);
-    const stableUp = Number.isFinite(Number(d.final.stability_up_probability))
+    const modelConfidence = Number.isFinite(Number(d.final.confidence))
+      ? Number(d.final.confidence) : 50;
+    const stableUp = d.final.stability_up_probability != null
+      && Number.isFinite(Number(d.final.stability_up_probability))
       ? Number(d.final.stability_up_probability) : Number(d.final.up_probability);
-    const stableDown = Number.isFinite(Number(d.final.stability_down_probability))
+    const stableDown = d.final.stability_down_probability != null
+      && Number.isFinite(Number(d.final.stability_down_probability))
       ? Number(d.final.stability_down_probability) : Number(d.final.down_probability);
     const fb = document.getElementById("final-badge"); fb.textContent = stableSignal; fb.className = `badge sig-${stableSignal}`;
-    document.getElementById("final-conf").textContent = `${stableConfidence.toFixed(1)}%`;
+    document.getElementById("final-conf").textContent = `${modelConfidence.toFixed(1)}%`;
     const upP = (stableUp*100).toFixed(1), dnP = (stableDown*100).toFixed(1);
     document.getElementById("up-prob").textContent = `${upP}%`; document.getElementById("down-prob").textContent = `${dnP}%`;
     document.getElementById("up-bar").style.width = `${upP}%`; document.getElementById("down-bar").style.width = `${dnP}%`;
