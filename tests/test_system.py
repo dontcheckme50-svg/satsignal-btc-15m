@@ -1203,6 +1203,128 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
 
 
 @pytest.mark.asyncio
+async def test_finalized_kalshi_market_reconciles_end_to_end_to_verified_settlement(tmp_path, monkeypatch):
+    import app.feeds as feeds_module
+    from app.orchestrator import PredictorOrchestrator
+
+    ticker = "KXBTC15M-26NOV301900-00"
+    ledger = PredictionLedger()
+    ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
+    hub = MarketDataHub()
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    market = {
+        "ticker": ticker,
+        "status": "finalized",
+        "result": "no",
+        "expiration_value": None,
+    }
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def json(self):
+            return {"market": market}
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def get(self, _url, timeout):
+            assert timeout == 6
+            return FakeResponse()
+
+    monkeypatch.setattr(feeds_module.aiohttp, "ClientSession", lambda: FakeSession())
+
+    await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
+
+    prediction = next(
+        row for row in ledger.get_recent_predictions(limit=10)
+        if row.contract_ticker == ticker
+    )
+    assert prediction.settled is True
+    assert prediction.actual_outcome == "DOWN"
+    assert prediction.final_won is False
+    assert ticker not in ledger.get_unsettled_contract_tickers()
+
+    with ledger._connection() as conn:
+        settlement = conn.execute(
+            "SELECT actual_outcome, settlement_source FROM verified_contract_settlements WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+    assert settlement is not None
+    assert settlement["actual_outcome"] == "DOWN"
+    assert settlement["settlement_source"] == "KALSHI_VERIFIED"
+
+
+@pytest.mark.asyncio
+async def test_settlement_reconciliation_checks_ten_with_at_most_five_concurrent(tmp_path, monkeypatch):
+    from app.orchestrator import PredictorOrchestrator
+
+    ledger = PredictionLedger()
+    for i in range(12):
+        ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
+
+    hub = MarketDataHub()
+    orchestrator = PredictorOrchestrator(hub, ledger)
+    calls = []
+    active = 0
+    max_active = 0
+
+    async def fake_verify(ticker):
+        nonlocal active, max_active
+        calls.append(ticker)
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return None
+
+    monkeypatch.setattr(hub, "fetch_verified_kalshi_settlement", fake_verify)
+    await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT", fallback_price=90000.0)
+
+    assert len(calls) == 10
+    assert max_active <= 5
+
+
+@pytest.mark.asyncio
+async def test_settlement_reconciliation_rotates_through_large_unsettled_backlog(tmp_path, monkeypatch):
+    from app.orchestrator import PredictorOrchestrator
+
+    ledger = PredictionLedger()
+    tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(25)]
+    for i, ticker in enumerate(tickers):
+        ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
+
+    hub = MarketDataHub()
+    orchestrator = PredictorOrchestrator(hub, ledger)
+    calls = []
+
+    async def fake_verify(ticker):
+        calls.append(ticker)
+        return None
+
+    monkeypatch.setattr(hub, "fetch_verified_kalshi_settlement", fake_verify)
+
+    await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
+    assert calls == tickers[:10]
+
+    calls.clear()
+    await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
+    assert calls == tickers[10:20]
+    assert set(tickers).issubset(set(ledger.get_unsettled_contract_tickers()))
+
+
+@pytest.mark.asyncio
 async def test_settlement_scheduler_runs_even_without_prediction_snapshots(tmp_path, monkeypatch):
     from app.orchestrator import PredictorOrchestrator
 
