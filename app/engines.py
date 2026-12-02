@@ -1360,12 +1360,12 @@ class FinalDecisionEngine:
         if z_terminal is None:
             up_prob = down_prob = 0.5
         else:
+            # Probability is based on official-BRTI strike odds plus bounded
+            # evidence/absorption drift. Structure Hold is a fast control
+            # signal; it may veto actionability, but must not swing the
+            # settlement probability by a large additive amount.
             micro_drift_z = (
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
-                + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
-                + 0.90 * float(np.clip(structure_hold.score, -1.0, 1.0)) * clamp_quality(structure_hold.quality)
-                if structure_hold is not None and structure_hold.status == "READY" and structure_hold.quality >= 0.60 and structure_hold.signal in (Signal.UP, Signal.DOWN)
-                else (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
             raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
@@ -1751,8 +1751,24 @@ class FinalDecisionEngine:
         else:
             rationale = "WAIT: Consensus direction is not supported by the calibrated official-BRTI probability."
 
+        directional_sig = Signal.WAIT
+        directional_eligible = bool(
+            contract.is_official_kalshi
+            and contract.strike_source == "KALSHI_OFFICIAL"
+            and inputs_fresh
+            and not weakness.feed_degraded
+            and volatility_probability_ready
+            and confidence >= regime.min_confidence_required
+        )
+        if directional_eligible:
+            if up_prob > 0.5:
+                directional_sig = Signal.UP
+            elif down_prob > 0.5:
+                directional_sig = Signal.DOWN
+
         return FinalDecisionReport(
             signal=final_sig,
+            directional_signal=directional_sig,
             confidence=confidence,
             up_probability=up_prob,
             down_probability=down_prob,
