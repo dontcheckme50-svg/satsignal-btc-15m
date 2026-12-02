@@ -59,7 +59,7 @@ def _extract_sample(row: dict) -> dict | None:
 
     # Official BRTI is mandatory. Never replace it with Binance or a synthetic
     # benchmark, even when those feeds are available.
-    if eligibility.get("official_brti_fresh") is not True:
+    if eligibility.get("official_brti_fresh") is not True or eligibility.get("engine_inputs_fresh") is not True:
         return None
     strike = contract.get("strike_price")
     brti = evidence.get("official_brti_price")
