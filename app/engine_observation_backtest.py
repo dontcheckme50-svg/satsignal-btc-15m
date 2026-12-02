@@ -839,6 +839,173 @@ def _first_opportunity_diagnostics(rows: list[dict]) -> dict:
     }
 
 
+
+def _early_intelligence_candidate(row: dict) -> dict | None:
+    """Research-only adaptive early gate; never changes a live engine decision."""
+    payload = row.get("payload") or {}
+    evidence = payload.get("evidence") or {}
+    weakness = payload.get("weakness") or {}
+    radar = payload.get("radar_leadership") or {}
+    if not all(isinstance(item, dict) for item in (evidence, weakness, radar)):
+        return None
+    remaining = float(row["seconds_remaining"])
+    # Early window means the first five minutes of the official 15m contract.
+    if not 600.0 <= remaining <= 900.0:
+        return None
+
+    families = evidence.get("evidence_families") or {}
+    family_quality_overrides = weakness.get("family_quality") or {}
+    if not isinstance(families, dict) or not isinstance(family_quality_overrides, dict):
+        return None
+
+    evaluated_at = float(row["epoch_ts"])
+    source_limits = {
+        "aggressive_flow": 60.0,
+        "passive_liquidity": 5.0,
+        "price_response": 5.0,
+    }
+    scores, qualities = {}, {}
+    for name, source_limit in source_limits.items():
+        family = families.get(name)
+        usable = bool(
+            isinstance(family, dict)
+            and family.get("contract_ticker") == row["contract_ticker"]
+            and _finite(family.get("evaluated_at"))
+            and _finite(family.get("age_seconds"))
+            and _finite(family.get("score"))
+            and _finite(family.get("quality"))
+            and 0.0 <= evaluated_at - float(family["evaluated_at"]) <= 5.0
+            and 0.0 <= float(family["age_seconds"]) <= source_limit
+        )
+        if not usable:
+            scores[name], qualities[name] = 0.0, 0.0
+            continue
+        quality = max(0.0, min(1.0, float(family["quality"])))
+        override = family_quality_overrides.get(name)
+        if _finite(override):
+            quality = min(quality, max(0.0, min(1.0, float(override))))
+        scores[name] = max(-1.0, min(1.0, float(family["score"])))
+        qualities[name] = quality
+
+    flow_quality = qualities["aggressive_flow"]
+    flow_component = scores["aggressive_flow"] * flow_quality
+    response_component = scores["price_response"] * qualities["price_response"]
+    liquidity_component = scores["passive_liquidity"] * qualities["passive_liquidity"]
+    try:
+        absorption_bias = float(weakness.get("absorption_bias_score") or 0.0)
+        weakness_score = max(0.0, float(weakness.get("weakness_score") or 0.0))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(absorption_bias) or not math.isfinite(weakness_score):
+        return None
+
+    logit = (
+        0.80 * flow_component
+        + 0.625 * response_component
+        + 0.50 * liquidity_component
+        + 0.15 * max(-1.0, min(1.0, absorption_bias))
+    )
+    if weakness.get("momentum_fading") is True:
+        logit *= 0.70
+    logit *= 1.0 - min(0.65, weakness_score / 140.0)
+    up_probability = max(0.05, min(0.95, 0.5 * (1.0 + math.erf(logit / math.sqrt(2.0)))))
+    confidence = max(up_probability, 1.0 - up_probability) * 100.0
+    direction = "UP" if logit >= 0.36 else "DOWN" if logit <= -0.36 else "WAIT"
+
+    if weakness.get("feed_degraded") is True or flow_quality < 0.35 or confidence < 55.0:
+        direction = "WAIT"
+        path = "BLOCKED_QUALITY"
+    else:
+        early = payload.get("early") or {}
+        momentum_available = evidence.get("momentum_30s_available") is True
+        baseline_ready = momentum_available and flow_quality >= 0.50
+        if baseline_ready:
+            path = "BASELINE_QUALITY"
+        else:
+            provisional = str(radar.get("provisional_leader") or "WAIT").upper()
+            provisional_quality = radar.get("provisional_quality")
+            radar_confirms = (
+                provisional in ("UP", "DOWN")
+                and provisional == direction
+                and _finite(provisional_quality)
+                and float(provisional_quality) >= 0.45
+            )
+            if not radar_confirms:
+                direction = "WAIT"
+                path = "FAST_PATH_NOT_CONFIRMED"
+            else:
+                path = "15S_LEADERSHIP_CONFIRMED"
+
+    return {
+        "signal": direction,
+        "up_probability": up_probability,
+        "confidence": confidence,
+        "path": path,
+    }
+
+
+def _score_early_intelligence_candidate(rows: list[dict]) -> dict:
+    """Compare first early-window call per contract; candidate remains research-only."""
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_contract[row["contract_ticker"]].append(row)
+
+    output = {}
+    for model in ("baseline_early", "adaptive_candidate"):
+        calls = []
+        for ticker, contract_rows in by_contract.items():
+            ordered = sorted(contract_rows, key=lambda item: item["seconds_remaining"], reverse=True)
+            for row in ordered:
+                if model == "baseline_early":
+                    section = row["payload"].get("early") or {}
+                    signal = str(section.get("signal") or "WAIT").upper()
+                    probability = section.get("up_prob")
+                    path = "EXISTING_EARLY_ENGINE"
+                else:
+                    candidate = _early_intelligence_candidate(row)
+                    if candidate is None:
+                        continue
+                    signal = candidate["signal"]
+                    probability = candidate["up_probability"]
+                    path = candidate["path"]
+                if signal not in ("UP", "DOWN"):
+                    continue
+                calls.append({
+                    "contract_ticker": ticker,
+                    "signal": signal,
+                    "actual_outcome": row["actual_outcome"],
+                    "correct": signal == row["actual_outcome"],
+                    "seconds_remaining": row["seconds_remaining"],
+                    "up_probability": float(probability) if _finite(probability) else None,
+                    "path": path,
+                })
+                break
+        count = len(calls)
+        output[model] = {
+            "directional_calls": count,
+            "eligible_contracts": len(by_contract),
+            "coverage_pct": round(100.0 * count / len(by_contract), 2) if by_contract else None,
+            "directional_accuracy_pct": round(
+                100.0 * sum(item["correct"] for item in calls) / count, 2
+            ) if count else None,
+            "mean_seconds_remaining_at_first_call": round(
+                sum(item["seconds_remaining"] for item in calls) / count, 1
+            ) if count else None,
+            "calls": calls,
+        }
+    return {
+        "research_only": True,
+        "live_engine_changed": False,
+        "description": (
+            "Tests a narrowly scoped early-gate hypothesis: when the normal 30s momentum/flow "
+            "gate is not mature, permit an otherwise-qualified family score only if the separate "
+            "15s radar provisional leader independently agrees at adequate quality. Existing "
+            "scores and weights are unchanged; no live prediction or lock is affected."
+        ),
+        **output,
+    }
+
+
 def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float = 0.20) -> dict:
     """Evaluate A/D/E/F and family diagnostics on chronological contract holdout.
 
@@ -943,6 +1110,11 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             for partition, partition_rows in partitions.items()
         },
         "adaptive_opportunity_diagnostics": _first_opportunity_diagnostics(accepted),
+        "early_intelligence_candidate_diagnostics": {
+            "train": _score_early_intelligence_candidate(partitions["train"]),
+            "holdout": _score_early_intelligence_candidate(partitions["holdout"]),
+            "walk_forward": _score_early_intelligence_candidate(walk_forward_rows),
+        },
         "checkpoint_metrics": {},
         "context": {
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
