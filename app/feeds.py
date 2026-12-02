@@ -836,7 +836,7 @@ class MarketDataHub:
         # requested contract, even if the API returns a valid settled result.
         if not isinstance(market, dict) or market.get("ticker") != ticker:
             return None
-        if market.get("status") != "settled" or market.get("result") not in ("yes", "no"):
+        # Kalshi final market responses use "finalized"; keep legacy "settled".\n        # "determined" may precede final payout and is not accepted.\n        if market.get("status") not in ("finalized", "settled") or market.get("result") not in ("yes", "no"):
             return None
         outcome = "UP" if market["result"] == "yes" else "DOWN"
         # The official yes/no outcome remains authoritative if Kalshi omits or
