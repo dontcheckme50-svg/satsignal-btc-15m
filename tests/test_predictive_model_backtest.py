@@ -17,7 +17,7 @@ def _observation(index, checkpoint, outcome, *, brti_fresh=True):
             "open_timestamp": close_ts - 900.0,
             "close_timestamp": close_ts,
         },
-        "input_eligibility": {"official_brti_fresh": brti_fresh},
+        "input_eligibility": {"official_brti_fresh": brti_fresh, "engine_inputs_fresh": brti_fresh},
         "evidence": {
             "official_brti_price": brti,
             "brti_spot_spread_bps": 1.2,
@@ -97,3 +97,13 @@ def test_predictive_backtest_uses_newest_contracts_as_holdout():
     item = result["checkpoints"]["10m"]
     assert item["training_contracts"] == 48
     assert item["holdout_contracts"] == 12
+
+
+def test_predictive_backtest_rejects_snapshots_with_stale_spot_or_book_inputs():
+    rows = _dataset()
+    for row in rows:
+        if row["contract_ticker"].endswith("-0"):
+            row["payload"]["input_eligibility"]["engine_inputs_fresh"] = False
+    result = evaluate_predictive_model(rows)
+    for item in result["checkpoints"].values():
+        assert item["eligible_contracts"] == 59
