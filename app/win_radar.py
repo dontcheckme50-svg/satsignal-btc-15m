@@ -236,27 +236,37 @@ class SettlementWinRadarEngine:
         # settlement probability across the decision threshold.
         quality = min(1.0, len(samples) / 60.0) * min(1.0, span / 60.0)
         quality *= 1.0 if trend_15 is not None and trend_60 is not None else 0.65
-        signal = Signal.WAIT
-        if quality >= 0.60 and up_probability >= self.MIN_DIRECTIONAL_PROBABILITY:
+        # This is a research forecast, not an actionability verdict. Once a
+        # valid probability is available, always expose the more likely side;
+        # weak edge or lower evidence quality must not erase the directional
+        # estimate behind WAIT. Trade-entry safeguards remain in Engine E.
+        if up_probability > down_probability:
             signal = Signal.UP
-        elif quality >= 0.60 and down_probability >= self.MIN_DIRECTIONAL_PROBABILITY:
+        elif down_probability > up_probability:
             signal = Signal.DOWN
+        else:
+            signal = Signal.WAIT
 
         # Confidence here is explicitly data quality, not a calibrated win rate.
         confidence = quality * 100.0
+        probability_edge = abs(up_probability - 0.5)
         if signal == Signal.WAIT:
             rationale = (
-                "BRTI-versus-strike probability edge is not strong enough after "
-                "remaining-time volatility and evidence-quality checks."
+                "The official-BRTI settlement model is effectively even at "
+                "50/50; no side has a higher estimated probability."
             )
         else:
             rationale = (
-                f"{signal.value} favored by the official-BRTI settlement model: "
-                f"BRTI is {abs(distance):.2f} "
+                f"Most likely settlement side: {signal.value} at "
+                f"{max(up_probability, down_probability) * 100.0:.1f}% model "
+                f"probability (edge {probability_edge * 100.0:.1f} percentage "
+                f"points over 50%). BRTI is {abs(distance):.2f} "
                 f"({'above' if distance >= 0 else 'below'} strike), estimated "
                 f"remaining one-standard-deviation move is {expected_move:.2f}, "
-                f"and {seconds_remaining:.0f}s remain. This probability is "
-                "un-calibrated until scored against verified settlements."
+                f"and {seconds_remaining:.0f}s remain. Data quality is "
+                f"{quality * 100.0:.0f}%; probability is uncalibrated until "
+                "scored against verified settlements. This is a forecast, not "
+                "a trade-entry authorization."
             )
 
         return SettlementWinRadarReport(
