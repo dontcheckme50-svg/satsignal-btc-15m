@@ -7,7 +7,7 @@ from app.intelligence import (
     build_evidence_family, clamp_quality, direction_from_probability,
     direction_from_score, is_usable_evidence_family, opposes,
 )
-from app.models import ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
+from app.models import StructureHoldReport, ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
 
 class EvidenceEngine:
     def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None, book_age_sec: Optional[float] = None, book_source_matches: bool = True) -> EvidenceMetrics:
@@ -1029,8 +1029,11 @@ class RegimeEngine:
         return float(np.clip(1.0 - (abs(prices[-1] - prices[0]) / path_len), 0.0, 1.0))
 
 class EarlyPredictionEngine:
-    def analyze(self, ev: EvidenceMetrics, weakness: WeaknessReport, contract: ContractInfo) -> EarlyPredictionReport:
+    def analyze(self, ev: EvidenceMetrics, weakness: WeaknessReport, contract: ContractInfo, structure_hold: Optional[StructureHoldReport] = None) -> EarlyPredictionReport:
         in_early_window = max(0.0, 900.0 - contract.seconds_remaining) <= settings.early_window_seconds
+        structure_score = float(np.clip(structure_hold.score, -1.0, 1.0)) if structure_hold is not None else 0.0
+        structure_quality = clamp_quality(structure_hold.quality) if structure_hold is not None else 0.0
+        structure_qualified = bool(structure_hold is not None and structure_hold.status == "READY" and structure_quality >= 0.55 and structure_hold.signal in (Signal.UP, Signal.DOWN))
 
         # This engine is intentionally independent of strike-distance probability.
         # FinalDecisionEngine already models distance-to-strike; reusing it here
@@ -1075,6 +1078,7 @@ class EarlyPredictionEngine:
                 + 0.625 * price_response_component
                 + 0.50 * liquidity_component
                 + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+                + 0.55 * structure_score * structure_quality
             )
             early_direction_threshold = 0.36
         else:
@@ -1098,6 +1102,7 @@ class EarlyPredictionEngine:
             early_logit = (
                 flow_component + price_response_component + liquidity_component
                 + 0.30 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+                + 0.55 * structure_score * structure_quality
             )
             early_direction_threshold = 1e-9
         # Signed absorption bias is already included above; the weakness score
@@ -1110,7 +1115,7 @@ class EarlyPredictionEngine:
         up_prob = round(float(np.clip(norm.cdf(early_logit), 0.05, 0.95)), 4)
         down_prob = round(1.0 - up_prob, 4)
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
-        if weakness.feed_degraded or not ev.momentum_30s_available or flow_quality < 0.5 or confidence < 55.0:
+        if weakness.feed_degraded or (not ev.momentum_30s_available and not structure_qualified) or (flow_quality < 0.5 and not structure_qualified) or confidence < 55.0:
             sig, rationale = Signal.WAIT, "Early flow sample or 30-second momentum history is insufficient, or market feeds are degraded."
         else:
             early_signal = direction_from_score(early_logit, early_direction_threshold)
@@ -1146,6 +1151,8 @@ class ForecastEngine:
         inputs_fresh: bool = False,
         calibration: Optional[dict] = None,
         research_inputs_fresh: Optional[bool] = None,
+        structure_score: float = 0.0,
+        structure_quality: float = 0.0,
     ) -> ForecastReport:
         z = (
             float(ev.strike_z_score)
@@ -1186,7 +1193,7 @@ class ForecastEngine:
         if not research_inputs_fresh or not contract_valid:
             rationale = "WAIT: Engine F research inputs or official contract are not fresh."
         elif brti_probability_valid and research_inputs_fresh:
-            raw = 0.60 * z + 0.30 * (float(ev.raw_score) / 100.0) + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+            raw = (0.50 * z + 0.25 * (float(ev.raw_score) / 100.0) + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0)) + 0.15 * float(np.clip(structure_score, -1.0, 1.0)) * clamp_quality(structure_quality))
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
@@ -1315,6 +1322,7 @@ class FinalDecisionEngine:
         inputs_fresh: bool = False,
         radar_leadership: Optional[RadarLeadershipReport] = None,
         settlement_win_radar: Optional[SettlementWinRadarReport] = None,
+        structure_hold: Optional[StructureHoldReport] = None,
     ) -> FinalDecisionReport:
         z_terminal = (
             float(ev.strike_z_score)
@@ -1325,6 +1333,10 @@ class FinalDecisionEngine:
             up_prob = down_prob = 0.5
         else:
             micro_drift_z = (
+                (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
+                + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+                + 0.35 * float(np.clip(structure_hold.score, -1.0, 1.0)) * clamp_quality(structure_hold.quality)
+                if structure_hold is not None else
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
             )
@@ -1408,12 +1420,23 @@ class FinalDecisionEngine:
         if cross_venue_confirmed:
             cross_venue_signal = radar_leadership.cross_venue_signal
 
+        structure_signal = structure_hold.signal if structure_hold is not None else Signal.WAIT
+        structure_confirmed = bool(
+            structure_hold is not None
+            and structure_hold.status == "READY"
+            and structure_hold.quality >= 0.60
+            and structure_signal in (Signal.UP, Signal.DOWN)
+        )
+        structure_conflict = structure_confirmed and opposes(structure_signal, ev.signal)
+
         components = [("Evidence", ev.signal)]
         if benchmark_confirmed:
             components.append(("Official BRTI Settlement Radar", benchmark_signal))
         if early.active_window:
             components.append(("Early family check", early.signal))
         components.append(("Forecast", forecast_signal))
+        if structure_confirmed:
+            components.append(("Structure Hold", structure_signal))
         if radar_confirmed:
             components.append(("Radar Control", radar_signal))
         if kalshi_market_confirmed:
@@ -1445,9 +1468,11 @@ class FinalDecisionEngine:
         # WAIT is an absence of a directional vote, not an opposing vote.
         # Optional market/radar controls can veto only a known direction.
         radar_agrees = not radar_confirmed or not opposes(radar_signal, ev.signal)
+        structure_agrees = not structure_confirmed or not opposes(structure_signal, ev.signal)
         kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, ev.signal)
         cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, ev.signal)
         radar_conflict = radar_confirmed and opposes(radar_signal, ev.signal)
+        structure_conflict = structure_confirmed and opposes(structure_signal, ev.signal)
         kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, ev.signal)
         cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, ev.signal)
         # Normal consensus requires the tape evidence and Engine F to agree.
@@ -1485,9 +1510,11 @@ class FinalDecisionEngine:
         if benchmark_override:
             early_agrees = not early.active_window or early.signal == Signal.WAIT or early.signal == benchmark_signal
             radar_agrees = not radar_confirmed or not opposes(radar_signal, benchmark_signal)
+            structure_agrees = not structure_confirmed or not opposes(structure_signal, benchmark_signal)
             kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, benchmark_signal)
             cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, benchmark_signal)
             radar_conflict = radar_confirmed and opposes(radar_signal, benchmark_signal)
+            structure_conflict = structure_confirmed and opposes(structure_signal, benchmark_signal)
             kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, benchmark_signal)
             cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, benchmark_signal)
         selected_direction = benchmark_signal if benchmark_override else ev.signal
@@ -1500,6 +1527,8 @@ class FinalDecisionEngine:
         control_conflicts = []
         if radar_conflict:
             control_conflicts.append("Confirmed Radar Control")
+        if structure_conflict:
+            control_conflicts.append("Structure Hold/Failure")
         if kalshi_market_conflict:
             control_conflicts.append("Kalshi Market")
         if cross_venue_conflict:
@@ -1513,7 +1542,7 @@ class FinalDecisionEngine:
         actionable_consensus = (
             (core_agrees or benchmark_override)
             and not early_required_but_neutral
-            and early_agrees and radar_agrees
+            and early_agrees and radar_agrees and structure_agrees
             and kalshi_market_agrees and cross_venue_agrees
         )
 
@@ -1619,6 +1648,11 @@ class FinalDecisionEngine:
                 rationale = (
                     f"WAIT: Fresh Kalshi YES quote implies {kalshi_market_signal.value}, opposing "
                     f"the Evidence/Forecast direction {ev.signal.value}; market conflict must clear."
+                )
+            elif structure_conflict:
+                rationale = (
+                    f"WAIT: Structure Hold assessment is {structure_hold.state} ({structure_signal.value}), opposing "
+                    f"the selected direction {selected_direction.value}; structure conflict must clear."
                 )
             elif radar_conflict:
                 rationale = (
