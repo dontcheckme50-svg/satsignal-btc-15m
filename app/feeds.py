@@ -880,7 +880,6 @@ class MarketDataHub:
         source_names = ("BINANCE_SPOT", "COINBASE_FALLBACK")
         failure_streak = {name: 0 for name in source_names}
         retry_at = {name: 0.0 for name in source_names}
-        retry_delay = {name: 0.0 for name in source_names}
         base_backoff_seconds = 10.0
         max_backoff_seconds = 120.0
 
@@ -911,6 +910,13 @@ class MarketDataHub:
                 self._spot_diagnostics["active_stream"] = source
                 key = "coinbase_attempts" if use_coinbase else "binance_attempts"
                 self._spot_diagnostics[key] += 1
+                self._spot_diagnostics["spot_retry_in_seconds"] = 0.0
+                self._spot_diagnostics["binance_backoff_seconds"] = round(
+                    max(0.0, retry_at["BINANCE_SPOT"] - started), 2
+                )
+                self._spot_diagnostics["coinbase_backoff_seconds"] = round(
+                    max(0.0, retry_at["COINBASE_FALLBACK"] - started), 2
+                )
 
             try:
                 if use_coinbase:
@@ -935,7 +941,6 @@ class MarketDataHub:
                     base_backoff_seconds * (2 ** (failure_streak[source] - 1)),
                     max_backoff_seconds,
                 )
-                retry_delay[source] = delay
                 retry_at[source] = time.monotonic() + delay
 
                 with self._spot_diagnostics_lock:
