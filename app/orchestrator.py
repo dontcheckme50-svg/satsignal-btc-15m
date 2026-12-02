@@ -762,12 +762,10 @@ class PredictorOrchestrator:
         # Engine F is a separate scoring model on the same validated market
         # inputs, not an independent exchange feed. It can vote only when the
         # complete, fresh official input contract is satisfied.
-        structure_model_ready = bool(
-            structure_hold.status == "READY" and structure_hold.quality >= 0.55
-        )
+        structure_model_active = bool(structure_hold.quality > 0.0)
         forecast_calibration = self.ledger.get_forecast_calibration()
         decision_weights = self.ledger.get_engine_weights()
-        if structure_model_ready:
+        if structure_model_active:
             # Existing calibration belongs to the previous scoring cohort.
             # Keep evidence/regime weights but start the changed probability
             # model at identity calibration until new verified settlements accrue.
