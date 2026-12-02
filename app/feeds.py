@@ -168,6 +168,20 @@ class MarketDataHub:
         }
         self._last_brti_value = None
         self._last_brti_source_ts = None
+        self._settlement_diagnostics_lock = RLock()
+        self._settlement_diagnostics = {
+            "attempts": 0,
+            "verified": 0,
+            "unresolved": 0,
+            "errors": 0,
+            "last_attempt_ts": None,
+            "last_ticker": None,
+            "last_http_status": None,
+            "last_market_status": None,
+            "last_market_result": None,
+            "last_reason": "NEVER_ATTEMPTED",
+            "last_error": None,
+        }
         self._spot_diagnostics_lock = RLock()
         self._spot_diagnostics = {
             "active_stream": "NONE",
@@ -203,6 +217,22 @@ class MarketDataHub:
             "coinbase_level2_update_count": 0,
             "coinbase_rejected_trade_count": 0,
         }
+
+    def _update_settlement_diagnostics(self, **values) -> None:
+        with self._settlement_diagnostics_lock:
+            if values.pop("_attempt", False):
+                self._settlement_diagnostics["attempts"] += 1
+            if values.pop("_verified", False):
+                self._settlement_diagnostics["verified"] += 1
+            if values.pop("_unresolved", False):
+                self._settlement_diagnostics["unresolved"] += 1
+            if values.pop("_error", False):
+                self._settlement_diagnostics["errors"] += 1
+            self._settlement_diagnostics.update(values)
+
+    def get_settlement_diagnostics(self) -> dict:
+        with self._settlement_diagnostics_lock:
+            return dict(self._settlement_diagnostics)
 
     def _update_spot_diagnostics(self, **values) -> None:
         with self._spot_diagnostics_lock:
@@ -868,15 +898,69 @@ class MarketDataHub:
     async def fetch_verified_kalshi_settlement(self, ticker: str) -> Optional[Tuple[str, Optional[float]]]:
         if not ticker.startswith("KXBTC15M"):
             return None
+        self._update_settlement_diagnostics(
+            _attempt=True,
+            last_attempt_ts=time.time(),
+            last_ticker=ticker,
+            last_http_status=None,
+            last_market_status=None,
+            last_market_result=None,
+            last_reason="REQUESTING",
+            last_error=None,
+        )
         url = f"{settings.kalshi_public_base_url}/markets/{ticker}"
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=6) as resp:
                     if resp.status != 200:
+                        self._update_settlement_diagnostics(
+                            _unresolved=True,
+                            _error=True,
+                            last_http_status=resp.status,
+                            last_reason="HTTP_ERROR",
+                            last_error=f"HTTP {resp.status}",
+                        )
                         return None
                     payload = await resp.json()
-                    return self._parse_verified_kalshi_settlement(payload, ticker)
-        except Exception:
+                    market = payload.get("market", {}) if isinstance(payload, dict) else {}
+                    market = market if isinstance(market, dict) else {}
+                    verified = self._parse_verified_kalshi_settlement(payload, ticker)
+                    if verified is None:
+                        response_ticker = market.get("ticker")
+                        market_status = market.get("status")
+                        market_result = market.get("result")
+                        if response_ticker != ticker:
+                            reason = "TICKER_MISMATCH"
+                        elif market_status not in ("finalized", "settled"):
+                            reason = "MARKET_NOT_FINAL"
+                        elif market_result not in ("yes", "no"):
+                            reason = "RESULT_MISSING_OR_INVALID"
+                        else:
+                            reason = "INVALID_SETTLEMENT_PAYLOAD"
+                        self._update_settlement_diagnostics(
+                            _unresolved=True,
+                            last_http_status=resp.status,
+                            last_market_status=market_status,
+                            last_market_result=market_result,
+                            last_reason=reason,
+                        )
+                        return None
+                    self._update_settlement_diagnostics(
+                        _verified=True,
+                        last_http_status=resp.status,
+                        last_market_status=market.get("status"),
+                        last_market_result=market.get("result"),
+                        last_reason="VERIFIED",
+                    )
+                    return verified
+        except Exception as exc:
+            self._update_settlement_diagnostics(
+                _unresolved=True,
+                _error=True,
+                last_reason="REQUEST_EXCEPTION",
+                last_error=f"{type(exc).__name__}: {exc}"[:300],
+            )
+            logger.warning("Kalshi settlement lookup failed for %s: %s", ticker, exc)
             return None
 
     async def _spot_stream_loop(self) -> None:
