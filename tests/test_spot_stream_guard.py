@@ -212,6 +212,8 @@ async def test_spot_worker_preserves_binance_failure_reason_and_failover_count(m
     assert diagnostics["source_switches"] == 1
     assert diagnostics["active_stream"] == "COINBASE_FALLBACK"
     assert sleeps == [1.5]
+    assert diagnostics["binance_backoff_seconds"] >= 8.5
+    assert diagnostics["spot_retry_in_seconds"] == 0.0
 
 
 def test_spot_and_depth_feed_statuses_expose_source_and_integrity_diagnostics():
@@ -238,3 +240,45 @@ def test_spot_and_depth_feed_statuses_expose_source_and_integrity_diagnostics():
     assert statuses["Order Book Depth"].diagnostics["ask_levels"] == 3
     assert statuses["Spot Feed Worker"].diagnostics["binance_failures"] == 2
     assert "aggregate-trade timeout" in statuses["Spot Feed Worker"].diagnostics["last_binance_error"]
+
+
+@pytest.mark.asyncio
+async def test_spot_stream_circuit_breaker_prevents_rapid_source_flapping(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    clock = 0.0
+    attempts = []
+    attempt_times = []
+
+    async def fail_binance():
+        attempts.append("binance")
+        attempt_times.append(clock)
+        raise RuntimeError("simulated silent Binance stream")
+
+    async def fail_then_stop_coinbase():
+        attempts.append("coinbase")
+        attempt_times.append(clock)
+        if attempts.count("coinbase") == 1:
+            raise RuntimeError("simulated Coinbase subscription rejection")
+        hub._running = False
+
+    async def advance(seconds):
+        nonlocal clock
+        clock += seconds
+
+    monkeypatch.setattr(feeds_module.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(feeds_module.asyncio, "sleep", advance)
+    monkeypatch.setattr(hub, "_run_binance_ws", fail_binance)
+    monkeypatch.setattr(hub, "_run_coinbase_ws", fail_then_stop_coinbase)
+
+    await hub._spot_stream_loop()
+
+    assert attempts == ["binance", "coinbase", "binance", "coinbase"]
+    # Both failed sources receive a 10-second first cooldown. The loop waits
+    # for that cooldown instead of retrying either source every 1.5 seconds.
+    assert attempt_times[2] - attempt_times[0] >= 10.0
+    diagnostics = hub._spot_diagnostics_snapshot()
+    assert diagnostics["binance_failures"] == 2
+    assert diagnostics["coinbase_failures"] == 1
+    assert diagnostics["binance_backoff_seconds"] >= 0.0
+    assert diagnostics["coinbase_backoff_seconds"] >= 0.0
