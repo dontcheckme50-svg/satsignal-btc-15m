@@ -139,9 +139,9 @@ class StructureHoldEngine:
         break_down = bool(prior30 and current < min(prior30) - tolerance)
         break_up = bool(prior30 and current > max(prior30) + tolerance)
         if break_down:
-            score = min(score, -0.45)
+            score = -1.0
         elif break_up:
-            score = max(score, 0.45)
+            score = 1.0
 
         # Confirmed flow leadership and absorption are contextual confirmations.
         # They are bounded, quality-gated, and never used to replace official BRTI.
