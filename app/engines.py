@@ -1080,7 +1080,7 @@ class EarlyPredictionEngine:
                 + 0.15 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
                 + 0.55 * structure_score * structure_quality
             )
-            early_direction_threshold = 0.36
+            early_direction_threshold = max(0.10, 0.36 - 0.25 * structure_quality)
         else:
             # Compatibility path for historical/unit-test inputs created
             # before family snapshots existed. Correlated measurements are
