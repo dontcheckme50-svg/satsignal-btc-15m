@@ -1213,7 +1213,7 @@ class ForecastEngine:
             # Calibration is trained on official-BRTI forecast locks only.
             # Old Engine F calibration was fitted before this structure-aware
             # scoring version. Do not apply it to a changed model cohort.
-            if structure_q >= 0.55:
+            if structure_q > 0.0:
                 calibration = {}
             else:
                 calibration = calibration or {}
@@ -1224,7 +1224,7 @@ class ForecastEngine:
             calibrated_logit = intercept + slope * probability_logit
             up = round(float(1.0 / (1.0 + math.exp(-float(np.clip(calibrated_logit, -12.0, 12.0))))), 4)
             calibration_samples = int(calibration.get("calibration_samples", 0))
-            rationale_prefix = "Engine F structure-aware official-BRTI model (new model cohort; uncalibrated)" if structure_q >= 0.55 else "Engine F model vote"
+            rationale_prefix = "Engine F structure-aware official-BRTI model (new model cohort; uncalibrated)" if structure_q > 0.0 else "Engine F model vote"
         elif not brti_feed_valid or (brti_feed_valid and not brti_probability_valid):
             directional_research_allowed = True
             # When BRTI is unavailable OR volatility history is too short to
