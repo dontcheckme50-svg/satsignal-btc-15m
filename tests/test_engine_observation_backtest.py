@@ -772,3 +772,55 @@ def test_adaptive_early_candidate_fails_closed_when_radar_evidence_quality_is_mi
     candidate = report["early_intelligence_candidate_diagnostics"]["train"]
 
     assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+
+
+def test_backtest_reports_rejection_reasons_without_weakening_validation():
+    valid = _observation("KXBTC15M-DIAG-A", 400.0, 1000.0, 600.0)
+
+    malformed_json = _observation("KXBTC15M-DIAG-B", 400.0, 1000.0, 600.0)
+    malformed_json["payload"] = "{not-json"
+
+    test_mode = _observation("KXBTC15M-DIAG-C", 400.0, 1000.0, 600.0)
+    test_mode["payload"]["final"]["agreement_status"] = "SIMULATION"
+
+    ticker_mismatch = _observation("KXBTC15M-DIAG-D", 400.0, 1000.0, 600.0)
+    ticker_mismatch["payload"]["contract"]["ticker"] = "KXBTC15M-WRONG"
+
+    time_mismatch = _observation("KXBTC15M-DIAG-E", 400.0, 1000.0, 550.0)
+
+    rows = [valid, malformed_json, test_mode, ticker_mismatch, time_mismatch]
+    report = evaluate_engine_observations(rows)
+
+    assert report["accepted_observations"] == 1
+    assert report["rejected_observations"] == 4
+    assert report["rejection_diagnostics"] == {
+        "counts": {
+            "contract_ticker_mismatch": 1,
+            "malformed_payload_json": 1,
+            "remaining_time_mismatch": 1,
+            "test_or_simulation_observation": 1,
+        },
+        "accepted": 1,
+        "rejected": 4,
+        "total": 5,
+        "diagnostic_only": True,
+        "validation_rules_unchanged": True,
+    }
+
+
+def test_backtest_rejection_diagnostics_identify_unverified_settlement_and_strike():
+    unverified = _observation(
+        "KXBTC15M-DIAG-F", 400.0, 1000.0, 600.0,
+        source="UNVERIFIED",
+    )
+    bad_strike = _observation("KXBTC15M-DIAG-G", 400.0, 1000.0, 600.0)
+    bad_strike["payload"]["contract"]["strike_source"] = "BINANCE_SPOT"
+
+    report = evaluate_engine_observations([unverified, bad_strike])
+
+    assert report["accepted_observations"] == 0
+    assert report["rejection_diagnostics"]["counts"] == {
+        "non_official_strike_source": 1,
+        "unverified_settlement_source": 1,
+    }
