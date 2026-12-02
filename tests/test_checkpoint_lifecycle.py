@@ -7,8 +7,10 @@ from app.orchestrator import PredictorOrchestrator
 class FakeLedger:
     def __init__(self):
         self.rows = {}
+        self.checkpoint_read_count = 0
 
     def get_checkpoint_predictions(self, contract_ticker, limit=10):
+        self.checkpoint_read_count += 1
         return [dict(row) for (ticker, _kind), row in self.rows.items() if ticker == contract_ticker]
 
     def record_checkpoint_prediction(self, **kwargs):
@@ -77,6 +79,7 @@ def test_checkpoint_lifecycle_records_10m_7m_and_conditional_5m_once():
     assert rows["CONFIRM_7M"]["status"] == "REVERSED"
     assert rows["BACKUP_5M"]["signal"] == "DOWN"
     assert rows["BACKUP_5M"]["status"] == "BACKUP_AFTER_UNCONFIRMED_PRIMARY_LOCKED"
+    assert orchestrator.ledger.checkpoint_read_count == 1
 
 
 def test_checkpoint_5m_backup_is_recorded_when_primary_was_pass():

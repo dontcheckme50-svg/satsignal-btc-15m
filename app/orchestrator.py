@@ -64,6 +64,26 @@ class PredictorOrchestrator:
         # cannot permanently starve newer contracts later in the backlog.
         self._settlement_cursor_ticker: Optional[str] = None
         self._reconcile_cycle_counter: int = 0
+        # Cache immutable per-contract ledger state; avoid repeating blocking reads each cycle.
+        self._checkpoint_records_ticker: Optional[str] = None
+        self._checkpoint_records: dict = {}
+        self._forecast_lock_cache_ticker: Optional[str] = None
+        self._forecast_lock_cache: Optional[dict] = None
+        self._official_lock_cache_ticker: Optional[str] = None
+        self._official_lock_cache: bool = False
+        self._last_settlement_radar_observation_key = None
+
+    def _get_forecast_lock_cached(self, ticker: str) -> Optional[dict]:
+        if getattr(self, "_forecast_lock_cache_ticker", None) != ticker:
+            self._forecast_lock_cache = self.ledger.get_forecast_lock(ticker)
+            self._forecast_lock_cache_ticker = ticker
+        return self._forecast_lock_cache
+
+    def _has_official_prediction_lock_cached(self, ticker: str) -> bool:
+        if getattr(self, "_official_lock_cache_ticker", None) != ticker:
+            self._official_lock_cache = bool(self.ledger.has_official_prediction_lock(ticker))
+            self._official_lock_cache_ticker = ticker
+        return self._official_lock_cache
 
     def _reset_directional_lock_candidate(self) -> None:
         self._directional_lock_candidate_ticker = None
@@ -96,10 +116,17 @@ class PredictorOrchestrator:
         if not math.isfinite(remaining) or remaining < settings.final_lockout_seconds:
             return
 
-        existing_rows = self.ledger.get_checkpoint_predictions(
-            contract_ticker=contract.ticker, limit=10
-        )
-        records = {row["checkpoint_type"]: row for row in existing_rows}
+        # Checkpoint rows are immutable per contract/type. Load once per contract,
+        # rather than opening a PostgreSQL connection on every evaluation cycle.
+        if getattr(self, "_checkpoint_records_ticker", None) != contract.ticker:
+            existing_rows = self.ledger.get_checkpoint_predictions(
+                contract_ticker=contract.ticker, limit=10
+            )
+            self._checkpoint_records = {
+                row["checkpoint_type"]: row for row in existing_rows
+            }
+            self._checkpoint_records_ticker = contract.ticker
+        records = self._checkpoint_records
 
         def persist(
             checkpoint_type: str,
@@ -361,7 +388,7 @@ class PredictorOrchestrator:
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
             self._reset_engine_f_lock_candidate()
             return None
-        existing = self.ledger.get_forecast_lock(contract.ticker)
+        existing = self._get_forecast_lock_cached(contract.ticker)
         if existing:
             self._reset_engine_f_lock_candidate()
             return existing
@@ -391,7 +418,7 @@ class PredictorOrchestrator:
         if self._engine_f_lock_candidate_count < 3:
             return None
 
-        return self.ledger.record_forecast_lock({
+        row = self.ledger.record_forecast_lock({
             "contract_ticker": contract.ticker,
             "timestamp_iso": iso_now(now),
             "epoch_ts": now,
@@ -404,6 +431,9 @@ class PredictorOrchestrator:
             "strike_price": contract.strike_price,
             "btc_price_at_lock": ev.live_price,
         })
+        self._forecast_lock_cache_ticker = contract.ticker
+        self._forecast_lock_cache = row
+        return row
 
     def _maybe_record_early_engine_checkpoint(
         self, contract: ContractInfo, early, inputs_fresh: bool,
@@ -687,22 +717,25 @@ class PredictorOrchestrator:
             and settlement_win_radar.brti_price is not None
             and settlement_win_radar.strike_price is not None
         ):
-            try:
-                self.ledger.record_settlement_win_radar_observation(
-                    contract_ticker=new_contract.ticker,
-                    epoch_ts=ts,
-                    seconds_remaining=max(0.0, new_contract.seconds_remaining),
-                    strike_price=settlement_win_radar.strike_price,
-                    brti_price=settlement_win_radar.brti_price,
-                    up_probability=settlement_win_radar.up_probability,
-                    down_probability=settlement_win_radar.down_probability,
-                    signal=settlement_win_radar.signal.value,
-                    evidence_quality=settlement_win_radar.evidence_quality,
-                    status=settlement_win_radar.status,
-                    payload=settlement_win_radar.model_dump(),
-                )
-            except Exception:
-                logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
+            observation_key = (new_contract.ticker, int(float(ts) // 10.0))
+            if observation_key != getattr(self, "_last_settlement_radar_observation_key", None):
+                try:
+                    self.ledger.record_settlement_win_radar_observation(
+                        contract_ticker=new_contract.ticker,
+                        epoch_ts=ts,
+                        seconds_remaining=max(0.0, new_contract.seconds_remaining),
+                        strike_price=settlement_win_radar.strike_price,
+                        brti_price=settlement_win_radar.brti_price,
+                        up_probability=settlement_win_radar.up_probability,
+                        down_probability=settlement_win_radar.down_probability,
+                        signal=settlement_win_radar.signal.value,
+                        evidence_quality=settlement_win_radar.evidence_quality,
+                        status=settlement_win_radar.status,
+                        payload=settlement_win_radar.model_dump(),
+                    )
+                    self._last_settlement_radar_observation_key = observation_key
+                except Exception:
+                    logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
         if (
             record_to_db
             and new_contract.is_official_kalshi
@@ -896,7 +929,7 @@ class PredictorOrchestrator:
             and (not ev.brti_conflict or strict_brti_consensus)
         )
         if record_to_db:
-            if not new_contract.is_official_kalshi or self.ledger.has_official_prediction_lock(new_contract.ticker):
+            if not new_contract.is_official_kalshi or self._has_official_prediction_lock_cached(new_contract.ticker):
                 self._reset_directional_lock_candidate()
             elif (
                 final.signal in (Signal.UP, Signal.DOWN)
@@ -933,7 +966,7 @@ class PredictorOrchestrator:
             if (
                 new_contract.is_official_kalshi
                 and lock_signal is not None
-                and not self.ledger.has_official_prediction_lock(new_contract.ticker)
+                and not self._has_official_prediction_lock_cached(new_contract.ticker)
             ):
                 self.ledger.record_prediction(PredictionRecord(
                     contract_ticker=new_contract.ticker,
@@ -953,6 +986,8 @@ class PredictorOrchestrator:
                     brti_side_at_lock=brti_side_at_lock,
                     spot_side_at_lock=spot_side_at_lock,
                 ))
+                self._official_lock_cache_ticker = new_contract.ticker
+                self._official_lock_cache = True
                 self._reset_directional_lock_candidate()
         # Engine outputs are recomputed from this cycle, but their dashboard
         # status must also disclose whether the underlying live inputs are usable.
@@ -988,7 +1023,7 @@ class PredictorOrchestrator:
             engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": final.signal.value, "confidence": final.confidence, "agreement": final.agreement_status, "input_health": engine_input_health},
             engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "research_eligible": forecast.research_eligible, "research_mode": forecast.research_mode, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
         )
-        stored_forecast_lock = self.ledger.get_forecast_lock(new_contract.ticker) if new_contract.is_official_kalshi else None
+        stored_forecast_lock = self._get_forecast_lock_cached(new_contract.ticker) if new_contract.is_official_kalshi else None
         if stored_forecast_lock:
             forecast = forecast.model_copy(update={
                 "locked": True,
@@ -1056,6 +1091,8 @@ class PredictorOrchestrator:
             "strike_price": snap.contract.strike_price,
             "btc_price_at_lock": snap.evidence.live_price,
         })
+        self._forecast_lock_cache_ticker = snap.contract.ticker
+        self._forecast_lock_cache = row
         # Use the row returned from PostgreSQL, so repeated requests display the
         # original immutable per-contract lock rather than a newer forecast.
         updated_forecast = snap.forecast.model_copy(update={
