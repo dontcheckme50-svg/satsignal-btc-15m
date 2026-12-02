@@ -1530,16 +1530,32 @@ class FinalDecisionEngine:
             )
         )
         # A qualified official-BRTI structure + Engine F agreement is a
-        # distinct early settlement path. It can resolve a spot/tape disagreement
-        # only when the calibrated final probability clears the same regime bar.
+        # distinct early settlement path. Its qualification must use Engine F's
+        # own official-BRTI directional probability, not the separate spot/tape
+        # probability above (which intentionally no longer includes Structure
+        # Hold as a large additive score).
         structure_direction_probability = (
-            up_prob if structure_signal == Signal.UP
-            else down_prob if structure_signal == Signal.DOWN
+            float(forecast.up_probability) if forecast is not None and structure_signal == Signal.UP
+            else float(forecast.down_probability) if forecast is not None and structure_signal == Signal.DOWN
             else 0.5
+        )
+        forecast_probability_total = (
+            float(forecast.up_probability) + float(forecast.down_probability)
+            if forecast is not None
+            and math.isfinite(float(forecast.up_probability))
+            and math.isfinite(float(forecast.down_probability))
+            else 0.0
+        )
+        forecast_probabilities_valid = bool(
+            forecast is not None
+            and 0.0 <= float(forecast.up_probability) <= 1.0
+            and 0.0 <= float(forecast.down_probability) <= 1.0
+            and 0.98 <= forecast_probability_total <= 1.02
         )
         structure_override = bool(
             structure_confirmed
             and forecast is not None
+            and forecast_probabilities_valid
             and forecast.research_mode == "OFFICIAL_BRTI"
             and forecast.model_signal in (Signal.UP, Signal.DOWN)
             and forecast.confidence >= 55.0
@@ -1548,6 +1564,11 @@ class FinalDecisionEngine:
                 0.60, regime.min_confidence_required / 100.0
             )
         )
+        if structure_override and forecast is not None:
+            # Keep the returned probability/confidence aligned with the
+            # official-BRTI model that actually qualified this override.
+            up_prob = round(float(forecast.up_probability) / forecast_probability_total, 4)
+            down_prob = round(1.0 - up_prob, 4)
         decision_signal = ev.signal if core_agrees else (
             benchmark_signal if benchmark_override else
             structure_signal if structure_override else Signal.WAIT
