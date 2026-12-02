@@ -846,7 +846,7 @@ class PredictorOrchestrator:
         )
         stable_up_probability = stability.smoothed_up_probability
         stable_down_probability = round(1.0 - stable_up_probability, 4)
-        stable_confidence = round(max(stable_up_probability, stable_down_probability) * 100.0, 1)
+        stable_confidence = round(float(final.confidence), 1)  # Preserve model confidence; smoothing is display-only.
         final = final.model_copy(update={
             "raw_up_probability": raw_up_probability,
             "raw_down_probability": raw_down_probability,
