@@ -1154,7 +1154,6 @@ class MarketDataHub:
         # remains connected. Coinbase-derived CVD stays explicitly unverified.
         required_channels = ("level2", "matches", "heartbeat")
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
-            self.mark_trade_stream_connected("COINBASE_FALLBACK")
             try:
                 # Subscribe independently so a rejected channel is visible in
                 # the server error/ack rather than making a combined request opaque.
@@ -1191,6 +1190,7 @@ class MarketDataHub:
                         )
                         if not pending:
                             subscribed = True
+                            self.mark_trade_stream_connected("COINBASE_FALLBACK")
                             self._update_spot_diagnostics(active_stream="COINBASE_FALLBACK")
                         continue
                     if not subscribed or msg.get("product_id") != "BTC-USD":
