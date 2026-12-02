@@ -848,7 +848,7 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
     radar = payload.get("radar_leadership") or {}
     if not all(isinstance(item, dict) for item in (evidence, weakness, radar)):
         return None
-    if radar.get("status") != "READY":
+    if radar.get("status") not in ("EARLY_READ", "READY"):
         return None
     remaining = float(row["seconds_remaining"])
     # Early window means the first five minutes of the official 15m contract.
