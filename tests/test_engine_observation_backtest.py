@@ -641,6 +641,7 @@ def _early_candidate_observation(ticker="KXBTC15M-EARLY-CANDIDATE", radar_leader
         "status": "EARLY_READ",
         "provisional_leader": radar_leader,
         "provisional_quality": 0.80,
+        "evidence_quality": 0.80,
     }
     return row
 
@@ -752,3 +753,22 @@ def test_backtest_excludes_test_mode_observations_even_if_settlement_is_marked_v
     assert report["rejected_observations"] == 1
     assert report["independent_contracts"] == 0
     assert report["split_status"] == "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT"
+
+
+
+def test_adaptive_early_candidate_rejects_low_radar_evidence_quality():
+    row = _early_candidate_observation()
+    row["payload"]["radar_leadership"]["evidence_quality"] = 0.44
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+
+def test_adaptive_early_candidate_fails_closed_when_radar_evidence_quality_is_missing():
+    row = _early_candidate_observation()
+    del row["payload"]["radar_leadership"]["evidence_quality"]
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
