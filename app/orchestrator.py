@@ -69,6 +69,28 @@ class PredictorOrchestrator:
         # cannot permanently starve newer contracts later in the backlog.
         self._settlement_cursor_ticker: Optional[str] = None
         self._reconcile_cycle_counter: int = 0
+        self._settlement_reconcile_diagnostics = {
+            "queue_size_before_batch": 0,
+            "queue_size_estimate_after_batch": 0,
+            "batch_size": 0,
+            "verified_last_batch": 0,
+            "pending_last_batch": 0,
+            "last_batch_started_ts": None,
+            "last_batch_completed_ts": None,
+            "last_cursor_ticker": None,
+            "total_attempts": 0,
+            "total_verified": 0,
+        }
+
+    def _update_settlement_reconcile_diagnostics(self, increments=None, **values) -> None:
+        with self._state_lock:
+            for key, amount in (increments or {}).items():
+                self._settlement_reconcile_diagnostics[key] += amount
+            self._settlement_reconcile_diagnostics.update(values)
+
+    def _settlement_reconcile_diagnostics_snapshot(self) -> dict:
+        with self._state_lock:
+            return dict(self._settlement_reconcile_diagnostics)
 
     def _reset_directional_lock_candidate(self) -> None:
         self._directional_lock_candidate_ticker = None
@@ -504,8 +526,22 @@ class PredictorOrchestrator:
             ticker for ticker in self.ledger.get_unsettled_contract_tickers()
             if ticker != current_ticker
         ]
+        self._update_settlement_reconcile_diagnostics(
+            queue_size_before_batch=len(pending),
+            queue_size_estimate_after_batch=len(pending),
+            batch_size=0,
+            verified_last_batch=0,
+            pending_last_batch=0,
+            last_batch_started_ts=time.time(),
+            last_batch_completed_ts=time.time(),
+            last_cursor_ticker=self._settlement_cursor_ticker,
+        )
         if not pending:
             self._settlement_cursor_ticker = None
+            self._update_settlement_reconcile_diagnostics(
+                last_cursor_ticker=None,
+                queue_size_estimate_after_batch=0,
+            )
             return
         start_index = 0
         if self._settlement_cursor_ticker in pending:
@@ -515,6 +551,13 @@ class PredictorOrchestrator:
             for offset in range(min(10, len(pending)))
         ]
         self._settlement_cursor_ticker = batch[-1]
+        self._update_settlement_reconcile_diagnostics(
+            increments={"total_attempts": len(batch)},
+            batch_size=len(batch),
+            pending_last_batch=len(batch),
+            last_batch_started_ts=time.time(),
+            last_cursor_ticker=batch[-1],
+        )
         semaphore = asyncio.Semaphore(5)
 
         async def verify(ticker: str):
@@ -526,6 +569,7 @@ class PredictorOrchestrator:
                     return ticker, None
 
         results = await asyncio.gather(*(verify(ticker) for ticker in batch))
+        verified_count = 0
         for old_ticker, verified in results:
             if verified is not None:
                 outcome, exp_val = verified
@@ -535,6 +579,15 @@ class PredictorOrchestrator:
                     official_result=outcome,
                     settlement_source="KALSHI_VERIFIED",
                 )
+                verified_count += 1
+
+        self._update_settlement_reconcile_diagnostics(
+            increments={"total_verified": verified_count},
+            verified_last_batch=verified_count,
+            pending_last_batch=len(batch) - verified_count,
+            queue_size_estimate_after_batch=max(0, len(pending) - verified_count),
+            last_batch_completed_ts=time.time(),
+        )
 
     def evaluate_once(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
         with self._state_lock:
@@ -1286,6 +1339,12 @@ class PredictorOrchestrator:
             "last_settlement_error": self.last_settlement_error,
             "last_checkpoint_error": getattr(self, "last_checkpoint_error", None),
             "settlement_reconciliation_running": bool(getattr(self, "_settlement_task", None) is not None and not getattr(self, "_settlement_task").done()),
+            "settlement_reconciliation": self._settlement_reconcile_diagnostics_snapshot(),
+            "settlement_fetch": (
+                self.hub._settlement_diagnostics_snapshot()
+                if callable(getattr(self.hub, "_settlement_diagnostics_snapshot", None))
+                else {}
+            ),
             "market_data_health": "READY" if market_data_ready else "DEGRADED",
             "market_data_ready": market_data_ready,
             "spot_age_seconds": None if spot_age is None else round(spot_age, 2),
