@@ -23,6 +23,7 @@ def _observation(index, checkpoint, outcome, *, brti_fresh=True):
             "brti_spot_spread_bps": 1.2,
             "trade_delta_60s": 2.0 if outcome == "UP" else -2.0,
             "cvd_bias_score": 0.7 if outcome == "UP" else -0.7,
+            "cvd_contract_complete": True,
             "momentum_score": 0.8 if outcome == "UP" else -0.8,
             "orderbook_imbalance": 0.4 if outcome == "UP" else -0.4,
             "volatility_annualized": 0.55,
@@ -68,6 +69,12 @@ def test_predictive_backtest_fits_separate_chronological_checkpoint_models():
         assert item["holdout_contracts"] == 12
         assert item["holdout_model"]["contracts"] == 12
         assert item["holdout_model"]["brier_score"] < 0.25
+        assert item["constant_50_50_baseline"]["brier_score"] == 0.25
+        assert set(item["leave_one_feature_group_out_ablation"]) == {
+            "official_price_vs_strike", "aggressive_flow_and_cvd",
+            "book_and_absorption", "momentum_and_radar_trend", "volatility",
+        }
+        assert all(x["status"] == "FITTED" for x in item["leave_one_feature_group_out_ablation"].values())
 
 
 def test_predictive_backtest_refuses_to_fit_without_enough_independent_contracts():
