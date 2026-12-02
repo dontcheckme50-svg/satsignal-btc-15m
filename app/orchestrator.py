@@ -13,6 +13,9 @@ from app.models import AbsorptionReversalReport, CheckpointPrediction, Checkpoin
 
 logger = logging.getLogger(__name__)
 
+# Match Radar's 15-second leadership window without changing live decisions.
+PREDICTION_OBSERVATION_INTERVAL_SECONDS = 15.0
+
 class PredictorOrchestrator:
     def __init__(self, hub: MarketDataHub, ledger: PredictionLedger):
         self.hub = hub
@@ -827,7 +830,7 @@ class PredictorOrchestrator:
             record_to_db
             and not test_mode_verdict
             and new_contract.is_official_kalshi
-            and (self.last_logged_ts == 0.0 or ts - self.last_logged_ts >= 30.0)
+            and (self.last_logged_ts == 0.0 or ts - self.last_logged_ts >= PREDICTION_OBSERVATION_INTERVAL_SECONDS)
         ):
             # Save changing engine state as an observation, not a scored prediction.
             observation_payload = {
