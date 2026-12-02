@@ -534,6 +534,7 @@ class PredictorOrchestrator:
         stage_started = evaluation_started
         market_state = self.hub.snapshot_market_state()
         stage_durations_ms["market_state_snapshot"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+        stage_started = time.perf_counter()
         live_price = market_state["live_price"]
         if live_price is None or live_price <= 0: return None
         new_contract = self._resolve_active_contract(ts, live_price, market_state)
@@ -598,6 +599,7 @@ class PredictorOrchestrator:
         )
         evidence_bids = list(market_state["bids"]) if book_fresh else []
         evidence_asks = list(market_state["asks"]) if book_fresh else []
+        stage_durations_ms["contract_and_feed_validation"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
         stage_started = time.perf_counter()
         multi_reference = self.hub.get_multi_exchange_snapshot(now=ts, market_state=market_state)
         multi_reference["strike_price"] = new_contract.strike_price
