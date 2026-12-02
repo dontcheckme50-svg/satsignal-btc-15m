@@ -184,7 +184,14 @@ class MarketDataHub:
             "coinbase_backoff_seconds": 0.0,
             "spot_retry_in_seconds": 0.0,
             "last_valid_binance_trade_ts": None,
+            "binance_frames_received": 0,
+            "binance_last_frame_type": None,
+            "binance_last_stream": None,
+            "binance_last_payload_keys": [],
             "binance_rejected_trade_count": 0,
+            "coinbase_subscription_ack_channels": [],
+            "coinbase_subscription_pending_channels": ["level2", "matches", "heartbeat"],
+            "coinbase_last_protocol_error": None,
             "binance_book_bid_levels": 0,
             "binance_book_ask_levels": 0,
             "last_valid_binance_book_ts": None,
@@ -1000,7 +1007,21 @@ class MarketDataHub:
                     if raw is None:
                         raise RuntimeError("Binance WebSocket closed")
                     payload = json.loads(raw)
+                    if not isinstance(payload, dict):
+                        raise RuntimeError(
+                            f"Binance returned a non-object frame: {type(payload).__name__}"
+                        )
                     stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
+                    self._update_spot_diagnostics(
+                        binance_frames_received=self._spot_diagnostics_snapshot().get("binance_frames_received", 0) + 1,
+                        binance_last_frame_type=data.get("e") if isinstance(data, dict) else None,
+                        binance_last_stream=stream or None,
+                        binance_last_payload_keys=sorted(data.keys()) if isinstance(data, dict) else [],
+                    )
+                    if not stream or not isinstance(data, dict):
+                        raise RuntimeError(
+                            f"Binance frame missing combined-stream fields (stream={stream!r}, data_type={type(data).__name__})"
+                        )
                     if "aggTrade" in stream:
                         trade = self._parse_binance_agg_trade(data, now)
                         if trade is None:
@@ -1051,20 +1072,29 @@ class MarketDataHub:
                 self.mark_trade_stream_disconnected("BINANCE_SPOT")
 
     @staticmethod
-    def _coinbase_subscription_confirmed(message: dict) -> bool:
+    def _coinbase_acknowledged_channels(message: dict) -> set:
         if not isinstance(message, dict) or message.get("type") != "subscriptions":
-            return False
+            return set()
         channels = message.get("channels")
         if not isinstance(channels, list):
-            return False
+            return set()
         confirmed = set()
         for channel in channels:
             if not isinstance(channel, dict):
                 continue
             product_ids = channel.get("product_ids")
-            if isinstance(product_ids, list) and "BTC-USD" in product_ids:
-                confirmed.add(channel.get("name"))
-        return {"level2", "matches", "heartbeat"}.issubset(confirmed)
+            name = channel.get("name")
+            if isinstance(product_ids, list) and "BTC-USD" in product_ids and name in {
+                "level2", "matches", "heartbeat"
+            }:
+                confirmed.add(name)
+        return confirmed
+
+    @classmethod
+    def _coinbase_subscription_confirmed(cls, message: dict) -> bool:
+        return {"level2", "matches", "heartbeat"}.issubset(
+            cls._coinbase_acknowledged_channels(message)
+        )
 
     @staticmethod
     def _parse_coinbase_level2_snapshot(message: dict):
@@ -1122,17 +1152,25 @@ class MarketDataHub:
         # Use real Level 2 depth, not the one-level ticker channel. Matches
         # supplies aggressor flow; heartbeat confirms the subscribed stream
         # remains connected. Coinbase-derived CVD stays explicitly unverified.
-        sub = {
-            "type": "subscribe",
-            "product_ids": ["BTC-USD"],
-            "channels": ["level2", "matches", "heartbeat"],
-        }
+        required_channels = ("level2", "matches", "heartbeat")
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
-            self.mark_trade_stream_connected("COINBASE_FALLBACK")
             try:
-                await ws.send(json.dumps(sub))
+                # Subscribe independently so a rejected channel is visible in
+                # the server error/ack rather than making a combined request opaque.
+                for channel in required_channels:
+                    await ws.send(json.dumps({
+                        "type": "subscribe",
+                        "product_ids": ["BTC-USD"],
+                        "channels": [channel],
+                    }))
+                acknowledged = set()
                 subscribed = False
                 book_ready = False
+                self._update_spot_diagnostics(
+                    coinbase_subscription_ack_channels=[],
+                    coinbase_subscription_pending_channels=list(required_channels),
+                    coinbase_last_protocol_error=None,
+                )
                 while self._running:
                     raw = await asyncio.wait_for(ws.recv(), timeout=7.0)
                     if raw is None:
@@ -1140,12 +1178,20 @@ class MarketDataHub:
                     msg, now = json.loads(raw), time.time()
                     typ = msg.get("type")
                     if typ == "error":
-                        raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}")
+                        error_text = str(msg.get("message") or msg)
+                        self._update_spot_diagnostics(coinbase_last_protocol_error=error_text)
+                        raise RuntimeError(f"Coinbase protocol error: {error_text}")
                     if typ == "subscriptions":
-                        if not self._coinbase_subscription_confirmed(msg):
-                            raise RuntimeError("Coinbase did not confirm BTC-USD level2, matches, and heartbeat")
-                        subscribed = True
-                        self._update_spot_diagnostics(active_stream="COINBASE_FALLBACK")
+                        acknowledged.update(self._coinbase_acknowledged_channels(msg))
+                        pending = sorted(set(required_channels) - acknowledged)
+                        self._update_spot_diagnostics(
+                            coinbase_subscription_ack_channels=sorted(acknowledged),
+                            coinbase_subscription_pending_channels=pending,
+                        )
+                        if not pending:
+                            subscribed = True
+                            self.mark_trade_stream_connected("COINBASE_FALLBACK")
+                            self._update_spot_diagnostics(active_stream="COINBASE_FALLBACK")
                         continue
                     if not subscribed or msg.get("product_id") != "BTC-USD":
                         continue

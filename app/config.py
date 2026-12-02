@@ -28,7 +28,7 @@ class Settings:
     # value first and falls back to the file path if the direct value is invalid.
     kalshi_private_key: str | None = os.getenv("KALSHI_PRIVATE_KEY") or None
     kalshi_private_key_path: str | None = os.getenv("KALSHI_PRIVATE_KEY_PATH") or None
-    binance_ws_url: str = "wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
+    binance_ws_url: str = "wss://stream.binance.com:443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
     coinbase_ws_url: str = "wss://ws-feed.exchange.coinbase.com"
     early_window_seconds: int = 300
     final_lockout_seconds: int = 65

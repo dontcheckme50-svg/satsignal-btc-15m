@@ -89,6 +89,16 @@ def test_coinbase_fallback_requires_level2_matches_and_heartbeat_acknowledgement
     assert MarketDataHub._coinbase_subscription_confirmed(confirmed)
     assert not MarketDataHub._coinbase_subscription_confirmed(incomplete)
 
+    # Coinbase may acknowledge each independently-issued subscription separately.
+    assert MarketDataHub._coinbase_acknowledged_channels({
+        "type": "subscriptions",
+        "channels": [{"name": "level2", "product_ids": ["BTC-USD"]}],
+    }) == {"level2"}
+    assert MarketDataHub._coinbase_acknowledged_channels({
+        "type": "subscriptions",
+        "channels": [{"name": "matches", "product_ids": ["BTC-USD"]}],
+    }) == {"matches"}
+
 
 @pytest.mark.asyncio
 async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(monkeypatch):
@@ -161,11 +171,11 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
     state = hub.snapshot_market_state()
     diagnostics = hub._spot_diagnostics_snapshot()
 
-    assert sent == [{
-        "type": "subscribe",
-        "product_ids": ["BTC-USD"],
-        "channels": ["level2", "matches", "heartbeat"],
-    }]
+    assert sent == [
+        {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["level2"]},
+        {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["matches"]},
+        {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["heartbeat"]},
+    ]
     assert state["active_spot_source"] == "COINBASE_FALLBACK"
     assert state["last_book_source"] == "COINBASE_FALLBACK"
     assert len(state["bids"]) == 3
@@ -176,6 +186,8 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
     assert diagnostics["coinbase_level2_bid_levels"] == 3
     assert diagnostics["coinbase_level2_ask_levels"] == 4
     assert diagnostics["coinbase_level2_update_count"] == 1
+    assert diagnostics["coinbase_subscription_ack_channels"] == ["heartbeat", "level2", "matches"]
+    assert diagnostics["coinbase_subscription_pending_channels"] == []
     assert diagnostics["last_valid_coinbase_trade_ts"] is not None
     # Coinbase fallback remains visible market data, but is not falsely marked
     # as Binance-sequence-verified full-contract CVD.
