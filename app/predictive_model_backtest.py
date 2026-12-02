@@ -24,6 +24,7 @@ FEATURE_NAMES = (
     "brti_spot_spread_missing",
     "trade_delta_60s",
     "cvd_bias_score",
+    "cvd_contract_complete",
     "momentum_score",
     "orderbook_imbalance",
     "absorption_bias_score",
@@ -31,6 +32,13 @@ FEATURE_NAMES = (
     "radar_trend_missing",
     "volatility_annualized",
 )
+FEATURE_GROUPS = {
+    "official_price_vs_strike": ("brti_distance_bps", "brti_spot_spread_bps", "brti_spot_spread_missing"),
+    "aggressive_flow_and_cvd": ("trade_delta_60s", "cvd_bias_score", "cvd_contract_complete"),
+    "book_and_absorption": ("orderbook_imbalance", "absorption_bias_score"),
+    "momentum_and_radar_trend": ("momentum_score", "radar_trend_60s_bps", "radar_trend_missing"),
+    "volatility": ("volatility_annualized",),
+}
 TARGET_SECONDS = {"10m": 600.0, "7m": 420.0, "5m": 300.0, "1m": 60.0}
 MIN_TRAIN_CONTRACTS = 30
 MIN_HOLDOUT_CONTRACTS = 10
@@ -81,6 +89,7 @@ def _extract_sample(row: dict) -> dict | None:
         "brti_spot_spread_missing": float(spread_missing),
         "trade_delta_60s": evidence.get("trade_delta_60s"),
         "cvd_bias_score": evidence.get("cvd_bias_score"),
+        "cvd_contract_complete": float(evidence.get("cvd_contract_complete") is True),
         "momentum_score": evidence.get("momentum_score"),
         "orderbook_imbalance": evidence.get("orderbook_imbalance"),
         "absorption_bias_score": weakness.get("absorption_bias_score"),
@@ -117,9 +126,12 @@ def _sigmoid(values: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-values))
 
 
-def _fit_logistic(train_rows: list[dict]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+def _fit_logistic(train_rows: list[dict], feature_indices: list[int] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[int]] | None:
     """Fit standardized L2 logistic regression; all transforms use train only."""
-    x = np.asarray([row["features"] for row in train_rows], dtype=float)
+    indices = feature_indices if feature_indices is not None else list(range(len(FEATURE_NAMES)))
+    if not indices:
+        return None
+    x = np.asarray([[row["features"][i] for i in indices] for row in train_rows], dtype=float)
     y = np.asarray([1.0 if row["actual_outcome"] == "UP" else 0.0 for row in train_rows])
     if len(np.unique(y)) != 2:
         return None
@@ -148,12 +160,12 @@ def _fit_logistic(train_rows: list[dict]) -> tuple[np.ndarray, np.ndarray, np.nd
             break
     if not np.all(np.isfinite(weights)):
         return None
-    return weights, means, scales
+    return weights, means, scales, indices
 
 
-def _predict(rows: list[dict], fitted: tuple[np.ndarray, np.ndarray, np.ndarray]) -> list[float]:
-    weights, means, scales = fitted
-    x = np.asarray([row["features"] for row in rows], dtype=float)
+def _predict(rows: list[dict], fitted: tuple[np.ndarray, np.ndarray, np.ndarray, list[int]]) -> list[float]:
+    weights, means, scales, indices = fitted
+    x = np.asarray([[row["features"][i] for i in indices] for row in rows], dtype=float)
     z = np.clip((x - means) / scales, -8.0, 8.0)
     return _sigmoid(np.column_stack((np.ones(len(z)), z)) @ weights).tolist()
 
@@ -239,6 +251,7 @@ def _evaluate_checkpoint(rows: list[dict], checkpoint: str, holdout_fraction: fl
         "training_contracts": max(0, train_count),
         "holdout_contracts": min(total, holdout_count),
         "features": list(FEATURE_NAMES),
+        "feature_groups": {name: list(names) for name, names in FEATURE_GROUPS.items()},
         "model_status": "NOT_FITTED_INSUFFICIENT_INDEPENDENT_CONTRACTS",
         "holdout_model": None,
         "holdout_baselines": None,
@@ -254,9 +267,24 @@ def _evaluate_checkpoint(rows: list[dict], checkpoint: str, holdout_fraction: fl
         return result
 
     model_probabilities = _predict(holdout_rows, fitted)
+    feature_indices = {name: index for index, name in enumerate(FEATURE_NAMES)}
+    ablation = {}
+    for group_name, group_features in FEATURE_GROUPS.items():
+        omitted = {feature_indices[name] for name in group_features}
+        retained = [index for index in range(len(FEATURE_NAMES)) if index not in omitted]
+        ablation_fitted = _fit_logistic(train_rows, retained)
+        if ablation_fitted is None:
+            ablation[group_name] = {"status": "NOT_FITTED", "holdout_model": None}
+        else:
+            ablation[group_name] = {
+                "status": "FITTED",
+                "holdout_model": _metrics(holdout_rows, _predict(holdout_rows, ablation_fitted)),
+            }
     result.update({
         "model_status": "FITTED_CHRONOLOGICAL_HOLDOUT",
         "holdout_model": _metrics(holdout_rows, model_probabilities),
+        "constant_50_50_baseline": _metrics(holdout_rows, [0.5] * len(holdout_rows)),
+        "leave_one_feature_group_out_ablation": ablation,
         "holdout_baselines": {
             "official_brti_side": _brti_side_metrics(holdout_rows),
             "settlement_win_radar": _baseline_metrics(holdout_rows, "radar_probability"),
@@ -293,6 +321,7 @@ def evaluate_predictive_model(
             "Uses saved 30-second engine snapshots, not a replay of raw exchange ticks.",
             "Requires fresh official CF Benchmarks BRTI in every selected snapshot.",
             "Each contract contributes at most one sample to each checkpoint.",
+            "Feature-group ablations are diagnostic; small holdouts can produce unstable differences.",
             "Holdout results are research evidence, not a guarantee of future accuracy.",
             "No model is fitted at a checkpoint until both minimum contract counts are met.",
         ],
