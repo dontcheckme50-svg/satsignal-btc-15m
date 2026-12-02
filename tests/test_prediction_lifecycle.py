@@ -630,3 +630,22 @@ def test_early_engine_checkpoint_is_persisted_through_live_orchestrator_path(tmp
                 "DELETE FROM early_engine_checkpoints WHERE contract_ticker = ?",
                 (contract.ticker,),
             )
+
+
+def test_engine_observations_capture_each_radar_window(tmp_path):
+    ledger = PredictionLedger()
+    now = 1_800_000_000.0
+    contract = _official_contract("KXBTC15M-RADAR-CADENCE", now)
+    hub = _ready_hub(contract, now)
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    orchestrator.evaluate_once(now=now)
+    assert len(ledger.get_recent_prediction_observations(limit=10)) == 1
+
+    # The previous 30-second throttle skipped this 15-second Radar boundary.
+    orchestrator.evaluate_once(now=now + 14.0)
+    assert len(ledger.get_recent_prediction_observations(limit=10)) == 1
+    orchestrator.evaluate_once(now=now + 15.0)
+    observations = ledger.get_recent_prediction_observations(limit=10)
+    assert len(observations) == 2
+    assert observations[0]["epoch_ts"] == now + 15.0
