@@ -168,6 +168,7 @@ async def get_settlement_win_radar():
         "contract_ticker": snap.contract.ticker,
         "seconds_remaining": snap.contract.seconds_remaining,
         "settlement_win_radar": snap.settlement_win_radar.model_dump(),
+        "structure_hold": snap.structure_hold.model_dump(),
     }
 
 
@@ -440,6 +441,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>BRTI trend (15s / 60s)</span><span id="win-radar-trend">--</span></div>
       <div class="kv"><span>Evidence quality</span><span id="win-radar-quality">--</span></div>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
+      <div class="divider"></div>
+      <h3>Structure Hold / Failure <span id="structure-hold-state" class="badge sig-WAIT">UNCERTAIN</span></h3>
+      <div class="kv"><span>Structure direction</span><span id="structure-hold-signal" class="badge sig-WAIT">WAIT</span></div>
+      <div class="kv"><span>Structure score / quality</span><span id="structure-hold-score">0.00 / 0%</span></div>
+      <div class="kv"><span>Higher high / higher low</span><span id="structure-hold-hhhl">-- / --</span></div>
+      <div class="kv"><span>Lower high / lower low</span><span id="structure-hold-lhll">-- / --</span></div>
+      <div class="kv"><span>Recent range break</span><span id="structure-hold-break">NONE</span></div>
+      <div class="kv"><span>Structure trend (15s / 60s)</span><span id="structure-hold-trend">--</span></div>
+      <div class="rationale" id="structure-hold-rationale">Waiting for enough fresh official BRTI structure history.</div>
       <div class="rationale">Independent settlement-outcome research. Direction uses official BRTI, strike distance, remaining time and BRTI movement. Observed BTC volatility is used only to estimate remaining movement risk. No buying/selling pressure, trades, CVD, order book, or Engine E/F decisions are used. Probabilities are uncalibrated model estimates. Verified Kalshi settlements are recorded separately to measure accuracy and Brier score.</div>
     </div>
     <div class="card" id="checkpoint-lifecycle">
@@ -825,6 +835,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       Math.round(Number(winRadar.evidence_quality || 0) * 100) + "%";
     document.getElementById("win-radar-rationale").textContent =
       winRadar.rationale || "Waiting for official BRTI observations.";
+    const structure = d.structure_hold || {};
+    const structureState = structure.state || "UNCERTAIN";
+    const structureSignal = structure.signal || "WAIT";
+    const structureStateEl = document.getElementById("structure-hold-state");
+    structureStateEl.textContent = structureState;
+    structureStateEl.className = "badge sig-" + (structureSignal === "UP" || structureSignal === "DOWN" ? structureSignal : "WAIT");
+    const structureSignalEl = document.getElementById("structure-hold-signal");
+    structureSignalEl.textContent = structureSignal;
+    structureSignalEl.className = "badge sig-" + (structureSignal === "UP" || structureSignal === "DOWN" ? structureSignal : "WAIT");
+    document.getElementById("structure-hold-score").textContent =
+      Number(structure.score || 0).toFixed(2) + " / " + Math.round(Number(structure.quality || 0) * 100) + "%";
+    document.getElementById("structure-hold-hhhl").textContent =
+      (structure.higher_high ? "YES" : "NO") + " / " + (structure.higher_low ? "YES" : "NO");
+    document.getElementById("structure-hold-lhll").textContent =
+      (structure.lower_high ? "YES" : "NO") + " / " + (structure.lower_low ? "YES" : "NO");
+    document.getElementById("structure-hold-break").textContent =
+      structure.break_down_confirmed ? "DOWN — HIGH FAILING" : structure.break_up_confirmed ? "UP — LOW FAILING" : "NONE";
+    document.getElementById("structure-hold-trend").textContent =
+      winNum(structure.trend_15s_bps, 3) + " / " + winNum(structure.trend_60s_bps, 3) + " bps";
+    document.getElementById("structure-hold-rationale").textContent =
+      structure.rationale || "Waiting for enough fresh official BRTI structure history.";
     document.getElementById("mom-rsi").textContent = `${d.evidence.momentum_score} / RSI ${d.evidence.rsi_history_sufficient && d.evidence.rsi_14 != null ? Number(d.evidence.rsi_14).toFixed(1) : "N/A — history building"}`;
     document.getElementById("vol-val").textContent = d.evidence.volatility_history_sufficient
       ? `${(d.evidence.volatility_annualized*100).toFixed(1)}%`

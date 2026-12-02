@@ -149,6 +149,26 @@ class SettlementWinRadarReport(BaseModel):
     observation_span_seconds: float = 0.0
     rationale: str = "Waiting for official BRTI observations."
 
+class StructureHoldReport(BaseModel):
+    """Live hold/failure assessment from the official active-contract BRTI path."""
+    status: str = "BUILDING_HISTORY"
+    state: str = "UNCERTAIN"
+    signal: Signal = Signal.WAIT
+    score: float = 0.0
+    quality: float = 0.0
+    trend_15s_bps: Optional[float] = None
+    trend_60s_bps: Optional[float] = None
+    higher_high: bool = False
+    higher_low: bool = False
+    lower_high: bool = False
+    lower_low: bool = False
+    break_up_confirmed: bool = False
+    break_down_confirmed: bool = False
+    observation_count: int = 0
+    observation_span_seconds: float = 0.0
+    rationale: str = "Waiting for enough fresh official BRTI structure history."
+
+
 class RadarLeadershipReport(BaseModel):
     status: str = "INSUFFICIENT_HISTORY"
     dominant_aggressor: Signal = Signal.WAIT
@@ -372,6 +392,7 @@ class DashboardSnapshot(BaseModel):
     absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
     radar_leadership: RadarLeadershipReport = Field(default_factory=RadarLeadershipReport)
     settlement_win_radar: SettlementWinRadarReport = Field(default_factory=SettlementWinRadarReport)
+    structure_hold: StructureHoldReport = Field(default_factory=StructureHoldReport)
     checkpoint_predictions: List[CheckpointPrediction] = Field(default_factory=list)
     checkpoint_scoreboard: List[CheckpointScoreboard] = Field(default_factory=list)
     scoreboard: Scoreboard

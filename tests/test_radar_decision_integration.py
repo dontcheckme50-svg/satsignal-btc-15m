@@ -2,7 +2,7 @@ from app.engines import FinalDecisionEngine
 from app.models import (
     ContractInfo, EarlyPredictionReport, EvidenceMetrics, ForecastReport,
     MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport,
-    Signal, WeaknessReport,
+    Signal, StructureHoldReport, WeaknessReport,
 )
 
 
@@ -45,13 +45,54 @@ def _inputs():
     return evidence, weakness, regime, early, contract, forecast
 
 
-def _decide(radar=None):
+def _decide(radar=None, structure_hold=None):
     evidence, weakness, regime, early, contract, forecast = _inputs()
     return FinalDecisionEngine().decide(
         evidence, weakness, regime, early, contract, {"evidence": 1.0},
         forecast=forecast, inputs_fresh=True, radar_leadership=radar,
+        structure_hold=structure_hold,
     )
 
+
+
+def test_structure_failure_opposing_core_withholds_direction():
+    structure = StructureHoldReport(
+        status="READY", state="LOSING_UP", signal=Signal.DOWN,
+        score=-0.95, quality=0.90,
+    )
+    report = _decide(structure_hold=structure)
+    assert report.signal == Signal.WAIT
+    assert report.agreement_status == "CONTROL_CONFLICT"
+    assert "Structure Hold assessment is LOSING_UP" in report.rationale
+
+
+def test_structure_and_official_brti_forecast_can_resolve_early_direction():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={
+        "signal": Signal.WAIT,
+        "strike_z_score": 0.40,
+        "raw_score": 10.0,
+    })
+    forecast = forecast.model_copy(update={
+        "signal": Signal.DOWN,
+        "model_signal": Signal.DOWN,
+        "confidence": 65.0,
+        "up_probability": 0.35,
+        "down_probability": 0.65,
+        "research_eligible": True,
+        "research_mode": "OFFICIAL_BRTI",
+    })
+    structure = StructureHoldReport(
+        status="READY", state="LOSING_UP", signal=Signal.DOWN,
+        score=-1.0, quality=0.90,
+    )
+    report = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast, inputs_fresh=True, structure_hold=structure,
+    )
+    assert report.signal == Signal.DOWN
+    assert report.agreement_status == "STRONG_CONSENSUS"
+    assert "Structure Hold=DOWN" in report.agreement_details
 
 def test_confirmed_radar_control_opposing_consensus_withholds_direction():
     baseline = _decide()

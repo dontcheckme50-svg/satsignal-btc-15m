@@ -7,9 +7,10 @@ from app.integrity import RuntimeIntegrityGuard
 from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.win_radar import SettlementWinRadarEngine
+from app.structure_hold import StructureHoldEngine
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarReport, Signal
+from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarReport, StructureHoldReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ class PredictorOrchestrator:
         self.absorption_reversal_engine = AbsorptionReversalEngine()
         self.radar_leadership_engine = RadarLeadershipEngine()
         self.settlement_win_radar_engine = SettlementWinRadarEngine()
+        self.structure_hold_engine = StructureHoldEngine()
         self.regime_engine = RegimeEngine()
         self.early_engine = EarlyPredictionEngine()
         self.final_engine = FinalDecisionEngine()
@@ -660,6 +662,26 @@ class PredictorOrchestrator:
             kalshi_quote_age_sec=kalshi_age,
             trade_history=trade_history,
         )
+        # Early structure hold/failure engine: active-contract official BRTI
+        # swing structure, confirmed radar leadership, and confirmed absorption.
+        # Its score is supplied to Engine D/F and the final arbiter; it is not
+        # a dashboard-only diagnostic and never substitutes spot for BRTI.
+        try:
+            structure_hold = self.structure_hold_engine.analyze(
+                now=ts,
+                contract=new_contract,
+                brti_observations=brti_history,
+                official_brti_price=official_brti_price,
+                official_brti_age_sec=brti_age if brti_is_fresh else None,
+                radar_leadership=radar_leadership,
+                absorption=absorption_reversal,
+            )
+        except Exception as exc:
+            logger.exception("Structure hold engine failed; core cycle continues")
+            structure_hold = StructureHoldReport(
+                status="UNAVAILABLE",
+                rationale=f"Structure hold error isolated: {type(exc).__name__}",
+            )
         # Independent settlement-outcome radar: official BRTI path + strike +
         # remaining time only. It is intentionally not passed to Engine E/F.
         try:
@@ -699,7 +721,7 @@ class PredictorOrchestrator:
                     signal=settlement_win_radar.signal.value,
                     evidence_quality=settlement_win_radar.evidence_quality,
                     status=settlement_win_radar.status,
-                    payload=settlement_win_radar.model_dump(),
+                    payload={**settlement_win_radar.model_dump(), "structure_hold": structure_hold.model_dump()},
                 )
             except Exception:
                 logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
@@ -732,7 +754,7 @@ class PredictorOrchestrator:
             except Exception:
                 logger.exception("Failed to persist absorption/reversal research observation")
         regime = self.regime_engine.analyze(ev, weakness, observed_bars)
-        early = self.early_engine.analyze(ev, weakness, new_contract)
+        early = self.early_engine.analyze(ev, weakness, new_contract, structure_hold=structure_hold)
         self._maybe_record_early_engine_checkpoint(
             new_contract, early, engine_inputs_fresh, ts, record_to_db
         )
@@ -740,20 +762,35 @@ class PredictorOrchestrator:
         # Engine F is a separate scoring model on the same validated market
         # inputs, not an independent exchange feed. It can vote only when the
         # complete, fresh official input contract is satisfied.
+        structure_model_active = bool(structure_hold.status == "READY" and structure_hold.quality >= 0.55 and structure_hold.signal in (Signal.UP, Signal.DOWN))
         forecast_calibration = self.ledger.get_forecast_calibration()
+        decision_weights = self.ledger.get_engine_weights()
+        if structure_model_active:
+            # Existing calibration belongs to the previous scoring cohort.
+            # Keep evidence/regime weights but start the changed probability
+            # model at identity calibration until new verified settlements accrue.
+            forecast_calibration = {}
+            decision_weights = {
+                **decision_weights,
+                "calibration_slope": 1.0,
+                "calibration_intercept": 0.0,
+            }
         forecast_model = self.forecast_engine.forecast(
             ev, weakness, new_contract,
             inputs_fresh=engine_inputs_fresh,
             calibration=forecast_calibration,
             research_inputs_fresh=research_inputs_fresh,
+            structure_score=structure_hold.score if structure_model_active else 0.0,
+            structure_quality=structure_hold.quality if structure_model_active else 0.0,
         )
         final = self.final_engine.decide(
             ev, weakness, regime, early, new_contract,
-            self.ledger.get_engine_weights(),
+            decision_weights,
             forecast=forecast_model,
             inputs_fresh=engine_inputs_fresh,
             radar_leadership=radar_leadership,
             settlement_win_radar=settlement_win_radar,
+            structure_hold=structure_hold,
         )
 
         # Last-resort data-integrity interlock. Prediction continues through
@@ -1005,7 +1042,7 @@ class PredictorOrchestrator:
             server_time_iso=iso_now(ts), contract=new_contract,
             feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness,
             absorption_reversal=absorption_reversal, radar_leadership=radar_leadership,
-            settlement_win_radar=settlement_win_radar, regime=regime, early=early,
+            settlement_win_radar=settlement_win_radar, structure_hold=structure_hold, regime=regime, early=early,
             final=final, engines=engines_summary, forecast=forecast,
             checkpoint_predictions=prior.checkpoint_predictions if same_contract else [],
             checkpoint_scoreboard=prior.checkpoint_scoreboard if same_contract else [],

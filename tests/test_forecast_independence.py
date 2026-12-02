@@ -162,6 +162,22 @@ def test_engine_f_forecast_is_independent_directional_and_symmetric():
     assert up.research_eligible is True
 
 
+def test_engine_f_structure_hold_can_turn_an_early_upside_read_into_downside():
+    engine = ForecastEngine()
+    inputs = evidence(strike_z_score=0.50, raw_score=20.0)
+    baseline = engine.forecast(inputs, weakness(), contract(), inputs_fresh=True)
+    structure_failure = engine.forecast(
+        inputs, weakness(), contract(), inputs_fresh=True,
+        structure_score=-1.0, structure_quality=1.0,
+        calibration={"calibration_slope": 2.5, "calibration_intercept": 1.0, "calibration_samples": 500},
+    )
+    assert baseline.signal == Signal.UP
+    assert structure_failure.signal == Signal.DOWN
+    assert structure_failure.research_eligible is True
+    assert structure_failure.calibration_samples == 0
+    assert "structure-aware" in structure_failure.rationale
+
+
 def test_engine_f_uses_tape_only_research_when_brti_is_live_but_volatility_history_is_short():
     ev = evidence(
         strike_z_score=None,
