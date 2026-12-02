@@ -33,6 +33,14 @@ def _observation(index, checkpoint, outcome, *, brti_fresh=True):
             "trend_60s_bps": 1.5 if outcome == "UP" else -1.5,
             "up_probability": 0.62 if outcome == "UP" else 0.38,
         },
+        "radar_leadership": {
+            "effective_control": "UP" if outcome == "UP" else "DOWN",
+            "control_margin": 0.3,
+            "reversal_confirmed": False,
+            "kalshi_yes_probability": 0.65 if outcome == "UP" else 0.35,
+            "cross_venue_median_delta_ratio": 0.2 if outcome == "UP" else -0.2,
+            "cross_venue_agreement_ratio": 0.8,
+        },
         "forecast": {"up_probability": 0.60 if outcome == "UP" else 0.40},
         "final": {"up_probability": 0.58 if outcome == "UP" else 0.42},
     }
@@ -72,7 +80,8 @@ def test_predictive_backtest_fits_separate_chronological_checkpoint_models():
         assert item["constant_50_50_baseline"]["brier_score"] == 0.25
         assert set(item["leave_one_feature_group_out_ablation"]) == {
             "official_price_vs_strike", "aggressive_flow_and_cvd",
-            "book_and_absorption", "momentum_and_radar_trend", "volatility",
+            "book_and_absorption", "momentum_and_radar_trend", "kalshi_and_cross_venue",
+            "radar_leadership", "volatility",
         }
         assert all(x["status"] == "FITTED" for x in item["leave_one_feature_group_out_ablation"].values())
 
