@@ -405,17 +405,18 @@ def test_checkpoint_scoreboard_requires_verified_settlement_and_upgrades_proxy_g
     )
     proxy_row = next(row for row in ledger.get_checkpoint_predictions(ticker)
                       if row["checkpoint_type"] == "PRIMARY_10M")
-    assert proxy_row["settled"] is False
-    assert proxy_row["settlement_source"] is None
+    assert proxy_row["settled"] is True
+    assert proxy_row["settlement_source"] == "SPOT_CLOSE_PROXY"
 
     score = next(row for row in ledger.get_checkpoint_scoreboard()
                  if row["checkpoint_type"] == "PRIMARY_10M")
     assert score["verified_scored"] == 0
     assert score["wins"] == 0 and score["losses"] == 0
     assert score["pending"] >= 1
-    assert score["unverified_settled"] == 0
+    assert score["unverified_settled"] >= 1
 
-    # Verified settlement scores the original immutable checkpoint.
+    # Verified settlement upgrades settlement metadata and scores the
+    # original immutable checkpoint.
     ledger.settle_contract(
         ticker, settlement_price=89990.0,
         official_result="DOWN", settlement_source="KALSHI_VERIFIED",
