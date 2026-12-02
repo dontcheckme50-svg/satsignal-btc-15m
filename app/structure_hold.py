@@ -94,10 +94,6 @@ class StructureHoldEngine:
                 observation_span_seconds=round(rows[-1][0] - rows[0][0], 2),
             )
 
-        def window(start: float, end: float):
-            return [price for ts, price in rows if now - end <= ts <= now - start]
-
-        p15, p60 = window(15.0, 15.0), window(60.0, 60.0)
         all15 = [price for ts, price in rows if ts >= now - 15.0]
         all60 = [price for ts, price in rows if ts >= now - 60.0]
         if len(all15) < 2 or len(all60) < 6:
@@ -135,6 +131,17 @@ class StructureHoldEngine:
         # override the two-window structure or a validated absorption reading.
         trend = self._clip(ret15 / 8.0) * 0.20 + self._clip(ret60 / 18.0) * 0.30
         score = 0.50 * structure + trend
+        # A fresh break of the prior 27-second range is explicit evidence that
+        # the nearby high/low is failing. Exclude the last 3 seconds from the
+        # reference range so the current break cannot define its own boundary.
+        prior30 = [price for ts, price in rows if now - 30.0 <= ts <= now - 3.0]
+        tolerance = strike * self.BREAK_TOLERANCE_BPS / 10000.0
+        break_down = bool(prior30 and current < min(prior30) - tolerance)
+        break_up = bool(prior30 and current > max(prior30) + tolerance)
+        if break_down:
+            score = min(score, -0.45)
+        elif break_up:
+            score = max(score, 0.45)
 
         # Confirmed flow leadership and absorption are contextual confirmations.
         # They are bounded, quality-gated, and never used to replace official BRTI.
@@ -167,7 +174,11 @@ class StructureHoldEngine:
         signal = Signal.UP if score >= 0.30 else Signal.DOWN if score <= -0.30 else Signal.WAIT
 
         above = current >= strike
-        if signal == Signal.UP:
+        if break_down and above:
+            state = "LOSING_UP"
+        elif break_up and not above:
+            state = "LOSING_DOWN"
+        elif signal == Signal.UP:
             state = "HOLDING_UP" if above else "LOSING_DOWN"
         elif signal == Signal.DOWN:
             state = "HOLDING_DOWN" if not above else "LOSING_UP"
@@ -192,6 +203,8 @@ class StructureHoldEngine:
             higher_low=hl,
             lower_high=lh,
             lower_low=ll,
+            break_up_confirmed=break_up,
+            break_down_confirmed=break_down,
             observation_count=len(rows),
             observation_span_seconds=round(rows[-1][0] - rows[0][0], 2),
             rationale=rationale,
