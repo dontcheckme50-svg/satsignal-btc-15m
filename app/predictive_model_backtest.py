@@ -30,6 +30,14 @@ FEATURE_NAMES = (
     "absorption_bias_score",
     "radar_trend_60s_bps",
     "radar_trend_missing",
+    "kalshi_yes_probability",
+    "kalshi_probability_missing",
+    "cross_venue_median_delta_ratio",
+    "cross_venue_delta_missing",
+    "cross_venue_agreement_ratio",
+    "radar_control_score",
+    "radar_control_margin",
+    "radar_reversal_confirmed",
     "volatility_annualized",
 )
 FEATURE_GROUPS = {
@@ -37,6 +45,8 @@ FEATURE_GROUPS = {
     "aggressive_flow_and_cvd": ("trade_delta_60s", "cvd_bias_score", "cvd_contract_complete"),
     "book_and_absorption": ("orderbook_imbalance", "absorption_bias_score"),
     "momentum_and_radar_trend": ("momentum_score", "radar_trend_60s_bps", "radar_trend_missing"),
+    "kalshi_and_cross_venue": ("kalshi_yes_probability", "kalshi_probability_missing", "cross_venue_median_delta_ratio", "cross_venue_delta_missing", "cross_venue_agreement_ratio"),
+    "radar_leadership": ("radar_control_score", "radar_control_margin", "radar_reversal_confirmed"),
     "volatility": ("volatility_annualized",),
 }
 TARGET_SECONDS = {"10m": 600.0, "7m": 420.0, "5m": 300.0, "1m": 60.0}
@@ -63,6 +73,7 @@ def _extract_sample(row: dict) -> dict | None:
     evidence = payload.get("evidence") or {}
     weakness = payload.get("weakness") or {}
     radar = payload.get("settlement_win_radar") or {}
+    leadership = payload.get("radar_leadership") or {}
     forecast = payload.get("forecast") or {}
     final = payload.get("final") or {}
 
@@ -80,8 +91,14 @@ def _extract_sample(row: dict) -> dict | None:
 
     spread = evidence.get("brti_spot_spread_bps")
     trend = radar.get("trend_60s_bps")
+    kalshi_yes = leadership.get("kalshi_yes_probability")
+    cross_venue_delta = leadership.get("cross_venue_median_delta_ratio")
     spread_missing = not _finite(spread)
     trend_missing = not _finite(trend)
+    kalshi_missing = not _finite(kalshi_yes)
+    cross_venue_missing = not _finite(cross_venue_delta)
+    control_signal = str(leadership.get("effective_control") or "WAIT").upper()
+    control_score = 1.0 if control_signal == "UP" else -1.0 if control_signal == "DOWN" else 0.0
 
     values = {
         "brti_distance_bps": (brti - strike) / strike * 10000.0,
@@ -95,6 +112,14 @@ def _extract_sample(row: dict) -> dict | None:
         "absorption_bias_score": weakness.get("absorption_bias_score"),
         "radar_trend_60s_bps": 0.0 if trend_missing else float(trend),
         "radar_trend_missing": float(trend_missing),
+        "kalshi_yes_probability": 0.5 if kalshi_missing else float(kalshi_yes),
+        "kalshi_probability_missing": float(kalshi_missing),
+        "cross_venue_median_delta_ratio": 0.0 if cross_venue_missing else float(cross_venue_delta),
+        "cross_venue_delta_missing": float(cross_venue_missing),
+        "cross_venue_agreement_ratio": leadership.get("cross_venue_agreement_ratio"),
+        "radar_control_score": control_score,
+        "radar_control_margin": leadership.get("control_margin"),
+        "radar_reversal_confirmed": float(leadership.get("reversal_confirmed") is True),
         "volatility_annualized": evidence.get("volatility_annualized"),
     }
     features = []
