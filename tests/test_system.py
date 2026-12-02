@@ -1142,6 +1142,70 @@ def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_orde
 
 
 @pytest.mark.asyncio
+async def test_finalized_kalshi_market_reconciles_end_to_end_to_verified_settlement(tmp_path, monkeypatch):
+    import app.feeds as feeds_module
+    from app.orchestrator import PredictorOrchestrator
+
+    ticker = "KXBTC15M-26NOV301900-00"
+    ledger = PredictionLedger()
+    ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
+    hub = MarketDataHub()
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    market = {
+        "ticker": ticker,
+        "status": "finalized",
+        "result": "no",
+        "expiration_value": None,
+    }
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def json(self):
+            return {"market": market}
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def get(self, _url, timeout):
+            assert timeout == 6
+            return FakeResponse()
+
+    monkeypatch.setattr(feeds_module.aiohttp, "ClientSession", lambda: FakeSession())
+
+    await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
+
+    prediction = next(
+        row for row in ledger.get_recent_predictions(limit=10)
+        if row.contract_ticker == ticker
+    )
+    assert prediction.settled is True
+    assert prediction.actual_outcome == "DOWN"
+    assert prediction.final_won is False
+    assert ticker not in ledger.get_unsettled_contract_tickers()
+
+    with ledger._connection() as conn:
+        settlement = conn.execute(
+            "SELECT actual_outcome, settlement_source FROM verified_contract_settlements WHERE contract_ticker = ?",
+            (ticker,),
+        ).fetchone()
+    assert settlement is not None
+    assert settlement["actual_outcome"] == "DOWN"
+    assert settlement["settlement_source"] == "KALSHI_VERIFIED"
+
+
+@pytest.mark.asyncio
 async def test_settlement_reconciliation_is_bounded_to_five_and_three_concurrent(tmp_path, monkeypatch):
     from app.orchestrator import PredictorOrchestrator
 
