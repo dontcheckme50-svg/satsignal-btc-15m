@@ -625,9 +625,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     scoreEl.textContent = scores.length
       ? scores.map(row => {
           const accuracy = row.accuracy_pct == null ? "--" : Number(row.accuracy_pct).toFixed(1) + "%";
+          const brier = row.brier_score == null ? "--" : Number(row.brier_score).toFixed(3);
+          const verified = Number(row.verified_scored || 0);
+          const unverified = Number(row.unverified_settled || 0);
           return (labels[row.checkpoint_type] || row.checkpoint_type)
-            + ": " + row.wins + "W / " + row.losses + "L / " + row.passes + " Pass / "
-            + row.pending + " Pending · " + accuracy;
+            + ": " + row.wins + "W / " + row.losses + "L (" + verified + " verified) / "
+            + row.passes + " Pass / " + row.pending + " awaiting verified"
+            + (unverified ? " / " + unverified + " proxy" : "")
+            + " · Acc " + accuracy + " · Brier " + brier;
         }).join(" | ")
       : "No settled checkpoint history yet.";
     const rows = Array.isArray(predictions) ? predictions : [];
