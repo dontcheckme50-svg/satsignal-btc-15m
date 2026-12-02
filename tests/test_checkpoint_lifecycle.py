@@ -179,3 +179,33 @@ def test_actionability_interlock_preserves_early_direction_and_probabilities():
     assert blocked.down_probability == 0.37
     assert blocked.agreement_status == "BLOCKED_BY_ACTIONABILITY_INTERLOCK"
     assert "Directional forecast remains UP" in blocked.rationale
+
+
+def test_checkpoint_uses_model_probability_argmax_before_official_radar_when_direction_waits():
+    orchestrator = _orchestrator()
+    contract = _contract(600.0)
+    final = FakeFinal(Signal.WAIT, directional_signal=Signal.WAIT)
+    final.confidence = 58.0
+    final.up_probability = 0.515
+    final.down_probability = 0.485
+    settlement_radar = SimpleNamespace(
+        status="READY",
+        signal=Signal.DOWN,
+        confidence=66.0,
+        up_probability=0.42,
+        down_probability=0.58,
+        rationale="Official BRTI radar favors DOWN.",
+    )
+
+    orchestrator._update_checkpoint_lifecycle(
+        contract, final, _radar(), _evidence(), 1000.0, True,
+        settlement_win_radar=settlement_radar,
+    )
+
+    primary = orchestrator.ledger.rows[(contract.ticker, "PRIMARY_10M")]
+    assert primary["signal"] == "UP"
+    assert primary["confidence"] == 58.0
+    assert primary["up_prob"] == 0.515
+    assert primary["down_prob"] == 0.485
+    assert "Most likely settlement side from model probability: UP" in primary["rationale"]
+    assert "Trade action remains separate" in primary["rationale"]
