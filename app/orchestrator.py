@@ -817,7 +817,18 @@ class PredictorOrchestrator:
             )
             else None
         )
-        if record_to_db and new_contract.is_official_kalshi and (self.last_logged_ts == 0.0 or ts - self.last_logged_ts >= 30.0):
+        # Synthetic lifecycle/test verdicts must never enter the production
+        # historical observation ledger, even when a test exercises DB writes
+        # for the separate immutable-lock lifecycle.
+        test_mode_verdict = str(getattr(final, "agreement_status", "") or "").upper() in {
+            "TEST", "SIMULATION", "DRY_RUN",
+        }
+        if (
+            record_to_db
+            and not test_mode_verdict
+            and new_contract.is_official_kalshi
+            and (self.last_logged_ts == 0.0 or ts - self.last_logged_ts >= 30.0)
+        ):
             # Save changing engine state as an observation, not a scored prediction.
             observation_payload = {
                 "contract": new_contract.model_dump(),
