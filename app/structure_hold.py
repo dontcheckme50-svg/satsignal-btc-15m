@@ -188,7 +188,8 @@ class StructureHoldEngine:
         rationale = (
             f"{state}: official BRTI structure score {score:+.2f}; "
             f"15s/60s returns {ret15:+.2f}/{ret60:+.2f} bps; "
-            f"higher-high={hh}, higher-low={hl}, lower-high={lh}, lower-low={ll}. "
+            f"higher-high={hh}, higher-low={hl}, lower-high={lh}, lower-low={ll}; "
+            f"range-break-down={break_down}, range-break-up={break_up}. "
             "This is a probabilistic structure assessment, not a guaranteed settlement."
         )
         return StructureHoldReport(
