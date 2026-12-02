@@ -22,6 +22,7 @@ def _observation(index, checkpoint, outcome, *, brti_fresh=True):
             "official_brti_price": brti,
             "brti_spot_spread_bps": 1.2,
             "trade_delta_60s": 2.0 if outcome == "UP" else -2.0,
+            "cvd_bias_score": 0.7 if outcome == "UP" else -0.7,
             "momentum_score": 0.8 if outcome == "UP" else -0.8,
             "orderbook_imbalance": 0.4 if outcome == "UP" else -0.4,
             "volatility_annualized": 0.55,
