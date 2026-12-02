@@ -418,7 +418,7 @@ class PredictorOrchestrator:
         if self._engine_f_lock_candidate_count < 3:
             return None
 
-        return self.ledger.record_forecast_lock({
+        row = self.ledger.record_forecast_lock({
             "contract_ticker": contract.ticker,
             "timestamp_iso": iso_now(now),
             "epoch_ts": now,
@@ -431,6 +431,9 @@ class PredictorOrchestrator:
             "strike_price": contract.strike_price,
             "btc_price_at_lock": ev.live_price,
         })
+        self._forecast_lock_cache_ticker = contract.ticker
+        self._forecast_lock_cache = row
+        return row
 
     def _maybe_record_early_engine_checkpoint(
         self, contract: ContractInfo, early, inputs_fresh: bool,
@@ -714,25 +717,25 @@ class PredictorOrchestrator:
             and settlement_win_radar.brti_price is not None
             and settlement_win_radar.strike_price is not None
         ):
-            try:
-                observation_key = (new_contract.ticker, int(float(ts) // 10.0))
+            observation_key = (new_contract.ticker, int(float(ts) // 10.0))
             if observation_key != getattr(self, "_last_settlement_radar_observation_key", None):
-                self.ledger.record_settlement_win_radar_observation(
-                    contract_ticker=new_contract.ticker,
-                    epoch_ts=ts,
-                    seconds_remaining=max(0.0, new_contract.seconds_remaining),
-                    strike_price=settlement_win_radar.strike_price,
-                    brti_price=settlement_win_radar.brti_price,
-                    up_probability=settlement_win_radar.up_probability,
-                    down_probability=settlement_win_radar.down_probability,
-                    signal=settlement_win_radar.signal.value,
-                    evidence_quality=settlement_win_radar.evidence_quality,
-                    status=settlement_win_radar.status,
-                    payload=settlement_win_radar.model_dump(),
-                )
-                self._last_settlement_radar_observation_key = observation_key
-            except Exception:
-                logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
+                try:
+                    self.ledger.record_settlement_win_radar_observation(
+                        contract_ticker=new_contract.ticker,
+                        epoch_ts=ts,
+                        seconds_remaining=max(0.0, new_contract.seconds_remaining),
+                        strike_price=settlement_win_radar.strike_price,
+                        brti_price=settlement_win_radar.brti_price,
+                        up_probability=settlement_win_radar.up_probability,
+                        down_probability=settlement_win_radar.down_probability,
+                        signal=settlement_win_radar.signal.value,
+                        evidence_quality=settlement_win_radar.evidence_quality,
+                        status=settlement_win_radar.status,
+                        payload=settlement_win_radar.model_dump(),
+                    )
+                    self._last_settlement_radar_observation_key = observation_key
+                except Exception:
+                    logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
         if (
             record_to_db
             and new_contract.is_official_kalshi
