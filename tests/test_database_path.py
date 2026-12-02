@@ -60,5 +60,3 @@ def test_checkpoint_ledger_is_immutable_and_settles_against_official_outcome():
     assert rows["BACKUP_5M"]["settled"] is True
     assert rows["BACKUP_5M"]["actual_outcome"] == "UP"
     assert rows["BACKUP_5M"]["won"] is None
-
-
