@@ -218,7 +218,10 @@ class EarlyPredictionReport(BaseModel):
     rationale: str
 
 class FinalDecisionReport(BaseModel):
+    # Actionable verdict after all controls; may remain WAIT during a conflict.
     signal: Signal
+    # Probability-qualified forecast direction before actionability controls.
+    directional_signal: Signal = Signal.WAIT
     confidence: float
     up_probability: float
     down_probability: float
