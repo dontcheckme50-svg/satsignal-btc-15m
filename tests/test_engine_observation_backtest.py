@@ -712,3 +712,18 @@ def test_adaptive_early_candidate_fails_closed_when_weakness_snapshot_is_incompl
     candidate = report["early_intelligence_candidate_diagnostics"]["train"]
 
     assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+def test_backtest_excludes_test_mode_observations_even_if_settlement_is_marked_verified():
+    row = _observation(
+        "KXBTC15M-TEST-LIFECYCLE", 900.0, 1000.0, 900.0,
+        outcome="UP", final_signal="UP",
+    )
+    row["payload"]["final"]["agreement_status"] = "TEST"
+    row["payload"]["final"]["rationale"] = "Deterministic lifecycle test"
+
+    report = evaluate_engine_observations([row])
+
+    assert report["accepted_observations"] == 0
+    assert report["rejected_observations"] == 1
+    assert report["independent_contracts"] == 0
+    assert report["split_status"] == "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT"
