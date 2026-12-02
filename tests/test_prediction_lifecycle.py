@@ -512,7 +512,7 @@ async def test_verified_settlement_requires_finalized_exact_market_ticker(
 
     market = {
         "ticker": response_ticker,
-        "status": "settled",
+        "status": status,
         "result": "yes",
         "expiration_value": None,
     }
