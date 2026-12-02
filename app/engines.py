@@ -1193,7 +1193,19 @@ class ForecastEngine:
         if not research_inputs_fresh or not contract_valid:
             rationale = "WAIT: Engine F research inputs or official contract are not fresh."
         elif brti_probability_valid and research_inputs_fresh:
-            raw = (0.35 * z + 0.20 * (float(ev.raw_score) / 100.0) + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0)) + 0.35 * float(np.clip(structure_score, -1.0, 1.0)) * clamp_quality(structure_quality))
+            structure_q = clamp_quality(structure_quality)
+            # Transition smoothly from the established Engine F weights when
+            # structure history is unavailable to the structure-aware weights
+            # when it is qualified; weights always sum to one.
+            z_weight = 0.60 - 0.25 * structure_q
+            evidence_weight = 0.30 - 0.10 * structure_q
+            structure_weight = 0.35 * structure_q
+            raw = (
+                z_weight * z
+                + evidence_weight * (float(ev.raw_score) / 100.0)
+                + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+                + structure_weight * float(np.clip(structure_score, -1.0, 1.0))
+            )
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
