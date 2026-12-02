@@ -56,7 +56,7 @@ def test_checkpoint_ledger_is_immutable_and_settles_against_official_outcome():
     assert rows["PRIMARY_10M"]["settled"] is True
     assert rows["PRIMARY_10M"]["actual_outcome"] == "UP"
     assert rows["PRIMARY_10M"]["won"] is True
-    assert rows["PRIMARY_10M"]["settlement_source"] == "KALSHI_OFFICIAL_RESULT"
+    assert rows["PRIMARY_10M"]["settlement_source"] == "KALSHI_VERIFIED"
     assert rows["BACKUP_5M"]["settled"] is True
     assert rows["BACKUP_5M"]["actual_outcome"] == "UP"
     assert rows["BACKUP_5M"]["won"] is None
