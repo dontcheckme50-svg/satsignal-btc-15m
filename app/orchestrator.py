@@ -762,7 +762,21 @@ class PredictorOrchestrator:
         # Engine F is a separate scoring model on the same validated market
         # inputs, not an independent exchange feed. It can vote only when the
         # complete, fresh official input contract is satisfied.
+        structure_model_ready = bool(
+            structure_hold.status == "READY" and structure_hold.quality >= 0.55
+        )
         forecast_calibration = self.ledger.get_forecast_calibration()
+        decision_weights = self.ledger.get_engine_weights()
+        if structure_model_ready:
+            # Existing calibration belongs to the previous scoring cohort.
+            # Keep evidence/regime weights but start the changed probability
+            # model at identity calibration until new verified settlements accrue.
+            forecast_calibration = {}
+            decision_weights = {
+                **decision_weights,
+                "calibration_slope": 1.0,
+                "calibration_intercept": 0.0,
+            }
         forecast_model = self.forecast_engine.forecast(
             ev, weakness, new_contract,
             inputs_fresh=engine_inputs_fresh,
@@ -773,7 +787,7 @@ class PredictorOrchestrator:
         )
         final = self.final_engine.decide(
             ev, weakness, regime, early, new_contract,
-            self.ledger.get_engine_weights(),
+            decision_weights,
             forecast=forecast_model,
             inputs_fresh=engine_inputs_fresh,
             radar_leadership=radar_leadership,
