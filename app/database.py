@@ -1407,28 +1407,26 @@ class PredictionLedger:
                      brier, observation["id"]),
                 )
 
-            # Checkpoint accuracy is official-only. Do not grade proxy outcomes;
-            # a later verified Kalshi result can replace a legacy proxy grade.
+            # Checkpoint accuracy is official-only. Do not grade proxy outcomes.
             if settlement_source == "KALSHI_VERIFIED" and official_result in ("UP", "DOWN"):
                 checkpoint_rows = conn.execute(
-                """SELECT id, signal, strike_price FROM checkpoint_predictions
-                   WHERE contract_ticker = ? AND settled = 0""",
-                (contract_ticker,),
-            ).fetchall()
-            for checkpoint in checkpoint_rows:
-                checkpoint_outcome = official_result if official_result in ("UP", "DOWN") else (
-                    "UP" if settlement_price >= float(checkpoint["strike_price"]) else "DOWN"
-                )
-                checkpoint_won = (
-                    None if checkpoint["signal"] == "WAIT"
-                    else int(checkpoint["signal"] == checkpoint_outcome)
-                )
-                conn.execute(
-                    """UPDATE checkpoint_predictions SET settled = 1,
-                       settlement_source = ?, settlement_price = ?, actual_outcome = ?, won = ?
-                       WHERE id = ? AND settled = 0""",
-                    (settlement_source, settlement_price, checkpoint_outcome, checkpoint_won, checkpoint["id"]),
-                )
+                    """SELECT id, signal, strike_price FROM checkpoint_predictions
+                       WHERE contract_ticker = ? AND settled = 0""",
+                    (contract_ticker,),
+                ).fetchall()
+                for checkpoint in checkpoint_rows:
+                    checkpoint_outcome = official_result
+                    checkpoint_won = (
+                        None if checkpoint["signal"] == "WAIT"
+                        else int(checkpoint["signal"] == checkpoint_outcome)
+                    )
+                    conn.execute(
+                        """UPDATE checkpoint_predictions SET settled = 1,
+                           settlement_source = ?, settlement_price = ?, actual_outcome = ?, won = ?
+                           WHERE id = ? AND settled = 0""",
+                        (settlement_source, settlement_price, checkpoint_outcome,
+                         checkpoint_won, checkpoint["id"]),
+                    )
 
             # Upgrade proxy-grade metadata when the official result arrives.
             # The forecast fields remain immutable; only settlement fields change.
