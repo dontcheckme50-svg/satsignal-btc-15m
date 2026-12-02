@@ -168,6 +168,7 @@ async def get_settlement_win_radar():
         "contract_ticker": snap.contract.ticker,
         "seconds_remaining": snap.contract.seconds_remaining,
         "settlement_win_radar": snap.settlement_win_radar.model_dump(),
+        "structure_hold": snap.structure_hold.model_dump(),
     }
 
 
