@@ -50,6 +50,13 @@ class StructureHoldEngine:
         )) or contract.strike_price <= 0:
             return StructureHoldReport(status="INVALID_CONTRACT")
         if (
+            contract.open_timestamp <= 0
+            or contract.close_timestamp <= contract.open_timestamp
+            or now < contract.open_timestamp
+            or now >= contract.close_timestamp
+        ):
+            return StructureHoldReport(status="CONTRACT_NOT_ACTIVE")
+        if (
             official_brti_price is None or official_brti_age_sec is None
             or not math.isfinite(float(official_brti_price))
             or not math.isfinite(float(official_brti_age_sec))
