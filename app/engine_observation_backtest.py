@@ -851,15 +851,29 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
     """Research-only adaptive early gate; never changes a live engine decision."""
     payload = row.get("payload") or {}
     evidence = payload.get("evidence") or {}
+    early = payload.get("early") or {}
     weakness = payload.get("weakness") or {}
     radar = payload.get("radar_leadership") or {}
-    if not all(isinstance(item, dict) for item in (evidence, weakness, radar)):
-        return None
-    if radar.get("status") not in ("EARLY_READ", "READY"):
+    if not all(isinstance(item, dict) for item in (evidence, early, weakness, radar)):
         return None
     remaining = float(row["seconds_remaining"])
     # Early window means the first five minutes of the official 15m contract.
     if not 600.0 <= remaining <= 900.0:
+        return None
+
+    # The candidate must preserve every call made by the existing Early Engine.
+    # It is an additive early-opportunity test, not a replacement classifier.
+    baseline_signal = str(early.get("signal") or "WAIT").upper()
+    if baseline_signal in ("UP", "DOWN"):
+        baseline_probability = early.get("up_prob")
+        return {
+            "signal": baseline_signal,
+            "up_probability": float(baseline_probability) if _finite(baseline_probability) else None,
+            "confidence": float(early.get("confidence")) if _finite(early.get("confidence")) else None,
+            "path": "EXISTING_EARLY_ENGINE",
+        }
+
+    if radar.get("status") not in ("EARLY_READ", "READY"):
         return None
 
     families = evidence.get("evidence_families") or {}
@@ -927,9 +941,12 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
         path = "BLOCKED_QUALITY"
     else:
         momentum_available = evidence.get("momentum_30s_available") is True
-        baseline_ready = momentum_available and flow_quality >= 0.50
-        if baseline_ready:
-            path = "BASELINE_QUALITY"
+        baseline_gate_mature = momentum_available and flow_quality >= 0.50
+        if baseline_gate_mature:
+            # Baseline Engine D already evaluated this mature-input state and
+            # returned WAIT. Do not bypass its other gates with a parallel score.
+            direction = "WAIT"
+            path = "BASELINE_GATE_MATURE_WAIT"
         else:
             provisional = str(radar.get("provisional_leader") or "WAIT").upper()
             provisional_quality = radar.get("provisional_quality")
