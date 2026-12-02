@@ -58,6 +58,19 @@ def test_structure_engine_detects_recent_high_failure_before_strike_crossing():
     assert report.signal == Signal.DOWN
 
 
+def test_structure_engine_detects_recent_low_failure_below_strike():
+    path = _path(base=99500.0, slope=-0.8)
+    path[-1] = (1600.0, path[-4][1] + 60.0)
+    report = StructureHoldEngine().analyze(
+        now=1600.0, contract=_contract(), brti_observations=path,
+        official_brti_price=path[-1][1], official_brti_age_sec=0.2,
+    )
+    assert path[-1][1] < 100000.0
+    assert report.break_up_confirmed
+    assert report.state == "LOSING_DOWN"
+    assert report.signal == Signal.UP
+
+
 def test_structure_engine_recognizes_losing_upside_structure():
     path = _path(base=100500.0, slope=-0.8)
     report = StructureHoldEngine().analyze(
