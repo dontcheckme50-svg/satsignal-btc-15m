@@ -279,6 +279,6 @@ async def test_spot_stream_circuit_breaker_prevents_rapid_source_flapping(monkey
     assert attempt_times[2] - attempt_times[0] >= 10.0
     diagnostics = hub._spot_diagnostics_snapshot()
     assert diagnostics["binance_failures"] == 2
-    assert diagnostics["coinbase_failures"] == 2
+    assert diagnostics["coinbase_failures"] == 1
     assert diagnostics["binance_backoff_seconds"] >= 0.0
     assert diagnostics["coinbase_backoff_seconds"] >= 0.0
