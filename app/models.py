@@ -162,6 +162,8 @@ class StructureHoldReport(BaseModel):
     higher_low: bool = False
     lower_high: bool = False
     lower_low: bool = False
+    break_up_confirmed: bool = False
+    break_down_confirmed: bool = False
     observation_count: int = 0
     observation_span_seconds: float = 0.0
     rationale: str = "Waiting for enough fresh official BRTI structure history."
