@@ -198,4 +198,3 @@ def test_unqualified_structure_does_not_force_early_direction():
         ev, weakness, _contract(), structure_hold=structure
     )
     assert report.signal == Signal.WAIT
-
