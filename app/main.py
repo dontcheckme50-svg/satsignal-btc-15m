@@ -649,13 +649,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     contractOpenEpochMs = Number(d.contract.open_timestamp) * 1000;
     document.getElementById("contract-meta").innerHTML = `Contract: <b>${d.contract.ticker}</b> | Kalshi Official: ${d.contract.is_official_kalshi ? "YES" : "NO (UTC Proxy)"} | <a class="api-link" href="/docs" target="_blank">API Docs</a>`;
     tickTimers();
-    const fb = document.getElementById("final-badge"); fb.textContent = d.final.signal; fb.className = `badge sig-${d.final.signal}`;
-    document.getElementById("final-conf").textContent = `${d.final.confidence.toFixed(1)}%`;
-    const upP = (d.final.up_probability*100).toFixed(1), dnP = (d.final.down_probability*100).toFixed(1);
+    const stableSignal = d.final.stability_signal || d.final.directional_signal || d.final.signal;
+    const stableConfidence = Number.isFinite(Number(d.final.stability_confidence))
+      ? Number(d.final.stability_confidence) : Number(d.final.confidence);
+    const stableUp = Number.isFinite(Number(d.final.stability_up_probability))
+      ? Number(d.final.stability_up_probability) : Number(d.final.up_probability);
+    const stableDown = Number.isFinite(Number(d.final.stability_down_probability))
+      ? Number(d.final.stability_down_probability) : Number(d.final.down_probability);
+    const fb = document.getElementById("final-badge"); fb.textContent = stableSignal; fb.className = `badge sig-${stableSignal}`;
+    document.getElementById("final-conf").textContent = `${stableConfidence.toFixed(1)}%`;
+    const upP = (stableUp*100).toFixed(1), dnP = (stableDown*100).toFixed(1);
     document.getElementById("up-prob").textContent = `${upP}%`; document.getElementById("down-prob").textContent = `${dnP}%`;
     document.getElementById("up-bar").style.width = `${upP}%`; document.getElementById("down-bar").style.width = `${dnP}%`;
-    const directionalSignal = d.final.directional_signal || d.final.signal;
-    document.getElementById("directional-signal").textContent = `${directionalSignal} · ${d.final.confidence.toFixed(1)}% smoothed; ${d.final.signal} action · ${d.final.stability_status || "STABILITY_PENDING"}`;
+    const qualifiedSignal = d.final.directional_signal || d.final.signal;
+    document.getElementById("directional-signal").textContent = `${stableSignal} stable display · model: ${qualifiedSignal} · action: ${d.final.signal} · ${d.final.stability_status || "STABILITY_PENDING"}`;
     document.getElementById("final-rationale").textContent = d.final.rationale;
     document.getElementById("live-price").textContent = fmtUSD(d.evidence.live_price);
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);
