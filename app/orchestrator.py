@@ -833,9 +833,9 @@ class PredictorOrchestrator:
                 "rationale": f"WAIT: {interlock_reason}; no directional prediction is actionable.",
             })
 
-        # Smooth the qualified forecast over seconds, not individual ticks.
-        # Raw probabilities remain attached for audit/calibration; the stable
-        # probabilities and direction are what the dashboard/checkpoints show.
+        # Stability is an observational/display layer only. Preserve the
+        # qualified model verdict, calibrated probabilities, checkpoint inputs,
+        # and official lock lifecycle exactly as calculated above.
         raw_up_probability = float(final.up_probability)
         raw_down_probability = float(final.down_probability)
         stability = self._forecast_stability_filter.update(
@@ -847,33 +847,16 @@ class PredictorOrchestrator:
         stable_up_probability = stability.smoothed_up_probability
         stable_down_probability = round(1.0 - stable_up_probability, 4)
         stable_confidence = round(max(stable_up_probability, stable_down_probability) * 100.0, 1)
-        stability_updates = {
-            "directional_signal": stability.signal,
+        final = final.model_copy(update={
             "raw_up_probability": raw_up_probability,
             "raw_down_probability": raw_down_probability,
-            "up_probability": stable_up_probability,
-            "down_probability": stable_down_probability,
-            "confidence": stable_confidence,
+            "stability_signal": stability.signal,
+            "stability_up_probability": stable_up_probability,
+            "stability_down_probability": stable_down_probability,
+            "stability_confidence": stable_confidence,
             "stability_status": stability.status,
             "stability_candidate_seconds": stability.candidate_seconds,
-        }
-        if final.signal in (Signal.UP, Signal.DOWN) and (
-            final.signal != stability.signal
-            or stable_confidence < regime.min_confidence_required
-        ):
-            stability_updates.update({
-                "signal": Signal.WAIT,
-                "agreement_status": "DIRECTION_STABILITY_PENDING",
-                "agreement_details": list(final.agreement_details) + [
-                    f"Temporal stability filter is {stability.status}; directional action waits for persistent evidence."
-                ],
-                "rationale": (
-                    f"WAIT: Directional evidence has not held long enough "
-                    f"({stability.status}, {stability.candidate_seconds:.1f}s candidate); "
-                    "brief counter-moves are filtered before actionability."
-                ),
-            })
-        final = final.model_copy(update=stability_updates)
+        })
 
         # The 10m/7m/5m checkpoint ledger is independent of the final
         # immutable scoreboard lock. It records only official contracts and
