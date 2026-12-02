@@ -848,6 +848,8 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
     radar = payload.get("radar_leadership") or {}
     if not all(isinstance(item, dict) for item in (evidence, weakness, radar)):
         return None
+    if radar.get("status") != "READY":
+        return None
     remaining = float(row["seconds_remaining"])
     # Early window means the first five minutes of the official 15m contract.
     if not 600.0 <= remaining <= 900.0:
@@ -916,7 +918,6 @@ def _early_intelligence_candidate(row: dict) -> dict | None:
         direction = "WAIT"
         path = "BLOCKED_QUALITY"
     else:
-        early = payload.get("early") or {}
         momentum_available = evidence.get("momentum_30s_available") is True
         baseline_ready = momentum_available and flow_quality >= 0.50
         if baseline_ready:
