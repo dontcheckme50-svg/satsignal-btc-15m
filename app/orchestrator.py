@@ -1303,7 +1303,6 @@ class PredictorOrchestrator:
                 self.last_cycle_duration_sec = round(time.time() - cycle_started, 4)
                 logger.exception("SATSignal prediction cycle failed; worker will continue")
             post_stage_durations_ms = {}
-            post_started = time.perf_counter()
             if snap is not None:
                 stage_started = time.perf_counter()
                 try:
