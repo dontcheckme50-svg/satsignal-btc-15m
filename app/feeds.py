@@ -870,14 +870,45 @@ class MarketDataHub:
             return None
 
     async def _spot_stream_loop(self) -> None:
+        # Circuit-break each source independently. A silent/invalid stream must
+        # not cause rapid Binance <-> Coinbase flapping; after a failure, give
+        # that source time to recover while trying the other source.
         use_coinbase = False
+        source_names = ("BINANCE_SPOT", "COINBASE_FALLBACK")
+        failure_streak = {name: 0 for name in source_names}
+        retry_at = {name: 0.0 for name in source_names}
+        retry_delay = {name: 0.0 for name in source_names}
+        base_backoff_seconds = 10.0
+        max_backoff_seconds = 120.0
+
         while self._running:
+            now_mono = time.monotonic()
             source = "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT"
+
+            # If the selected source is cooling down, use the other source if
+            # it is eligible. If both are cooling down, sleep until the next
+            # retry instead of reconnecting every 1.5 seconds.
+            if retry_at[source] > now_mono:
+                other = "BINANCE_SPOT" if source == "COINBASE_FALLBACK" else "COINBASE_FALLBACK"
+                if retry_at[other] <= now_mono:
+                    use_coinbase = other == "COINBASE_FALLBACK"
+                    source = other
+                else:
+                    wait_seconds = max(0.25, min(retry_at.values()) - now_mono)
+                    self._update_spot_diagnostics(
+                        spot_retry_in_seconds=round(wait_seconds, 2),
+                        binance_backoff_seconds=round(max(0.0, retry_at["BINANCE_SPOT"] - now_mono), 2),
+                        coinbase_backoff_seconds=round(max(0.0, retry_at["COINBASE_FALLBACK"] - now_mono), 2),
+                    )
+                    await asyncio.sleep(wait_seconds)
+                    continue
+
             started = time.monotonic()
             with self._spot_diagnostics_lock:
                 self._spot_diagnostics["active_stream"] = source
                 key = "coinbase_attempts" if use_coinbase else "binance_attempts"
                 self._spot_diagnostics[key] += 1
+
             try:
                 if use_coinbase:
                     await self._run_coinbase_ws()
@@ -892,23 +923,54 @@ class MarketDataHub:
             except Exception as exc:
                 elapsed = round(time.monotonic() - started, 3)
                 message = f"{type(exc).__name__}: {exc}"
+                # A connection that ran for at least 30 seconds demonstrated
+                # some stability; restart its exponential backoff at level 1.
+                if elapsed >= 30.0:
+                    failure_streak[source] = 0
+                failure_streak[source] += 1
+                delay = min(
+                    base_backoff_seconds * (2 ** (failure_streak[source] - 1)),
+                    max_backoff_seconds,
+                )
+                retry_delay[source] = delay
+                retry_at[source] = time.monotonic() + delay
+
                 with self._spot_diagnostics_lock:
                     self._spot_diagnostics["last_attempt_duration_seconds"] = elapsed
                     if use_coinbase:
                         self._spot_diagnostics["coinbase_failures"] += 1
                         self._spot_diagnostics["last_coinbase_error"] = message
-                        use_coinbase = False
                     else:
                         self._spot_diagnostics["binance_failures"] += 1
                         self._spot_diagnostics["last_binance_error"] = message
-                        use_coinbase = True
-                    self._spot_diagnostics["source_switches"] += 1
-                    self._spot_diagnostics["last_switch_ts"] = time.time()
-                    self._spot_diagnostics["active_stream"] = (
-                        "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT"
+
+                other = "BINANCE_SPOT" if source == "COINBASE_FALLBACK" else "COINBASE_FALLBACK"
+                now_after_failure = time.monotonic()
+                if retry_at[other] <= now_after_failure:
+                    next_source = other
+                else:
+                    next_source = min(source_names, key=lambda name: retry_at[name])
+                use_coinbase = next_source == "COINBASE_FALLBACK"
+
+                with self._spot_diagnostics_lock:
+                    self._spot_diagnostics["source_switches"] += int(next_source != source)
+                    if next_source != source:
+                        self._spot_diagnostics["last_switch_ts"] = time.time()
+                    self._spot_diagnostics["active_stream"] = next_source
+                    self._spot_diagnostics["binance_backoff_seconds"] = round(
+                        max(0.0, retry_at["BINANCE_SPOT"] - now_after_failure), 2
                     )
-                logger.warning("SATSignal spot stream %s failed; switching to %s: %s",
-                               source, "COINBASE_FALLBACK" if use_coinbase else "BINANCE_SPOT", message)
+                    self._spot_diagnostics["coinbase_backoff_seconds"] = round(
+                        max(0.0, retry_at["COINBASE_FALLBACK"] - now_after_failure), 2
+                    )
+                    self._spot_diagnostics["spot_retry_in_seconds"] = round(
+                        max(0.0, retry_at[next_source] - now_after_failure), 2
+                    )
+
+                logger.warning(
+                    "SATSignal spot stream %s failed; next source %s; retry after %.1fs: %s",
+                    source, next_source, delay, message,
+                )
                 await asyncio.sleep(1.5)
 
     async def _run_binance_ws(self) -> None:
