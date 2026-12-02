@@ -958,9 +958,8 @@ class MarketDataHub:
 
             verified = self._parse_verified_kalshi_settlement(payload, ticker)
             if verified is None:
-                diag = self._settlement_diagnostics_snapshot()
                 self._update_settlement_diagnostics(
-                    malformed_payload=diag["malformed_payload"] + 1,
+                    increments={"malformed_payload": 1},
                     last_error="VERIFIED_RESPONSE_PARSE_REJECTED",
                 )
                 return None
