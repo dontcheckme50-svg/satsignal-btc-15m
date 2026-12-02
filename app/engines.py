@@ -1197,9 +1197,9 @@ class ForecastEngine:
             # Transition smoothly from the established Engine F weights when
             # structure history is unavailable to the structure-aware weights
             # when it is qualified; weights always sum to one.
-            z_weight = 0.60 - 0.25 * structure_q
+            z_weight = 0.60 - 0.35 * structure_q
             evidence_weight = 0.30 - 0.10 * structure_q
-            structure_weight = 0.35 * structure_q
+            structure_weight = 0.45 * structure_q
             raw = (
                 z_weight * z
                 + evidence_weight * (float(ev.raw_score) / 100.0)
@@ -1352,7 +1352,7 @@ class FinalDecisionEngine:
             micro_drift_z = (
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
-                + 0.35 * float(np.clip(structure_hold.score, -1.0, 1.0)) * clamp_quality(structure_hold.quality)
+                + 0.90 * float(np.clip(structure_hold.score, -1.0, 1.0)) * clamp_quality(structure_hold.quality)
                 if structure_hold is not None else
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
