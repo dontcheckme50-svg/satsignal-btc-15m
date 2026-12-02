@@ -86,6 +86,15 @@ class PredictorOrchestrator:
         # cannot permanently starve newer contracts later in the backlog.
         self._settlement_cursor_ticker: Optional[str] = None
         self._reconcile_cycle_counter: int = 0
+        self._last_settlement_batch = {
+            "last_attempt_ts": None,
+            "pending_count": 0,
+            "attempted_count": 0,
+            "verified_count": 0,
+            "unresolved_count": 0,
+            "first_ticker": None,
+            "last_ticker": None,
+        }
 
     def _reset_directional_lock_candidate(self) -> None:
         self._directional_lock_candidate_ticker = None
@@ -553,8 +562,18 @@ class PredictorOrchestrator:
             ticker for ticker in self.ledger.get_unsettled_contract_tickers()
             if ticker != current_ticker
         ]
+        pending_count = len(pending)
         if not pending:
             self._settlement_cursor_ticker = None
+            self._last_settlement_batch = {
+                "last_attempt_ts": time.time(),
+                "pending_count": 0,
+                "attempted_count": 0,
+                "verified_count": 0,
+                "unresolved_count": 0,
+                "first_ticker": None,
+                "last_ticker": None,
+            }
             return
         start_index = 0
         if self._settlement_cursor_ticker in pending:
@@ -575,6 +594,7 @@ class PredictorOrchestrator:
                     return ticker, None
 
         results = await asyncio.gather(*(verify(ticker) for ticker in batch))
+        verified_count = 0
         for old_ticker, verified in results:
             if verified is not None:
                 outcome, exp_val = verified
@@ -584,6 +604,23 @@ class PredictorOrchestrator:
                     official_result=outcome,
                     settlement_source="KALSHI_VERIFIED",
                 )
+                verified_count += 1
+
+        unresolved_count = len(results) - verified_count
+        self._last_settlement_batch = {
+            "last_attempt_ts": time.time(),
+            "pending_count": pending_count,
+            "attempted_count": len(batch),
+            "verified_count": verified_count,
+            "unresolved_count": unresolved_count,
+            "first_ticker": batch[0],
+            "last_ticker": batch[-1],
+        }
+        logger.info(
+            "Kalshi settlement batch: pending=%d attempted=%d verified=%d unresolved=%d ticker_range=%s..%s",
+            pending_count, len(batch), verified_count, unresolved_count,
+            batch[0], batch[-1],
+        )
 
     def evaluate_once(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
         with self._state_lock:
@@ -1326,6 +1363,12 @@ class PredictorOrchestrator:
             "last_settlement_error": self.last_settlement_error,
             "last_checkpoint_error": getattr(self, "last_checkpoint_error", None),
             "settlement_reconciliation_running": bool(getattr(self, "_settlement_task", None) is not None and not getattr(self, "_settlement_task").done()),
+            "settlement_batch": dict(getattr(self, "_last_settlement_batch", {}) or {}),
+            "settlement_lookup_diagnostics": (
+                self.hub.get_settlement_diagnostics()
+                if callable(getattr(self.hub, "get_settlement_diagnostics", None))
+                else None
+            ),
             "market_data_health": "READY" if market_data_ready else "DEGRADED",
             "market_data_ready": market_data_ready,
             "spot_age_seconds": None if spot_age is None else round(spot_age, 2),
