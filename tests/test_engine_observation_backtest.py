@@ -658,6 +658,31 @@ def test_adaptive_early_candidate_uses_qualified_15s_leadership_without_30s_mome
     assert candidate["adaptive_candidate"]["calls"][0]["path"] == "15S_LEADERSHIP_CONFIRMED"
 
 
+def test_adaptive_candidate_preserves_existing_early_engine_direction_without_radar():
+    row = _early_candidate_observation(radar_leader="DOWN")
+    row["payload"]["early"] = {"signal": "UP", "up_prob": 0.74, "confidence": 74.0}
+    row["payload"]["radar_leadership"]["status"] = "INSUFFICIENT_HISTORY"
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["baseline_early"]["directional_calls"] == 1
+    assert candidate["adaptive_candidate"]["directional_calls"] == 1
+    assert candidate["adaptive_candidate"]["calls"][0]["signal"] == "UP"
+    assert candidate["adaptive_candidate"]["calls"][0]["path"] == "EXISTING_EARLY_ENGINE"
+
+
+def test_adaptive_candidate_does_not_bypass_mature_baseline_gate():
+    row = _early_candidate_observation()
+    row["payload"]["evidence"]["momentum_30s_available"] = True
+    row["payload"]["evidence"]["evidence_families"]["aggressive_flow"]["quality"] = 0.80
+    row["payload"]["weakness"]["family_quality"]["aggressive_flow"] = 0.80
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["baseline_early"]["directional_calls"] == 0
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+
 def test_adaptive_early_candidate_rejects_opposing_15s_leadership():
     row = _early_candidate_observation(radar_leader="DOWN")
     report = evaluate_engine_observations([row])
