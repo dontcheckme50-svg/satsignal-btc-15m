@@ -630,6 +630,7 @@ def _early_candidate_observation(ticker="KXBTC15M-EARLY-CANDIDATE", radar_leader
     row["payload"]["weakness"].update({
         "weakness_score": 0.0,
         "feed_degraded": False,
+        "absorption_bias_score": 0.0,
         "family_quality": {
             "aggressive_flow": 0.40,
             "price_response": 0.80,
