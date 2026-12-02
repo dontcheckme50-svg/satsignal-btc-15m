@@ -103,6 +103,11 @@ class PredictorOrchestrator:
         )
         records = {row["checkpoint_type"]: row for row in existing_rows}
 
+        def forecast_direction() -> Signal:
+            # Checkpoint the qualified model direction independently from
+            # actionability controls (e.g. a Kalshi quote conflict).
+            return getattr(final, "directional_signal", final.signal)
+
         def persist(
             checkpoint_type: str,
             signal: Signal,
@@ -140,14 +145,16 @@ class PredictorOrchestrator:
 
         primary = records.get("PRIMARY_10M")
         if primary is None and 420.0 < remaining <= 600.0:
-            signal = final.signal
+            signal = forecast_direction()
             late = remaining < 585.0
             status = "LOCKED" if signal in (Signal.UP, Signal.DOWN) else "PASS"
+            if signal in (Signal.UP, Signal.DOWN) and final.signal != signal:
+                status = "LOCKED_CONFLICT"
             if late:
                 status = "LATE_" + status
             persist(
                 "PRIMARY_10M", signal, status,
-                f"10-minute primary checkpoint captured with {remaining:.1f}s remaining. {final.rationale}",
+                f"10-minute primary forecast captured with {remaining:.1f}s remaining; actionability is recorded separately. {final.rationale}",
                 capture_target_seconds=600.0,
                 late_capture=late,
             )
@@ -156,7 +163,7 @@ class PredictorOrchestrator:
         confirmation = records.get("CONFIRM_7M")
         if confirmation is None and remaining <= 420.0 and remaining > 300.0:
             primary_signal = Signal(primary["signal"]) if primary else Signal.WAIT
-            current_signal = final.signal
+            current_signal = forecast_direction()
             if primary is None:
                 status = "NO_PRIMARY"
                 rationale = "7-minute confirmation window reached without a recorded 10-minute primary checkpoint."
@@ -164,8 +171,8 @@ class PredictorOrchestrator:
                 status = "PRIMARY_PASS"
                 rationale = "Primary checkpoint was WAIT; this 7-minute read is not a confirmation of a directional lock."
             elif current_signal == primary_signal:
-                status = "CONFIRMED"
-                rationale = f"7-minute confirmation supports the immutable primary {primary_signal.value} checkpoint."
+                status = "CONFIRMED" if final.signal == current_signal else "CONFIRMED_CONFLICT"
+                rationale = f"7-minute forecast confirms the immutable primary {primary_signal.value} direction; actionability controls remain separate."
             elif current_signal in (Signal.UP, Signal.DOWN):
                 status = "REVERSED"
                 rationale = f"7-minute confirmation opposes the immutable primary {primary_signal.value} checkpoint."
@@ -203,15 +210,18 @@ class PredictorOrchestrator:
                 else:
                     reason = "the primary checkpoint was not confirmed at seven minutes"
                     status = "BACKUP_AFTER_UNCONFIRMED_PRIMARY"
-                if final.signal == Signal.WAIT:
+                backup_signal = forecast_direction()
+                if backup_signal == Signal.WAIT:
                     status += "_PASS"
+                elif final.signal != backup_signal:
+                    status += "_LOCKED_CONFLICT"
                 else:
                     status += "_LOCKED"
                 late = remaining < 285.0
                 if late:
                     status = "LATE_" + status
                 persist(
-                    "BACKUP_5M", final.signal, status,
+                    "BACKUP_5M", backup_signal, status,
                     f"5-minute backup captured because {reason}. {final.rationale}",
                     reference_signal=primary_signal if primary else None,
                     capture_target_seconds=300.0,
