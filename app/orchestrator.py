@@ -53,6 +53,8 @@ class PredictorOrchestrator:
         self.last_cycle_started_ts: Optional[float] = None
         self.last_cycle_success_ts: Optional[float] = None
         self.last_cycle_duration_sec: Optional[float] = None
+        # Diagnostic-only stage timings; never used by prediction or gating logic.
+        self.last_cycle_stage_durations_ms: dict = {}
         self.last_cycle_error: Optional[str] = None
         self.consecutive_cycle_errors: int = 0
         self.total_cycle_errors: int = 0
@@ -527,7 +529,10 @@ class PredictorOrchestrator:
 
     def _evaluate_once_unlocked(self, now: Optional[float] = None, record_to_db: bool = True) -> Optional[DashboardSnapshot]:
         ts = now if now is not None else time.time()
+        stage_durations_ms = {}
+        stage_started = time.perf_counter()
         market_state = self.hub.snapshot_market_state()
+        stage_durations_ms["market_state_snapshot"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
         live_price = market_state["live_price"]
         if live_price is None or live_price <= 0: return None
         new_contract = self._resolve_active_contract(ts, live_price, market_state)
@@ -592,6 +597,7 @@ class PredictorOrchestrator:
         )
         evidence_bids = list(market_state["bids"]) if book_fresh else []
         evidence_asks = list(market_state["asks"]) if book_fresh else []
+        stage_started = time.perf_counter()
         multi_reference = self.hub.get_multi_exchange_snapshot(now=ts, market_state=market_state)
         multi_reference["strike_price"] = new_contract.strike_price
         reference_price = multi_reference.get("reference_price")
@@ -614,6 +620,8 @@ class PredictorOrchestrator:
                 logger.exception("Failed to persist multi-exchange shadow observation")
         # Bound bar history by age as well as timestamp; old candles must not
         # leak into momentum, volatility, or regime calculations after feed gaps.
+        stage_durations_ms["multi_exchange_and_reference_persistence"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+        stage_started = time.perf_counter()
         bar_history = list(market_state["bars_1s"])
         trade_history = list(market_state["trades"])
         brti_history = list(market_state["brti_history"])
@@ -649,6 +657,8 @@ class PredictorOrchestrator:
             book_source_matches=book_source_matches,
             require_official_brti=True,
         )
+        stage_durations_ms["evidence_and_weakness"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+        stage_started = time.perf_counter()
         # Independent research: compare 15s aggressive trade flow with the
         # observed spot-price response and the preceding 15s trend. This
         # report is diagnostic only and is not supplied to Engine E/F scoring.
@@ -731,6 +741,8 @@ class PredictorOrchestrator:
                 self.last_absorption_logged_ticker = new_contract.ticker
             except Exception:
                 logger.exception("Failed to persist absorption/reversal research observation")
+        stage_durations_ms["radar_and_radar_observation_persistence"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+        stage_started = time.perf_counter()
         regime = self.regime_engine.analyze(ev, weakness, observed_bars)
         early = self.early_engine.analyze(ev, weakness, new_contract)
         self._maybe_record_early_engine_checkpoint(
@@ -756,6 +768,8 @@ class PredictorOrchestrator:
             settlement_win_radar=settlement_win_radar,
         )
 
+        stage_durations_ms["regime_early_forecast_and_final_decision"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+        stage_started = time.perf_counter()
         # Last-resort data-integrity interlock. Prediction continues through
         # contract close; ExecutionManager separately enforces the final-entry
         # lockout. A spot/BRTI disagreement is allowed only when Engine E has
@@ -1013,6 +1027,9 @@ class PredictorOrchestrator:
             recent_predictions=prior.recent_predictions if same_contract else [],
             recent_trades=prior.recent_trades if same_contract else [],
         )
+        stage_durations_ms["checkpoint_lock_and_snapshot_publish"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
+        stage_durations_ms["evaluation_total"] = round(sum(stage_durations_ms.values()), 3)
+        self.last_cycle_stage_durations_ms = stage_durations_ms
         return self.latest_snapshot
 
     def lock_forecast(self) -> dict:
@@ -1199,6 +1216,7 @@ class PredictorOrchestrator:
             "last_cycle_success_ts": self.last_cycle_success_ts,
             "last_cycle_age_seconds": cycle_age,
             "last_cycle_duration_seconds": self.last_cycle_duration_sec,
+            "cycle_stage_durations_ms": dict(self.last_cycle_stage_durations_ms),
             "radar_absorption_duration_ms": getattr(self, "last_radar_absorption_duration_ms", None),
             "radar_leadership_duration_ms": getattr(self, "last_radar_leadership_duration_ms", None),
             "radar_absorption_errors": getattr(self, "radar_absorption_errors", 0),
