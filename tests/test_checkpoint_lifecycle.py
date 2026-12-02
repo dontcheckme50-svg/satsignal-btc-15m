@@ -21,10 +21,11 @@ class FakeLedger:
 
 
 class FakeFinal:
-    def __init__(self, signal):
+    def __init__(self, signal, directional_signal=None):
         self.signal = signal
+        self.directional_signal = signal if directional_signal is None else directional_signal
         self.confidence = 70.0
-        self.up_probability = 0.70 if signal == Signal.UP else 0.30 if signal == Signal.DOWN else 0.50
+        self.up_probability = 0.70 if self.directional_signal == Signal.UP else 0.30 if self.directional_signal == Signal.DOWN else 0.50
         self.down_probability = 1.0 - self.up_probability
         self.rationale = "test verdict"
 
@@ -113,3 +114,19 @@ def test_checkpoint_lifecycle_never_records_proxy_lockout_or_nonpersistent_cycle
     orchestrator._update_checkpoint_lifecycle(_contract(600.0), final, radar, evidence, 1000.0, False)
     orchestrator._update_checkpoint_lifecycle(_contract(60.0), final, radar, evidence, 1000.0, True)
     assert orchestrator.ledger.rows == {}
+
+
+
+def test_checkpoint_locks_qualified_forecast_even_when_actionability_waits():
+    orchestrator = _orchestrator()
+    contract = _contract(600.0)
+    final = FakeFinal(Signal.WAIT, directional_signal=Signal.UP)
+
+    orchestrator._update_checkpoint_lifecycle(contract, final, _radar(), _evidence(), 1000.0, True)
+    orchestrator._update_checkpoint_lifecycle(contract.model_copy(update={"seconds_remaining": 420.0}), final, _radar(), _evidence(), 1180.0, True)
+
+    rows = {kind: row for (_ticker, kind), row in orchestrator.ledger.rows.items()}
+    assert rows["PRIMARY_10M"]["signal"] == "UP"
+    assert rows["PRIMARY_10M"]["status"] == "LOCKED_CONFLICT"
+    assert rows["CONFIRM_7M"]["signal"] == "UP"
+    assert rows["CONFIRM_7M"]["status"] == "CONFIRMED_CONFLICT"
