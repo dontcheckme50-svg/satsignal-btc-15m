@@ -15,6 +15,23 @@ from app.models import AbsorptionReversalReport, CheckpointPrediction, Checkpoin
 
 logger = logging.getLogger(__name__)
 
+
+def _apply_actionability_interlock(final, reason: str):
+    """Block trading permission without destroying the directional forecast."""
+    direction = getattr(final, "directional_signal", final.signal)
+    return final.model_copy(update={
+        "signal": Signal.WAIT,
+        "agreement_status": "BLOCKED_BY_ACTIONABILITY_INTERLOCK",
+        "agreement_details": list(final.agreement_details) + [
+            "Actionability interlock withheld trade permission; model forecast retained."
+        ],
+        "rationale": (
+            f"Trade action WAIT: {reason}. Directional forecast remains "
+            f"{direction.value} with model probabilities "
+            f"{final.up_probability:.3f}/{final.down_probability:.3f}."
+        ),
+    })
+
 class PredictorOrchestrator:
     def __init__(self, hub: MarketDataHub, ledger: PredictionLedger):
         self.hub = hub
@@ -852,17 +869,8 @@ class PredictorOrchestrator:
         elif ev.brti_conflict and not final.benchmark_override:
             interlock_reason = "spot and official BRTI disagree across the strike without strict settlement consensus"
         if interlock_reason:
-            # Block the trade/action verdict only. Preserve the model's
-            # directional forecast and probabilities so early checkpoints,
-            # forecast display, and settlement scoring still know the side.
-            final = final.model_copy(update={
-                "signal": Signal.WAIT,
-                "agreement_status": "BLOCKED_BY_ACTIONABILITY_INTERLOCK",
-                "agreement_details": list(final.agreement_details) + [
-                    "Independent orchestrator interlock withheld the directional verdict."
-                ],
-                "rationale": f"Trade action WAIT: {interlock_reason}. Directional forecast remains {final.directional_signal.value} with model probabilities {final.up_probability:.3f}/{final.down_probability:.3f}.",
-            })
+            # Preserve the forecast; block only the trade/action verdict.
+            final = _apply_actionability_interlock(final, interlock_reason)
 
         # Stability is an observational/display layer only. Preserve the
         # qualified model verdict, calibrated probabilities, checkpoint inputs,
