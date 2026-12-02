@@ -398,7 +398,7 @@ def test_checkpoint_scoreboard_requires_verified_settlement_and_upgrades_proxy_g
         rationale="immutable checkpoint for settlement-grade test",
     )
 
-    # A proxy outcome must not count as official forecast performance.
+    # Proxy grading is visible in the ledger but excluded from official metrics.
     ledger.settle_contract(
         ticker, settlement_price=90020.0,
         official_result="UP", settlement_source="SPOT_CLOSE_PROXY",
