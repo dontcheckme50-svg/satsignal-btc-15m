@@ -11,6 +11,7 @@ from app.models import DashboardSnapshot
 from app.orchestrator import PredictorOrchestrator
 from app.win_radar_backtest import evaluate_settlement_win_radar
 from app.engine_observation_backtest import evaluate_engine_observations
+from app.predictive_model_backtest import evaluate_predictive_model
 
 hub = MarketDataHub()
 ledger = PredictionLedger()
@@ -187,6 +188,13 @@ async def get_engine_observation_backtest():
     """Read-only historical scoring of persisted engine observations."""
     rows = await asyncio.to_thread(ledger.get_engine_observation_backtest_rows)
     return evaluate_engine_observations(rows)
+
+
+@app.get("/api/engines/predictive-backtest")
+async def get_predictive_model_backtest():
+    """Research-only supervised walk-forward evaluation; never changes live decisions."""
+    rows = await asyncio.to_thread(ledger.get_engine_observation_backtest_rows)
+    return evaluate_predictive_model(rows)
 
 
 @app.get("/api/radar/win-probability/history")

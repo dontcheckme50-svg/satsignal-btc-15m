@@ -483,8 +483,8 @@ class PredictorOrchestrator:
     async def reconcile_unsettled_contracts(self, current_ticker: str, fallback_price: Optional[float] = None) -> None:
         # fallback_price is retained for call compatibility only. A later live spot
         # price must never be attributed to an already-closed contract.
-        # Keep reconciliation bounded so a historical backlog cannot stall the
-        # prediction loop for dozens of sequential HTTP timeouts.
+        # Process a larger bounded batch so a historical backlog can clear
+        # promptly, while limiting concurrent requests to protect the live loop.
         pending = [
             ticker for ticker in self.ledger.get_unsettled_contract_tickers()
             if ticker != current_ticker
@@ -497,10 +497,10 @@ class PredictorOrchestrator:
             start_index = (pending.index(self._settlement_cursor_ticker) + 1) % len(pending)
         batch = [
             pending[(start_index + offset) % len(pending)]
-            for offset in range(min(5, len(pending)))
+            for offset in range(min(10, len(pending)))
         ]
         self._settlement_cursor_ticker = batch[-1]
-        semaphore = asyncio.Semaphore(3)
+        semaphore = asyncio.Semaphore(5)
 
         async def verify(ticker: str):
             async with semaphore:
