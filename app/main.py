@@ -390,8 +390,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="card">
       <h3>Final Decision (Engine E) <span id="ws-status" style="color:var(--wait)">CONNECTING</span></h3>
       <div style="display:flex;align-items:center;justify-content:space-between;"><span id="final-badge" class="badge sig-WAIT">WAIT</span><span class="big-val" id="final-conf">50.0%</span></div>
-      <div class="bar-wrap" style="margin-top:12px;"><div class="bar-label"><span style="color:var(--up)">UP Probability</span><span id="up-prob">50.0%</span></div><div class="bar-track"><div id="up-bar" class="bar-fill-up" style="width:50%"></div></div></div>
-      <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">DOWN Probability</span><span id="down-prob">50.0%</span></div><div class="bar-track"><div id="down-bar" class="bar-fill-down" style="width:50%"></div></div></div>
+      <div class="bar-wrap" style="margin-top:12px;"><div class="bar-label"><span style="color:var(--up)">Smoothed UP Probability</span><span id="up-prob">50.0%</span></div><div class="bar-track"><div id="up-bar" class="bar-fill-up" style="width:50%"></div></div></div>
+      <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">Smoothed DOWN Probability</span><span id="down-prob">50.0%</span></div><div class="bar-track"><div id="down-bar" class="bar-fill-down" style="width:50%"></div></div></div>
       <div class="kv"><span>Qualified Forecast Direction</span><span id="directional-signal">WAIT</span></div>
       <div class="rationale" id="final-rationale">Awaiting initial live market ticks...</div>
     </div>
@@ -655,7 +655,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("up-prob").textContent = `${upP}%`; document.getElementById("down-prob").textContent = `${dnP}%`;
     document.getElementById("up-bar").style.width = `${upP}%`; document.getElementById("down-bar").style.width = `${dnP}%`;
     const directionalSignal = d.final.directional_signal || d.final.signal;
-    document.getElementById("directional-signal").textContent = `${directionalSignal} · ${d.final.confidence.toFixed(1)}% model; ${d.final.signal} action`;
+    document.getElementById("directional-signal").textContent = `${directionalSignal} · ${d.final.confidence.toFixed(1)}% smoothed; ${d.final.signal} action · ${d.final.stability_status || "STABILITY_PENDING"}`;
     document.getElementById("final-rationale").textContent = d.final.rationale;
     document.getElementById("live-price").textContent = fmtUSD(d.evidence.live_price);
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);
