@@ -56,6 +56,13 @@ def _normalise_observation(raw: dict) -> dict | None:
             return None
     if not isinstance(payload, dict):
         return None
+    # Never score test lifecycle observations as real-market evidence, even
+    # if an erroneous settlement marker says the row is verified.
+    final_snapshot = payload.get("final") or {}
+    if isinstance(final_snapshot, dict) and str(
+        final_snapshot.get("agreement_status") or ""
+    ).strip().upper() in {"TEST", "SIMULATION", "DRY_RUN"}:
+        return None
     contract = payload.get("contract") or {}
     if not isinstance(contract, dict):
         return None
