@@ -637,6 +637,7 @@ def _early_candidate_observation(ticker="KXBTC15M-EARLY-CANDIDATE", radar_leader
         },
     })
     row["payload"]["radar_leadership"] = {
+        "status": "READY",
         "provisional_leader": radar_leader,
         "provisional_quality": 0.80,
     }
@@ -681,3 +682,13 @@ def test_adaptive_early_candidate_rejects_stale_family_snapshot():
 
     assert candidate["adaptive_candidate"]["directional_calls"] == 0
 
+
+
+
+def test_adaptive_early_candidate_rejects_unready_radar_status():
+    row = _early_candidate_observation()
+    row["payload"]["radar_leadership"]["status"] = "WARMING"
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
