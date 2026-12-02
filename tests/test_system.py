@@ -3161,4 +3161,3 @@ async def test_settlement_lookup_diagnostics_explain_non_final_market(monkeypatc
     assert diagnostics["last_market_status"] == "determined"
     assert diagnostics["last_market_result"] == "yes"
     assert diagnostics["last_reason"] == "MARKET_NOT_FINAL"
-
