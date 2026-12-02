@@ -496,7 +496,7 @@ def test_price_only_settlement_without_contract_strike_leaves_trade_open(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "response_ticker,expected",
+    "response_ticker,status,expected",
     [
         ("KXBTC15M-REQUESTED", ("UP", None)),
         ("KXBTC15M-DIFFERENT", None),
