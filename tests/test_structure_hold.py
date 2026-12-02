@@ -4,6 +4,7 @@ from app.engines import EarlyPredictionEngine
 from app.models import (
     AbsorptionReversalReport,
     ContractInfo,
+    EvidenceFamilySnapshot,
     EvidenceMetrics,
     RadarLeadershipReport,
     Signal,
@@ -130,6 +131,46 @@ def test_structure_hold_can_qualify_early_engine_without_late_flow_sample():
     )
     assert report.active_window
     assert report.signal == Signal.UP
+    assert report.confidence > 55.0
+
+
+def test_family_based_early_engine_uses_qualified_structure_before_flow_is_strong():
+    evaluated_at = 1300.0
+    family = EvidenceFamilySnapshot(
+        contract_ticker="KXBTC15M-STRUCTURE",
+        evaluated_at=evaluated_at,
+        age_seconds=0.0,
+        horizon_seconds=60.0,
+        score=0.0,
+        signal=Signal.WAIT,
+        quality=0.70,
+        source="test",
+        independence_group="test",
+        components=[],
+    )
+    ev = EvidenceMetrics.model_construct(
+        trade_delta_60s=0.0, buying_pressure_pct=50.0, selling_pressure_pct=50.0,
+        flow_sample_quality=0.0, momentum_score=0.0, structure_bias="NEUTRAL",
+        orderbook_imbalance=0.0, momentum_30s_available=False,
+        evidence_families={
+            "aggressive_flow": family,
+            "passive_liquidity": family,
+            "price_response": family,
+        },
+    )
+    weakness = WeaknessReport.model_construct(
+        momentum_fading=False, weakness_score=0.0, feed_degraded=False,
+        absorption_bias_score=0.0,
+        family_quality={"aggressive_flow": 0.70, "passive_liquidity": 0.70, "price_response": 0.70},
+    )
+    structure = StructureHoldReport(
+        status="READY", state="LOSING_UP", signal=Signal.DOWN,
+        score=-0.60, quality=0.80,
+    )
+    report = EarlyPredictionEngine().analyze(
+        ev, weakness, _contract(), structure_hold=structure
+    )
+    assert report.signal == Signal.DOWN
     assert report.confidence > 55.0
 
 
