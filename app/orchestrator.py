@@ -762,7 +762,7 @@ class PredictorOrchestrator:
         # Engine F is a separate scoring model on the same validated market
         # inputs, not an independent exchange feed. It can vote only when the
         # complete, fresh official input contract is satisfied.
-        structure_model_active = bool(structure_hold.quality > 0.0)
+        structure_model_active = bool(structure_hold.status == "READY" and structure_hold.quality >= 0.55 and structure_hold.signal in (Signal.UP, Signal.DOWN))
         forecast_calibration = self.ledger.get_forecast_calibration()
         decision_weights = self.ledger.get_engine_weights()
         if structure_model_active:
@@ -780,8 +780,8 @@ class PredictorOrchestrator:
             inputs_fresh=engine_inputs_fresh,
             calibration=forecast_calibration,
             research_inputs_fresh=research_inputs_fresh,
-            structure_score=structure_hold.score,
-            structure_quality=structure_hold.quality,
+            structure_score=structure_hold.score if structure_model_active else 0.0,
+            structure_quality=structure_hold.quality if structure_model_active else 0.0,
         )
         final = self.final_engine.decide(
             ev, weakness, regime, early, new_contract,
