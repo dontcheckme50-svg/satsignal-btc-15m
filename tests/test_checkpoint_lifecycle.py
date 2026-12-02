@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
-from app.models import ContractInfo, Signal
-from app.orchestrator import PredictorOrchestrator
+from app.models import ContractInfo, FinalDecisionReport, Signal
+from app.orchestrator import PredictorOrchestrator, _apply_actionability_interlock
 
 
 class FakeLedger:
@@ -127,6 +127,55 @@ def test_checkpoint_locks_qualified_forecast_even_when_actionability_waits():
 
     rows = {kind: row for (_ticker, kind), row in orchestrator.ledger.rows.items()}
     assert rows["PRIMARY_10M"]["signal"] == "UP"
-    assert rows["PRIMARY_10M"]["status"] == "LOCKED_CONFLICT"
+    assert rows["PRIMARY_10M"]["status"] == "LOCKED"
     assert rows["CONFIRM_7M"]["signal"] == "UP"
-    assert rows["CONFIRM_7M"]["status"] == "CONFIRMED_CONFLICT"
+    assert rows["CONFIRM_7M"]["status"] == "CONFIRMED"
+
+
+def test_checkpoint_uses_official_win_radar_when_model_direction_is_wait():
+    orchestrator = _orchestrator()
+    contract = _contract(600.0)
+    final = FakeFinal(Signal.WAIT, directional_signal=Signal.WAIT)
+    settlement_radar = SimpleNamespace(
+        status="READY",
+        signal=Signal.UP,
+        confidence=64.0,
+        up_probability=0.57,
+        down_probability=0.43,
+        rationale="Official BRTI probability favors UP.",
+    )
+
+    orchestrator._update_checkpoint_lifecycle(
+        contract, final, _radar(), _evidence(), 1000.0, True,
+        settlement_win_radar=settlement_radar,
+    )
+
+    primary = orchestrator.ledger.rows[(contract.ticker, "PRIMARY_10M")]
+    assert primary["signal"] == "UP"
+    assert primary["confidence"] == 64.0
+    assert primary["up_prob"] == 0.57
+    assert primary["down_prob"] == 0.43
+    assert primary["status"] == "LOCKED"
+
+
+def test_actionability_interlock_preserves_early_direction_and_probabilities():
+    final = FinalDecisionReport(
+        signal=Signal.UP,
+        directional_signal=Signal.UP,
+        confidence=68.0,
+        up_probability=0.63,
+        down_probability=0.37,
+        agreement_status="STRONG_CONSENSUS",
+        agreement_details=["model evidence agrees"],
+        rationale="model forecast UP",
+    )
+
+    blocked = _apply_actionability_interlock(final, "spot/BRTI disagreement")
+
+    assert blocked.signal == Signal.WAIT
+    assert blocked.directional_signal == Signal.UP
+    assert blocked.confidence == 68.0
+    assert blocked.up_probability == 0.63
+    assert blocked.down_probability == 0.37
+    assert blocked.agreement_status == "BLOCKED_BY_ACTIONABILITY_INTERLOCK"
+    assert "Directional forecast remains UP" in blocked.rationale
