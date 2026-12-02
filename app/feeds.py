@@ -988,88 +988,119 @@ class MarketDataHub:
                 )
                 await asyncio.sleep(1.5)
 
+    @staticmethod
+    def _binance_ws_endpoint_candidates(url: str) -> list:
+        """Return Binance's documented TLS endpoints in preferred order."""
+        candidates = [url]
+        if "stream.binance.com:443/" in url:
+            candidates.append(url.replace("stream.binance.com:443/", "stream.binance.com:9443/", 1))
+        elif "stream.binance.com:9443/" in url:
+            candidates.append(url.replace("stream.binance.com:9443/", "stream.binance.com:443/", 1))
+        return list(dict.fromkeys(candidates))
+
     async def _run_binance_ws(self) -> None:
-        async with websockets.connect(settings.binance_ws_url, ping_interval=20, open_timeout=8) as ws:
-            self.mark_trade_stream_connected("BINANCE_SPOT")
-            loop = asyncio.get_running_loop()
-            last_valid_trade_mono = loop.time()
-            silence_limit = max(1.0, float(settings.stale_feed_threshold_sec))
+        # Binance documents both 443 and 9443. If one connection is accepted
+        # but stays silent, try the alternate official endpoint before marking
+        # the primary feed failed and entering the longer source cooldown.
+        endpoints = self._binance_ws_endpoint_candidates(settings.binance_ws_url)
+        for endpoint_index, endpoint in enumerate(endpoints):
             try:
-                while self._running:
-                    try:
-                        raw = await asyncio.wait_for(
-                            ws.recv(), timeout=silence_limit
-                        )
-                    except asyncio.TimeoutError as exc:
-                        raise RuntimeError(
-                            "Binance WebSocket produced no frames before the feed-silence deadline"
-                        ) from exc
-                    if raw is None:
-                        raise RuntimeError("Binance WebSocket closed")
-                    payload = json.loads(raw)
-                    if not isinstance(payload, dict):
-                        raise RuntimeError(
-                            f"Binance returned a non-object frame: {type(payload).__name__}"
-                        )
-                    stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
-                    self._update_spot_diagnostics(
-                        binance_frames_received=self._spot_diagnostics_snapshot().get("binance_frames_received", 0) + 1,
-                        binance_last_frame_type=data.get("e") if isinstance(data, dict) else None,
-                        binance_last_stream=stream or None,
-                        binance_last_payload_keys=sorted(data.keys()) if isinstance(data, dict) else [],
-                    )
-                    if not stream or not isinstance(data, dict):
-                        raise RuntimeError(
-                            f"Binance frame missing combined-stream fields (stream={stream!r}, data_type={type(data).__name__})"
-                        )
-                    if "aggTrade" in stream:
-                        trade = self._parse_binance_agg_trade(data, now)
-                        if trade is None:
-                            self.mark_trade_stream_incomplete("BINANCE_SPOT")
-                            with self._spot_diagnostics_lock:
-                                self._spot_diagnostics["binance_rejected_trade_count"] = (
-                                    self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
-                                )
-                        else:
-                            trade_ts, price, qty, buyer_is_maker = trade
-                            self.observe_binance_aggregate_trade_id(data.get("a"), trade_ts)
-                            accepted = self.ingest_trade(
-                                trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT"
+            async with websockets.connect(endpoint, ping_interval=20, open_timeout=8) as ws:
+                self.mark_trade_stream_connected("BINANCE_SPOT")
+                loop = asyncio.get_running_loop()
+                last_valid_trade_mono = loop.time()
+                silence_limit = max(1.0, float(settings.stale_feed_threshold_sec))
+                try:
+                    while self._running:
+                        try:
+                            raw = await asyncio.wait_for(
+                                ws.recv(), timeout=silence_limit
                             )
-                            if accepted:
-                                last_valid_trade_mono = loop.time()
-                                self._update_spot_diagnostics(last_valid_binance_trade_ts=trade_ts)
-                            else:
+                        except asyncio.TimeoutError as exc:
+                            raise RuntimeError(
+                                "Binance WebSocket produced no frames before the feed-silence deadline"
+                            ) from exc
+                        if raw is None:
+                            raise RuntimeError("Binance WebSocket closed")
+                        payload = json.loads(raw)
+                        if not isinstance(payload, dict):
+                            raise RuntimeError(
+                                f"Binance returned a non-object frame: {type(payload).__name__}"
+                            )
+                        stream, data, now = payload.get("stream", ""), payload.get("data", {}), time.time()
+                        self._update_spot_diagnostics(
+                            binance_frames_received=self._spot_diagnostics_snapshot().get("binance_frames_received", 0) + 1,
+                            binance_last_frame_type=data.get("e") if isinstance(data, dict) else None,
+                            binance_last_stream=stream or None,
+                            binance_last_payload_keys=sorted(data.keys()) if isinstance(data, dict) else [],
+                        )
+                        if not stream or not isinstance(data, dict):
+                            raise RuntimeError(
+                                f"Binance frame missing combined-stream fields (stream={stream!r}, data_type={type(data).__name__})"
+                            )
+                        if "aggTrade" in stream:
+                            trade = self._parse_binance_agg_trade(data, now)
+                            if trade is None:
                                 self.mark_trade_stream_incomplete("BINANCE_SPOT")
                                 with self._spot_diagnostics_lock:
                                     self._spot_diagnostics["binance_rejected_trade_count"] = (
                                         self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
                                     )
-                    elif "depth20" in stream:
-                        book = self._parse_binance_depth(data, received_at=now)
-                        if book is not None:
-                            book_ts, bids, asks = book
-                            if self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT"):
-                                self._update_spot_diagnostics(
-                                    binance_book_bid_levels=len(bids),
-                                    binance_book_ask_levels=len(asks),
-                                    last_valid_binance_book_ts=book_ts,
+                            else:
+                                trade_ts, price, qty, buyer_is_maker = trade
+                                self.observe_binance_aggregate_trade_id(data.get("a"), trade_ts)
+                                accepted = self.ingest_trade(
+                                    trade_ts, price, qty, buyer_is_maker, "BINANCE_SPOT"
                                 )
-
-                    # A depth-only connection is not a healthy primary spot
-                    # feed. If the book is still moving but valid aggregate
-                    # trades stop arriving, close this socket so the existing
-                    # Coinbase fallback can take over instead of leaving the
-                    # displayed spot price stale indefinitely.
-                    trade_silence = loop.time() - last_valid_trade_mono
-                    if trade_silence > silence_limit:
-                        self.mark_trade_stream_incomplete("BINANCE_SPOT")
-                        raise RuntimeError(
-                            "Binance aggregate-trade stream is silent/stale "
-                            f"({trade_silence:.2f}s without a valid trade)"
-                        )
-            finally:
-                self.mark_trade_stream_disconnected("BINANCE_SPOT")
+                                if accepted:
+                                    last_valid_trade_mono = loop.time()
+                                    self._update_spot_diagnostics(last_valid_binance_trade_ts=trade_ts)
+                                else:
+                                    self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                                    with self._spot_diagnostics_lock:
+                                        self._spot_diagnostics["binance_rejected_trade_count"] = (
+                                            self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
+                                        )
+                        elif "depth20" in stream:
+                            book = self._parse_binance_depth(data, received_at=now)
+                            if book is not None:
+                                book_ts, bids, asks = book
+                                if self.ingest_book(book_ts, bids, asks, "BINANCE_SPOT"):
+                                    self._update_spot_diagnostics(
+                                        binance_book_bid_levels=len(bids),
+                                        binance_book_ask_levels=len(asks),
+                                        last_valid_binance_book_ts=book_ts,
+                                    )
+    
+                        # A depth-only connection is not a healthy primary spot
+                        # feed. If the book is still moving but valid aggregate
+                        # trades stop arriving, close this socket so the existing
+                        # Coinbase fallback can take over instead of leaving the
+                        # displayed spot price stale indefinitely.
+                        trade_silence = loop.time() - last_valid_trade_mono
+                        if trade_silence > silence_limit:
+                            self.mark_trade_stream_incomplete("BINANCE_SPOT")
+                            raise RuntimeError(
+                                "Binance aggregate-trade stream is silent/stale "
+                                f"({trade_silence:.2f}s without a valid trade)"
+                            )
+                finally:
+                    self.mark_trade_stream_disconnected("BINANCE_SPOT")
+    
+    
+            except Exception as exc:
+                is_connection_failure = isinstance(
+                    exc,
+                    (OSError, asyncio.TimeoutError, websockets.exceptions.WebSocketException),
+                )
+                is_silent_stream = "no frames before the feed-silence deadline" in str(exc)
+                if endpoint_index + 1 < len(endpoints) and (is_connection_failure or is_silent_stream):
+                    logger.warning(
+                        "Binance endpoint %s failed (%s); trying documented alternate endpoint %s",
+                        endpoint, type(exc).__name__, endpoints[endpoint_index + 1],
+                    )
+                    continue
+                raise
 
     @staticmethod
     def _coinbase_acknowledged_channels(message: dict) -> set:
