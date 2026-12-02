@@ -152,7 +152,10 @@ def test_win_radar_reports_most_likely_side_even_when_probability_edge_is_small(
 
 
 def test_win_radar_keeps_direction_when_evidence_quality_is_low():
-    sparse_history = [(float(ts), 100500.0 + (ts - 1590) * 0.15) for ts in range(1590, 1601)]
+    sparse_history = [
+        (1590.0 + (i * 10.0 / 11.0), 100500.0 + (i * 10.0 / 11.0) * 0.15)
+        for i in range(12)
+    ]
     report = SettlementWinRadarEngine().analyze(
         now=1600.0,
         contract=_contract(),
