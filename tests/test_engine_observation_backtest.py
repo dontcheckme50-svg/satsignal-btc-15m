@@ -602,3 +602,82 @@ def test_official_brti_radar_milestone_requires_persisted_freshness_gate():
 
     assert contract["first_official_brti_radar_ready"]["seconds_remaining"] == 400.0
     assert diagnostics["milestones"]["first_official_brti_radar_ready"]["contracts"] == 1
+
+
+def _early_candidate_observation(ticker="KXBTC15M-EARLY-CANDIDATE", radar_leader="UP"):
+    row = _observation(
+        ticker, 200.0, 1000.0, 800.0,
+        outcome="UP", final_signal="WAIT", forecast_model="WAIT",
+    )
+    row["payload"]["early"] = {"signal": "WAIT", "up_prob": 0.5}
+    row["payload"]["evidence"].update({
+        "momentum_30s_available": False,
+        "evidence_families": {
+            "aggressive_flow": {
+                "contract_ticker": ticker, "evaluated_at": 200.0,
+                "age_seconds": 1.0, "score": 1.0, "quality": 0.40,
+            },
+            "price_response": {
+                "contract_ticker": ticker, "evaluated_at": 200.0,
+                "age_seconds": 1.0, "score": 1.0, "quality": 0.80,
+            },
+            "passive_liquidity": {
+                "contract_ticker": ticker, "evaluated_at": 200.0,
+                "age_seconds": 1.0, "score": 0.10, "quality": 0.60,
+            },
+        },
+    })
+    row["payload"]["weakness"].update({
+        "weakness_score": 0.0,
+        "feed_degraded": False,
+        "family_quality": {
+            "aggressive_flow": 0.40,
+            "price_response": 0.80,
+            "passive_liquidity": 0.60,
+        },
+    })
+    row["payload"]["radar_leadership"] = {
+        "provisional_leader": radar_leader,
+        "provisional_quality": 0.80,
+    }
+    return row
+
+
+def test_adaptive_early_candidate_uses_qualified_15s_leadership_without_30s_momentum():
+    row = _early_candidate_observation()
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["research_only"] is True
+    assert candidate["live_engine_changed"] is False
+    assert candidate["baseline_early"]["directional_calls"] == 0
+    assert candidate["adaptive_candidate"]["directional_calls"] == 1
+    assert candidate["adaptive_candidate"]["calls"][0]["signal"] == "UP"
+    assert candidate["adaptive_candidate"]["calls"][0]["path"] == "15S_LEADERSHIP_CONFIRMED"
+
+
+def test_adaptive_early_candidate_rejects_opposing_15s_leadership():
+    row = _early_candidate_observation(radar_leader="DOWN")
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+
+def test_adaptive_early_candidate_rejects_degraded_feed_even_with_radar_agreement():
+    row = _early_candidate_observation()
+    row["payload"]["weakness"]["feed_degraded"] = True
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+
+def test_adaptive_early_candidate_rejects_stale_family_snapshot():
+    row = _early_candidate_observation()
+    row["payload"]["evidence"]["evidence_families"]["aggressive_flow"]["age_seconds"] = 61.0
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
