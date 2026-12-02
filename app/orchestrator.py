@@ -1217,7 +1217,7 @@ class PredictorOrchestrator:
             "last_cycle_success_ts": self.last_cycle_success_ts,
             "last_cycle_age_seconds": cycle_age,
             "last_cycle_duration_seconds": self.last_cycle_duration_sec,
-            "cycle_stage_durations_ms": dict(self.last_cycle_stage_durations_ms),
+            "cycle_stage_durations_ms": dict(getattr(self, "last_cycle_stage_durations_ms", {}) or {}),
             "radar_absorption_duration_ms": getattr(self, "last_radar_absorption_duration_ms", None),
             "radar_leadership_duration_ms": getattr(self, "last_radar_leadership_duration_ms", None),
             "radar_absorption_errors": getattr(self, "radar_absorption_errors", 0),
