@@ -56,12 +56,23 @@ def _decide(radar=None, structure_hold=None):
 
 
 def test_qualified_radar_control_adjusts_settlement_probability_without_extra_vote():
-    baseline = _decide()
-    aligned = _decide(RadarLeadershipReport(
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    # Keep the baseline away from the probability clamp so the small,
+    # quality-weighted control adjustment is observable in both directions.
+    evidence = evidence.model_copy(update={"strike_z_score": 0.10, "raw_score": 0.0})
+
+    def decide(radar=None):
+        return FinalDecisionEngine().decide(
+            evidence, weakness, regime, early, contract, {"evidence": 1.0},
+            forecast=forecast, inputs_fresh=True, radar_leadership=radar,
+        )
+
+    baseline = decide()
+    aligned = decide(RadarLeadershipReport(
         status="READY", effective_control=Signal.UP, control_margin=40.0,
         evidence_quality=0.90, reversal_confirmed=False,
     ))
-    opposing = _decide(RadarLeadershipReport(
+    opposing = decide(RadarLeadershipReport(
         status="READY", effective_control=Signal.DOWN, control_margin=-40.0,
         evidence_quality=0.90, reversal_confirmed=False,
     ))
