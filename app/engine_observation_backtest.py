@@ -999,7 +999,7 @@ def _score_early_intelligence_candidate(rows: list[dict]) -> dict:
         "description": (
             "Tests a narrowly scoped early-gate hypothesis: when the normal 30s momentum/flow "
             "gate is not mature, permit an otherwise-qualified family score only if the separate "
-            "15s radar provisional leader independently agrees at adequate quality. Existing "
+            "15s radar provisional leader corroborates the same direction at adequate quality. Existing "
             "scores and weights are unchanged; no live prediction or lock is affected."
         ),
         **output,
