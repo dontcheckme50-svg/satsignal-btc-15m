@@ -89,8 +89,26 @@ class PredictorOrchestrator:
             self._settlement_reconcile_diagnostics.update(values)
 
     def _settlement_reconcile_diagnostics_snapshot(self) -> dict:
-        with self._state_lock:
-            return dict(self._settlement_reconcile_diagnostics)
+        defaults = {
+            "queue_size_before_batch": 0,
+            "queue_size_estimate_after_batch": 0,
+            "batch_size": 0,
+            "verified_last_batch": 0,
+            "pending_last_batch": 0,
+            "last_batch_started_ts": None,
+            "last_batch_completed_ts": None,
+            "last_cursor_ticker": None,
+            "total_attempts": 0,
+            "total_verified": 0,
+        }
+        diagnostics = getattr(self, "_settlement_reconcile_diagnostics", None)
+        if diagnostics is None:
+            return defaults
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            return dict(diagnostics)
+        with lock:
+            return dict(diagnostics)
 
     def _reset_directional_lock_candidate(self) -> None:
         self._directional_lock_candidate_ticker = None
