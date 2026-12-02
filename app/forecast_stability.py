@@ -22,9 +22,9 @@ class StabilitySnapshot:
 class ForecastStabilityFilter:
     """EWMA + directional hysteresis; time-based, not tick-count-based."""
 
-    SMOOTHING_TAU_SECONDS = 8.0
+    SMOOTHING_TAU_SECONDS = 6.0
     INITIAL_CONFIRM_SECONDS = 5.0
-    REVERSAL_CONFIRM_SECONDS = 8.0
+    REVERSAL_CONFIRM_SECONDS = 6.0
     NEUTRAL_RELEASE_SECONDS = 20.0
     RESET_GAP_SECONDS = 30.0
     INITIAL_ENTRY_UP = 0.58
