@@ -692,3 +692,22 @@ def test_adaptive_early_candidate_rejects_unready_radar_status():
     candidate = report["early_intelligence_candidate_diagnostics"]["train"]
 
     assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+
+
+def test_adaptive_early_candidate_fails_closed_when_feed_health_is_missing():
+    row = _early_candidate_observation()
+    del row["payload"]["weakness"]["feed_degraded"]
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
+
+
+def test_adaptive_early_candidate_fails_closed_when_weakness_snapshot_is_incomplete():
+    row = _early_candidate_observation()
+    del row["payload"]["weakness"]["weakness_score"]
+    report = evaluate_engine_observations([row])
+    candidate = report["early_intelligence_candidate_diagnostics"]["train"]
+
+    assert candidate["adaptive_candidate"]["directional_calls"] == 0
