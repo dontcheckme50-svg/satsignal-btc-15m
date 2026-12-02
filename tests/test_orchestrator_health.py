@@ -13,6 +13,8 @@ def _health_only_orchestrator():
     orchestrator.last_cycle_success_ts = None
     orchestrator.last_cycle_duration_sec = None
     orchestrator.last_cycle_stage_durations_ms = {}
+    orchestrator.last_cycle_post_stage_durations_ms = {}
+    orchestrator.last_cycle_loop_work_duration_sec = None
     orchestrator.last_cycle_error = None
     orchestrator.consecutive_cycle_errors = 0
     orchestrator.total_cycle_errors = 0
@@ -266,6 +268,10 @@ def test_health_exposes_cycle_stage_timings_without_affecting_health():
         "market_state_snapshot": 1.25,
         "evaluation_total": 8.5,
     }
+    orchestrator.last_cycle_post_stage_durations_ms = {
+        "dashboard_history_reads_and_publish": 12.0,
+    }
+    orchestrator.last_cycle_loop_work_duration_sec = 0.025
 
     health = orchestrator.get_runtime_health()
 
@@ -274,3 +280,7 @@ def test_health_exposes_cycle_stage_timings_without_affecting_health():
         "market_state_snapshot": 1.25,
         "evaluation_total": 8.5,
     }
+    assert health["cycle_post_stage_durations_ms"] == {
+        "dashboard_history_reads_and_publish": 12.0,
+    }
+    assert health["cycle_loop_work_duration_seconds"] == 0.025
