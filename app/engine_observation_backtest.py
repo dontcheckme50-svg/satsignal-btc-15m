@@ -97,6 +97,64 @@ def _normalise_observation(raw: dict) -> dict | None:
     }
 
 
+def _observation_rejection_reason(raw: dict) -> str:
+    """Return one stable, privacy-safe reason an observation is excluded."""
+    if not isinstance(raw, dict):
+        return "invalid_row"
+    ticker = str(raw.get("contract_ticker") or "")
+    if not ticker.startswith(OFFICIAL_TICKER_PREFIX):
+        return "non_official_contract_ticker"
+    if raw.get("settlement_source") != OFFICIAL_SETTLEMENT_SOURCE:
+        return "unverified_settlement_source"
+    if raw.get("settled") not in (1, True, "1", "true", "TRUE"):
+        return "not_marked_settled"
+    if str(raw.get("actual_outcome") or "").upper() not in ("UP", "DOWN"):
+        return "invalid_settlement_outcome"
+    if not all(_finite(raw.get(k)) for k in ("epoch_ts", "seconds_remaining")):
+        return "invalid_observation_timestamp"
+    epoch = float(raw["epoch_ts"])
+    remaining = float(raw["seconds_remaining"])
+    if epoch <= 0.0 or remaining < 0.0:
+        return "invalid_observation_time_range"
+    payload = raw.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return "malformed_payload_json"
+    if not isinstance(payload, dict):
+        return "missing_or_invalid_payload"
+    final_snapshot = payload.get("final") or {}
+    if isinstance(final_snapshot, dict) and str(
+        final_snapshot.get("agreement_status") or ""
+    ).strip().upper() in {"TEST", "SIMULATION", "DRY_RUN"}:
+        return "test_or_simulation_observation"
+    contract = payload.get("contract") or {}
+    if not isinstance(contract, dict):
+        return "missing_or_invalid_contract_metadata"
+    if contract.get("ticker") != ticker:
+        return "contract_ticker_mismatch"
+    if contract.get("is_official_kalshi") is not True:
+        return "contract_not_verified_official_kalshi"
+    if contract.get("strike_source") != "KALSHI_OFFICIAL":
+        return "non_official_strike_source"
+    if not _finite(contract.get("strike_price")):
+        return "missing_or_invalid_official_strike"
+    if not _finite(contract.get("close_timestamp")) or not _finite(contract.get("open_timestamp")):
+        return "missing_or_invalid_contract_window"
+    if _finite(raw.get("locked_strike_price")) and not math.isclose(
+        float(contract["strike_price"]), float(raw["locked_strike_price"]),
+        rel_tol=0.0, abs_tol=0.01,
+    ):
+        return "locked_strike_mismatch"
+    opened, closed = float(contract["open_timestamp"]), float(contract["close_timestamp"])
+    if not opened <= epoch < closed:
+        return "observation_outside_contract_window"
+    if abs((closed - epoch) - remaining) > 2.0:
+        return "remaining_time_mismatch"
+    return "accepted"
+
+
 def _model_snapshot(row: dict, model: str) -> dict | None:
     payload = row["payload"]
     if model == "evidence":
@@ -1049,10 +1107,12 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
     if not _finite(holdout_fraction) or not 0.0 < float(holdout_fraction) < 1.0:
         raise ValueError("holdout_fraction must be greater than 0 and less than 1")
     accepted, rejected = [], 0
+    rejection_reasons: dict[str, int] = defaultdict(int)
     for raw in rows:
         row = _normalise_observation(raw)
         if row is None:
             rejected += 1
+            rejection_reasons[_observation_rejection_reason(raw)] += 1
         else:
             accepted.append(row)
     by_contract: dict[str, list[dict]] = defaultdict(list)
@@ -1104,6 +1164,14 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
         "settlement_source": OFFICIAL_SETTLEMENT_SOURCE,
         "accepted_observations": len(accepted),
         "rejected_observations": rejected,
+        "rejection_diagnostics": {
+            "counts": dict(sorted(rejection_reasons.items())),
+            "accepted": len(accepted),
+            "rejected": rejected,
+            "total": len(accepted) + rejected,
+            "diagnostic_only": True,
+            "validation_rules_unchanged": True,
+        },
         "independent_contracts": len(contract_order),
         "split_status": split_status,
         "walk_forward_status": "READY" if walk_forward_folds else "INSUFFICIENT_CONTRACTS",
