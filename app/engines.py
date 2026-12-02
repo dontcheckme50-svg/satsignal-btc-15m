@@ -1193,7 +1193,7 @@ class ForecastEngine:
         if not research_inputs_fresh or not contract_valid:
             rationale = "WAIT: Engine F research inputs or official contract are not fresh."
         elif brti_probability_valid and research_inputs_fresh:
-            raw = (0.50 * z + 0.25 * (float(ev.raw_score) / 100.0) + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0)) + 0.15 * float(np.clip(structure_score, -1.0, 1.0)) * clamp_quality(structure_quality))
+            raw = (0.35 * z + 0.20 * (float(ev.raw_score) / 100.0) + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0)) + 0.35 * float(np.clip(structure_score, -1.0, 1.0)) * clamp_quality(structure_quality))
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
@@ -1501,28 +1501,48 @@ class FinalDecisionEngine:
                 0.60, regime.min_confidence_required / 100.0
             )
         )
-        decision_signal = ev.signal if core_agrees else (
-            benchmark_signal if benchmark_override else Signal.WAIT
+        # A qualified official-BRTI structure + Engine F agreement is a
+        # distinct early settlement path. It can resolve a spot/tape disagreement
+        # only when the calibrated final probability clears the same regime bar.
+        structure_direction_probability = (
+            up_prob if structure_signal == Signal.UP
+            else down_prob if structure_signal == Signal.DOWN
+            else 0.5
         )
-        # When the strict BRTI path is active, compare all other confirmed
-        # controls against the selected settlement direction, not against the
-        # conflicting spot/tape vote that this path is explicitly arbitrating.
-        if benchmark_override:
-            early_agrees = not early.active_window or early.signal == Signal.WAIT or early.signal == benchmark_signal
-            radar_agrees = not radar_confirmed or not opposes(radar_signal, benchmark_signal)
-            structure_agrees = not structure_confirmed or not opposes(structure_signal, benchmark_signal)
-            kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, benchmark_signal)
-            cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, benchmark_signal)
-            radar_conflict = radar_confirmed and opposes(radar_signal, benchmark_signal)
-            structure_conflict = structure_confirmed and opposes(structure_signal, benchmark_signal)
-            kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, benchmark_signal)
-            cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, benchmark_signal)
-        selected_direction = benchmark_signal if benchmark_override else ev.signal
+        structure_override = bool(
+            structure_confirmed
+            and forecast is not None
+            and forecast.research_mode == "OFFICIAL_BRTI"
+            and forecast.research_eligible
+            and forecast.confidence >= 60.0
+            and forecast_signal == structure_signal
+            and structure_direction_probability >= max(
+                0.60, regime.min_confidence_required / 100.0
+            )
+        )
+        decision_signal = ev.signal if core_agrees else (
+            benchmark_signal if benchmark_override else
+            structure_signal if structure_override else Signal.WAIT
+        )
+        # When either official-BRTI path resolves a spot/tape disagreement,
+        # compare all confirmed controls against that selected settlement side.
+        if benchmark_override or structure_override:
+            selected_control_direction = benchmark_signal if benchmark_override else structure_signal
+            early_agrees = not early.active_window or early.signal == Signal.WAIT or early.signal == selected_control_direction
+            radar_agrees = not radar_confirmed or not opposes(radar_signal, selected_control_direction)
+            structure_agrees = structure_override or not structure_confirmed or not opposes(structure_signal, selected_control_direction)
+            kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, selected_control_direction)
+            cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, selected_control_direction)
+            radar_conflict = radar_confirmed and opposes(radar_signal, selected_control_direction)
+            structure_conflict = structure_confirmed and not structure_override and opposes(structure_signal, selected_control_direction)
+            kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, selected_control_direction)
+            cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, selected_control_direction)
+        selected_direction = benchmark_signal if benchmark_override else structure_signal if structure_override else ev.signal
         # Evidence and Forecast are the independent core models. Confirmed
         # Radar, Kalshi, and cross-venue readings are safety controls; they can
         # withhold a direction but are not counted as independent core votes.
         has_opposing_votes = (
-            not benchmark_override and opposes(ev.signal, forecast_signal)
+            not (benchmark_override or structure_override) and opposes(ev.signal, forecast_signal)
         )
         control_conflicts = []
         if radar_conflict:
@@ -1540,7 +1560,7 @@ class FinalDecisionEngine:
             and early.signal != selected_direction
         )
         actionable_consensus = (
-            (core_agrees or benchmark_override)
+            (core_agrees or benchmark_override or structure_override)
             and not early_required_but_neutral
             and early_agrees and radar_agrees and structure_agrees
             and kalshi_market_agrees and cross_venue_agrees
@@ -1560,6 +1580,13 @@ class FinalDecisionEngine:
                 details = [
                     phrase + " independently agree: " + benchmark_signal.value + ".",
                     "Spot/tape direction differs across the strike; official BRTI remains the settlement reference.",
+                ]
+            elif structure_override and not core_agrees:
+                supporting = ["Engine F official-BRTI model", "Structure Hold/Failure"]
+                phrase = supporting[0] + " and " + supporting[1]
+                details = [
+                    phrase + " agree: " + structure_signal.value + ".",
+                    "Official BRTI higher-high/higher-low or lower-high/lower-low structure supports the selected settlement side.",
                 ]
             else:
                 if len(supporting) == 2:
@@ -1680,6 +1707,8 @@ class FinalDecisionEngine:
                 "Evidence and Engine F align using official BRTI."
                 if core_agrees else
                 f"UP ({confidence:.1f}% model probability): Engine F and the official-BRTI Settlement Radar agree; spot/tape divergence is disclosed."
+                if benchmark_override else
+                f"UP ({confidence:.1f}% model probability): Engine F and Structure Hold agree on official-BRTI price structure; spot/tape divergence is disclosed."
             )
         elif decision_signal == Signal.DOWN and down_prob > 0.5:
             final_sig = Signal.DOWN
@@ -1688,6 +1717,8 @@ class FinalDecisionEngine:
                 "Evidence and Engine F align using official BRTI."
                 if core_agrees else
                 f"DOWN ({confidence:.1f}% model probability): Engine F and the official-BRTI Settlement Radar agree; spot/tape divergence is disclosed."
+                if benchmark_override else
+                f"DOWN ({confidence:.1f}% model probability): Engine F and Structure Hold agree on official-BRTI price structure; spot/tape divergence is disclosed."
             )
         else:
             rationale = "WAIT: Consensus direction is not supported by the calibrated official-BRTI probability."
