@@ -12,6 +12,7 @@ def _health_only_orchestrator():
     orchestrator.last_cycle_started_ts = None
     orchestrator.last_cycle_success_ts = None
     orchestrator.last_cycle_duration_sec = None
+    orchestrator.last_cycle_stage_durations_ms = {}
     orchestrator.last_cycle_error = None
     orchestrator.consecutive_cycle_errors = 0
     orchestrator.total_cycle_errors = 0
@@ -254,3 +255,22 @@ def test_integrity_guard_warns_on_unverified_coinbase_without_misreporting_worke
     assert health["integrity_guard"]["status"] == "WARNING"
     assert "trade_stream_integrity" in issues
     assert "order_book_depth" in issues
+
+
+
+def test_health_exposes_cycle_stage_timings_without_affecting_health():
+    orchestrator = _health_only_orchestrator()
+    orchestrator.last_cycle_success_ts = time.time()
+    orchestrator.latest_snapshot = object()
+    orchestrator.last_cycle_stage_durations_ms = {
+        "market_state_snapshot": 1.25,
+        "evaluation_total": 8.5,
+    }
+
+    health = orchestrator.get_runtime_health()
+
+    assert health["health"] == "HEALTHY"
+    assert health["cycle_stage_durations_ms"] == {
+        "market_state_snapshot": 1.25,
+        "evaluation_total": 8.5,
+    }
