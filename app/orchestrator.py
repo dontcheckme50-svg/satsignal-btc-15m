@@ -497,10 +497,10 @@ class PredictorOrchestrator:
             start_index = (pending.index(self._settlement_cursor_ticker) + 1) % len(pending)
         batch = [
             pending[(start_index + offset) % len(pending)]
-            for offset in range(min(5, len(pending)))
+            for offset in range(min(10, len(pending)))
         ]
         self._settlement_cursor_ticker = batch[-1]
-        semaphore = asyncio.Semaphore(3)
+        semaphore = asyncio.Semaphore(5)
 
         async def verify(ticker: str):
             async with semaphore:
