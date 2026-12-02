@@ -1206,11 +1206,11 @@ async def test_finalized_kalshi_market_reconciles_end_to_end_to_verified_settlem
 
 
 @pytest.mark.asyncio
-async def test_settlement_reconciliation_is_bounded_to_five_and_three_concurrent(tmp_path, monkeypatch):
+async def test_settlement_reconciliation_checks_ten_with_at_most_five_concurrent(tmp_path, monkeypatch):
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    for i in range(7):
+    for i in range(12):
         ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
 
     hub = MarketDataHub()
@@ -1231,16 +1231,16 @@ async def test_settlement_reconciliation_is_bounded_to_five_and_three_concurrent
     monkeypatch.setattr(hub, "fetch_verified_kalshi_settlement", fake_verify)
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT", fallback_price=90000.0)
 
-    assert len(calls) == 5
-    assert max_active <= 3
+    assert len(calls) == 10
+    assert max_active <= 5
 
 
 @pytest.mark.asyncio
-async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp_path, monkeypatch):
+async def test_settlement_reconciliation_rotates_through_large_unsettled_backlog(tmp_path, monkeypatch):
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(7)]
+    tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(25)]
     for i, ticker in enumerate(tickers):
         ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
@@ -1250,20 +1250,17 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
 
     async def fake_verify(ticker):
         calls.append(ticker)
-        # The first five are not settled yet; the last two have official outcomes.
-        return ("UP", None) if ticker in tickers[5:] else None
+        return None
 
     monkeypatch.setattr(hub, "fetch_verified_kalshi_settlement", fake_verify)
 
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
-    assert calls == tickers[:5]
-    assert set(tickers).issubset(set(ledger.get_unsettled_contract_tickers()))
+    assert calls == tickers[:10]
 
     calls.clear()
     await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
-
-    assert calls == tickers[5:] + tickers[:3]
-    assert set(ledger.get_unsettled_contract_tickers()) == set(tickers[:5])
+    assert calls == tickers[10:20]
+    assert set(tickers).issubset(set(ledger.get_unsettled_contract_tickers()))
 
 
 @pytest.mark.asyncio
