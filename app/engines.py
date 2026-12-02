@@ -1530,8 +1530,8 @@ class FinalDecisionEngine:
             structure_confirmed
             and forecast is not None
             and forecast.research_mode == "OFFICIAL_BRTI"
-            and forecast.research_eligible
-            and forecast.confidence >= 60.0
+            and forecast.model_signal in (Signal.UP, Signal.DOWN)
+            and forecast.confidence >= 55.0
             and forecast_signal == structure_signal
             and structure_direction_probability >= max(
                 0.60, regime.min_confidence_required / 100.0
