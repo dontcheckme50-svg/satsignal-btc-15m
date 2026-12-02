@@ -176,3 +176,26 @@ def test_family_based_early_engine_uses_qualified_structure_before_flow_is_stron
 
 def test_early_engine_exposes_structure_hold_input():
     assert "structure_hold" in inspect.signature(EarlyPredictionEngine.analyze).parameters
+
+
+def test_unqualified_structure_does_not_force_early_direction():
+    ev = EvidenceMetrics.model_construct(
+        trade_delta_60s=0.0, buying_pressure_pct=50.0, selling_pressure_pct=50.0,
+        flow_sample_quality=0.0, momentum_score=0.0, structure_bias="NEUTRAL",
+        orderbook_imbalance=0.0, momentum_30s_available=False,
+        evidence_families={},
+    )
+    weakness = WeaknessReport.model_construct(
+        momentum_fading=False, weakness_score=0.0, feed_degraded=False,
+        absorption_bias_score=0.0, family_quality={},
+    )
+    # READY alone is insufficient: quality is below the structure gate.
+    structure = StructureHoldReport(
+        status="READY", state="HOLDING_UP", signal=Signal.UP,
+        score=1.0, quality=0.40,
+    )
+    report = EarlyPredictionEngine().analyze(
+        ev, weakness, _contract(), structure_hold=structure
+    )
+    assert report.signal == Signal.WAIT
+
