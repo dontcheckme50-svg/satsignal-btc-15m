@@ -791,7 +791,7 @@ class PredictionLedger:
                 """SELECT checkpoint_type,
                           COUNT(*) AS total,
                           SUM(CASE WHEN signal = 'WAIT' THEN 1 ELSE 0 END) AS passes,
-                          SUM(CASE WHEN settled = 0 AND signal IN ('UP','DOWN') THEN 1 ELSE 0 END) AS pending,
+                          SUM(CASE WHEN signal IN ('UP','DOWN') AND (settled = 0 OR settlement_source IS NULL OR settlement_source <> 'KALSHI_VERIFIED') THEN 1 ELSE 0 END) AS pending,
                           SUM(CASE WHEN settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
                                    AND won = 1 THEN 1 ELSE 0 END) AS wins,
                           SUM(CASE WHEN settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
