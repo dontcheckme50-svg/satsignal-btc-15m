@@ -204,6 +204,33 @@ class MarketDataHub:
             "coinbase_rejected_trade_count": 0,
         }
 
+        self._settlement_diagnostics_lock = RLock()
+        self._settlement_diagnostics = {
+            "attempts": 0,
+            "verified": 0,
+            "not_finalized": 0,
+            "http_errors": 0,
+            "ticker_mismatch": 0,
+            "malformed_payload": 0,
+            "timeouts": 0,
+            "exceptions": 0,
+            "last_attempt_ts": None,
+            "last_verified_ts": None,
+            "last_ticker": None,
+            "last_http_status": None,
+            "last_market_status": None,
+            "last_market_result": None,
+            "last_error": None,
+        }
+
+    def _update_settlement_diagnostics(self, **values) -> None:
+        with self._settlement_diagnostics_lock:
+            self._settlement_diagnostics.update(values)
+
+    def _settlement_diagnostics_snapshot(self) -> dict:
+        with self._settlement_diagnostics_lock:
+            return dict(self._settlement_diagnostics)
+
     def _update_spot_diagnostics(self, **values) -> None:
         with self._spot_diagnostics_lock:
             self._spot_diagnostics.update(values)
@@ -868,15 +895,100 @@ class MarketDataHub:
     async def fetch_verified_kalshi_settlement(self, ticker: str) -> Optional[Tuple[str, Optional[float]]]:
         if not ticker.startswith("KXBTC15M"):
             return None
+
+        self._update_settlement_diagnostics(
+            attempts=self._settlement_diagnostics_snapshot()["attempts"] + 1,
+            last_attempt_ts=time.time(),
+            last_ticker=ticker,
+            last_http_status=None,
+            last_market_status=None,
+            last_market_result=None,
+            last_error=None,
+        )
         url = f"{settings.kalshi_public_base_url}/markets/{ticker}"
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=6) as resp:
                     if resp.status != 200:
+                        diag = self._settlement_diagnostics_snapshot()
+                        self._update_settlement_diagnostics(
+                            http_errors=diag["http_errors"] + 1,
+                            last_http_status=int(resp.status),
+                            last_error=f"HTTP_{int(resp.status)}",
+                        )
                         return None
                     payload = await resp.json()
-                    return self._parse_verified_kalshi_settlement(payload, ticker)
-        except Exception:
+
+            if not isinstance(payload, dict):
+                diag = self._settlement_diagnostics_snapshot()
+                self._update_settlement_diagnostics(
+                    malformed_payload=diag["malformed_payload"] + 1,
+                    last_error="INVALID_RESPONSE_PAYLOAD",
+                )
+                return None
+
+            market = payload.get("market")
+            if not isinstance(market, dict):
+                diag = self._settlement_diagnostics_snapshot()
+                self._update_settlement_diagnostics(
+                    malformed_payload=diag["malformed_payload"] + 1,
+                    last_error="MISSING_MARKET_OBJECT",
+                )
+                return None
+
+            market_ticker = market.get("ticker")
+            market_status = market.get("status")
+            market_result = market.get("result")
+            self._update_settlement_diagnostics(
+                last_market_status=market_status,
+                last_market_result=market_result,
+            )
+            if market_ticker != ticker:
+                diag = self._settlement_diagnostics_snapshot()
+                self._update_settlement_diagnostics(
+                    ticker_mismatch=diag["ticker_mismatch"] + 1,
+                    last_error="MARKET_TICKER_MISMATCH",
+                )
+                return None
+
+            if market_status not in ("finalized", "settled") or market_result not in ("yes", "no"):
+                diag = self._settlement_diagnostics_snapshot()
+                self._update_settlement_diagnostics(
+                    not_finalized=diag["not_finalized"] + 1,
+                    last_error=f"NOT_FINALIZED:{market_status or 'missing'}:{market_result or 'missing'}",
+                )
+                return None
+
+            verified = self._parse_verified_kalshi_settlement(payload, ticker)
+            if verified is None:
+                diag = self._settlement_diagnostics_snapshot()
+                self._update_settlement_diagnostics(
+                    malformed_payload=diag["malformed_payload"] + 1,
+                    last_error="VERIFIED_RESPONSE_PARSE_REJECTED",
+                )
+                return None
+
+            diag = self._settlement_diagnostics_snapshot()
+            self._update_settlement_diagnostics(
+                verified=diag["verified"] + 1,
+                last_verified_ts=time.time(),
+                last_error=None,
+            )
+            return verified
+        except asyncio.TimeoutError:
+            diag = self._settlement_diagnostics_snapshot()
+            self._update_settlement_diagnostics(
+                timeouts=diag["timeouts"] + 1,
+                exceptions=diag["exceptions"] + 1,
+                last_error="TIMEOUT",
+            )
+            return None
+        except Exception as exc:
+            diag = self._settlement_diagnostics_snapshot()
+            self._update_settlement_diagnostics(
+                exceptions=diag["exceptions"] + 1,
+                last_error=type(exc).__name__,
+            )
             return None
 
     async def _spot_stream_loop(self) -> None:
