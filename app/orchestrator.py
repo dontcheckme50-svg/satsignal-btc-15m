@@ -133,30 +133,54 @@ class PredictorOrchestrator:
         )
         records = {row["checkpoint_type"]: row for row in existing_rows}
 
-        def forecast_direction() -> Signal:
-            # Prefer the qualified multi-evidence model direction. If it has no
-            # side, use the independent official-BRTI settlement probability as
-            # a directional fallback. Actionability WAIT must not erase either.
+        def model_probability_direction() -> Signal:
+            # A directional probability is still a forecast when Engine E
+            # abstains from trade actionability. Use its argmax as the most
+            # likely side, except for an exact/effectively exact tie.
+            try:
+                up_probability = float(final.up_probability)
+                down_probability = float(final.down_probability)
+            except (TypeError, ValueError, OverflowError):
+                return Signal.WAIT
+            if (
+                not math.isfinite(up_probability)
+                or not math.isfinite(down_probability)
+                or not 0.0 <= up_probability <= 1.0
+                or not 0.0 <= down_probability <= 1.0
+                or abs(up_probability - down_probability) <= 1e-9
+            ):
+                return Signal.WAIT
+            return Signal.UP if up_probability > down_probability else Signal.DOWN
+
+        def forecast_source() -> str:
             direction = getattr(final, "directional_signal", final.signal)
             if direction in (Signal.UP, Signal.DOWN):
-                return direction
+                return "MODEL_DIRECTION"
+            if model_probability_direction() in (Signal.UP, Signal.DOWN):
+                return "MODEL_PROBABILITY"
             if (
                 settlement_win_radar is not None
                 and settlement_win_radar.status == "READY"
                 and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
             ):
+                return "OFFICIAL_BRTI"
+            return "WAIT"
+
+        def forecast_direction() -> Signal:
+            source = forecast_source()
+            if source == "MODEL_DIRECTION":
+                return getattr(final, "directional_signal", final.signal)
+            if source == "MODEL_PROBABILITY":
+                return model_probability_direction()
+            if source == "OFFICIAL_BRTI":
                 return settlement_win_radar.signal
             return Signal.WAIT
 
         def forecast_metrics():
-            direction = getattr(final, "directional_signal", final.signal)
-            if direction in (Signal.UP, Signal.DOWN):
+            source = forecast_source()
+            if source in ("MODEL_DIRECTION", "MODEL_PROBABILITY"):
                 return final.confidence, final.up_probability, final.down_probability
-            if (
-                settlement_win_radar is not None
-                and settlement_win_radar.status == "READY"
-                and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
-            ):
+            if source == "OFFICIAL_BRTI":
                 return (
                     settlement_win_radar.confidence,
                     settlement_win_radar.up_probability,
@@ -165,10 +189,20 @@ class PredictorOrchestrator:
             return final.confidence, final.up_probability, final.down_probability
 
         def forecast_rationale() -> str:
-            direction = getattr(final, "directional_signal", final.signal)
-            if direction in (Signal.UP, Signal.DOWN):
+            source = forecast_source()
+            if source == "MODEL_DIRECTION":
                 return final.rationale
-            if settlement_win_radar is not None and settlement_win_radar.status == "READY":
+            if source == "MODEL_PROBABILITY":
+                direction = model_probability_direction()
+                probability = max(float(final.up_probability), float(final.down_probability))
+                edge_pp = max(0.0, (probability - 0.5) * 100.0)
+                return (
+                    f"Most likely settlement side from model probability: {direction.value} "
+                    f"at {probability * 100.0:.1f}% (edge {edge_pp:.1f} percentage "
+                    "points over 50%). Trade action remains separate and may still be WAIT. "
+                    f"{final.rationale}"
+                )
+            if source == "OFFICIAL_BRTI":
                 return settlement_win_radar.rationale
             return final.rationale
 
