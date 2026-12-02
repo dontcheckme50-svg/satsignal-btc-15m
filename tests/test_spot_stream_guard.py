@@ -10,6 +10,21 @@ import app.feeds as feeds_module
 from app.feeds import MarketDataHub
 
 
+def test_binance_endpoint_candidates_use_both_documented_ports():
+    primary_443 = "wss://stream.binance.com:443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
+    primary_9443 = "wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
+
+    assert MarketDataHub._binance_ws_endpoint_candidates(primary_443) == [
+        primary_443, primary_9443
+    ]
+    assert MarketDataHub._binance_ws_endpoint_candidates(primary_9443) == [
+        primary_9443, primary_443
+    ]
+    assert MarketDataHub._binance_ws_endpoint_candidates("wss://custom.example/feed") == [
+        "wss://custom.example/feed"
+    ]
+
+
 def test_coinbase_level2_snapshot_parser_keeps_real_book_depth():
     message = {
         "type": "snapshot",
@@ -89,15 +104,16 @@ def test_coinbase_fallback_requires_level2_matches_and_heartbeat_acknowledgement
     assert MarketDataHub._coinbase_subscription_confirmed(confirmed)
     assert not MarketDataHub._coinbase_subscription_confirmed(incomplete)
 
-    # Coinbase may acknowledge each independently-issued subscription separately.
+    # The Exchange API returns a subscriptions acknowledgement containing
+    # the requested channels when sent in one documented subscribe message.
     assert MarketDataHub._coinbase_acknowledged_channels({
         "type": "subscriptions",
-        "channels": [{"name": "level2", "product_ids": ["BTC-USD"]}],
-    }) == {"level2"}
-    assert MarketDataHub._coinbase_acknowledged_channels({
-        "type": "subscriptions",
-        "channels": [{"name": "matches", "product_ids": ["BTC-USD"]}],
-    }) == {"matches"}
+        "channels": [
+            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+            {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+        ],
+    }) == {"level2", "matches", "heartbeat"}
 
 
 @pytest.mark.asyncio
@@ -172,9 +188,11 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
     diagnostics = hub._spot_diagnostics_snapshot()
 
     assert sent == [
-        {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["level2"]},
-        {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["matches"]},
-        {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["heartbeat"]},
+        {
+            "type": "subscribe",
+            "product_ids": ["BTC-USD"],
+            "channels": ["level2", "matches", "heartbeat"],
+        }
     ]
     assert state["active_spot_source"] == "COINBASE_FALLBACK"
     assert state["last_book_source"] == "COINBASE_FALLBACK"
