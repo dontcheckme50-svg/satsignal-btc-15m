@@ -76,15 +76,22 @@ def test_qualified_radar_control_adjusts_settlement_probability_without_extra_vo
         status="READY", effective_control=Signal.DOWN, control_margin=-40.0,
         evidence_quality=0.90, reversal_confirmed=False,
     ))
+    confirmed_absorption = decide(RadarLeadershipReport(
+        status="READY", effective_control=Signal.UP, control_margin=40.0,
+        evidence_quality=0.90, reversal_confirmed=True,
+        absorption_state="BULLISH_REVERSAL_CONFIRMED",
+    ))
 
-    # Qualified control adjusts the settlement probability in its measured
-    # direction, but an unconfirmed control read does not originate/veto a
-    # verdict or count as an independent consensus vote.
+    # Qualified control adjusts settlement probability in its measured
+    # direction; a confirmed absorption reversal gets a bounded response
+    # premium. Unconfirmed control does not originate/veto a verdict.
     assert aligned.up_probability > baseline.up_probability
     assert opposing.up_probability < baseline.up_probability
+    assert confirmed_absorption.up_probability > aligned.up_probability
     assert baseline.signal == Signal.UP
     assert aligned.signal == Signal.UP
     assert opposing.signal == Signal.UP
+    assert confirmed_absorption.signal == Signal.UP
 
 
 def test_structure_failure_opposing_core_withholds_direction():
