@@ -3113,3 +3113,110 @@ def test_paper_execution_still_refuses_entries_inside_final_lockout(tmp_path):
 
     assert result is None
     assert ledger.get_recent_trades() == []
+
+
+@pytest.mark.asyncio
+async def test_settlement_fetch_diagnostics_distinguish_pending_verified_and_http_error(monkeypatch):
+    import app.feeds as feeds_module
+
+    ticker = "KXBTC15M-SETTLEMENT-DIAGNOSTICS"
+    market = {
+        "ticker": ticker,
+        "status": "determined",
+        "result": "yes",
+        "expiration_value": None,
+    }
+    http_status = 200
+
+    class FakeResponse:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def json(self):
+            return {"market": market}
+
+        @property
+        def status(self):
+            return http_status
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def get(self, url, timeout):
+            assert url.endswith("/markets/" + ticker)
+            assert timeout == 6
+            return FakeResponse()
+
+    monkeypatch.setattr(feeds_module.aiohttp, "ClientSession", lambda: FakeSession())
+    hub = MarketDataHub()
+
+    assert await hub.fetch_verified_kalshi_settlement(ticker) is None
+    diagnostics = hub._settlement_diagnostics_snapshot()
+    assert diagnostics["attempts"] == 1
+    assert diagnostics["not_finalized"] == 1
+    assert diagnostics["verified"] == 0
+    assert diagnostics["last_market_status"] == "determined"
+    assert diagnostics["last_market_result"] == "yes"
+
+    market["status"] = "finalized"
+    assert await hub.fetch_verified_kalshi_settlement(ticker) == ("UP", None)
+    diagnostics = hub._settlement_diagnostics_snapshot()
+    assert diagnostics["attempts"] == 2
+    assert diagnostics["verified"] == 1
+    assert diagnostics["last_verified_ts"] is not None
+    assert diagnostics["last_error"] is None
+
+    http_status = 429
+    assert await hub.fetch_verified_kalshi_settlement(ticker) is None
+    diagnostics = hub._settlement_diagnostics_snapshot()
+    assert diagnostics["http_errors"] == 1
+    assert diagnostics["last_http_status"] == 429
+    assert diagnostics["last_error"] == "HTTP_429"
+
+
+@pytest.mark.asyncio
+async def test_settlement_reconciliation_health_reports_queue_and_verified_batch():
+    from app.orchestrator import PredictorOrchestrator
+
+    tickers = [f"KXBTC15M-HEALTH-{i}" for i in range(12)]
+
+    class FakeLedger:
+        def __init__(self):
+            self.pending = list(tickers)
+            self.settled = []
+
+        def get_unsettled_contract_tickers(self):
+            return list(self.pending)
+
+        def settle_contract(self, ticker, settlement_price, official_result, settlement_source):
+            self.pending.remove(ticker)
+            self.settled.append((ticker, official_result, settlement_source))
+
+    ledger = FakeLedger()
+    hub = MarketDataHub()
+
+    async def fake_verify(ticker):
+        return ("UP", None) if ticker in tickers[:2] else None
+
+    hub.fetch_verified_kalshi_settlement = fake_verify
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
+    health = orchestrator.get_runtime_health()
+    diagnostics = health["settlement_reconciliation"]
+
+    assert diagnostics["queue_size_before_batch"] == 12
+    assert diagnostics["batch_size"] == 10
+    assert diagnostics["verified_last_batch"] == 2
+    assert diagnostics["pending_last_batch"] == 8
+    assert diagnostics["queue_size_estimate_after_batch"] == 10
+    assert diagnostics["total_attempts"] == 10
+    assert diagnostics["total_verified"] == 2
+    assert health["settlement_fetch"]["attempts"] == 0
