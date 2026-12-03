@@ -687,7 +687,11 @@ class PredictionLedger:
             result = []
             for row in rows:
                 item = dict(row)
-                item["payload"] = _decode_payload_json(item.pop("payload_json"))
+                raw_payload = item.pop("payload_json") or "{}"
+                try:
+                    item["payload"] = json.loads(raw_payload)
+                except (TypeError, ValueError):
+                    item["payload"] = None
                 result.append(item)
             return result
 
