@@ -1,8 +1,57 @@
 """Small PostgreSQL connection adapter for the prediction ledger."""
 from __future__ import annotations
 
+import atexit
+import threading
+
 import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+
+_POOL_LOCK = threading.Lock()
+_POOLS = {}
+_POOL_MIN_SIZE = 1
+_POOL_MAX_SIZE = 8
+_POOL_TIMEOUT_SECONDS = 10.0
+
+
+def _normalized_conninfo(database_url: str) -> str:
+    if "sslmode=" not in database_url:
+        separator = "&" if "?" in database_url else "?"
+        database_url += separator + "sslmode=require"
+    return database_url
+
+
+def _get_pool(database_url: str) -> ConnectionPool:
+    conninfo = _normalized_conninfo(database_url)
+    with _POOL_LOCK:
+        pool = _POOLS.get(conninfo)
+        if pool is None:
+            pool = ConnectionPool(
+                conninfo=conninfo,
+                min_size=_POOL_MIN_SIZE,
+                max_size=_POOL_MAX_SIZE,
+                timeout=_POOL_TIMEOUT_SECONDS,
+                kwargs={"row_factory": dict_row, "connect_timeout": 10},
+                open=True,
+            )
+            _POOLS[conninfo] = pool
+        return pool
+
+
+def _close_pools() -> None:
+    with _POOL_LOCK:
+        pools = list(_POOLS.values())
+        _POOLS.clear()
+    for pool in pools:
+        try:
+            pool.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_pools)
 
 
 class RowAdapter(dict):
@@ -29,8 +78,10 @@ class CursorAdapter:
 class ConnectionAdapter:
     """Translate the ledger's qmark bind markers and expose insert IDs explicitly."""
 
-    def __init__(self, connection):
+    def __init__(self, connection, pool=None):
         self._connection = connection
+        self._pool = pool
+        self._returned = False
 
     def execute(self, sql, params=()):
         raw = sql.strip()
@@ -60,15 +111,17 @@ class ConnectionAdapter:
         self._connection.rollback()
 
     def close(self):
-        self._connection.close()
+        if self._returned:
+            return
+        self._returned = True
+        if self._pool is not None:
+            self._pool.putconn(self._connection)
+        else:
+            self._connection.close()
 
 
 def connect(database_url: str) -> ConnectionAdapter:
-    """Connect to Supabase PostgreSQL with TLS required by default."""
-    if "sslmode=" not in database_url:
-        separator = "&" if "?" in database_url else "?"
-        database_url += separator + "sslmode=require"
-    connection = psycopg.connect(
-        database_url, row_factory=dict_row, connect_timeout=10
-    )
-    return ConnectionAdapter(connection)
+    """Borrow a TLS-required PostgreSQL connection from the process pool."""
+    pool = _get_pool(database_url)
+    connection = pool.getconn(timeout=_POOL_TIMEOUT_SECONDS)
+    return ConnectionAdapter(connection, pool=pool)
