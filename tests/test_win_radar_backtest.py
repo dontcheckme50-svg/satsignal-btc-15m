@@ -110,3 +110,73 @@ def test_backtest_equal_weights_contracts_not_snapshot_counts():
     assert report["train"]["contract_mean_brier_score"] == pytest.approx(
         (many_mean + one_mean) / 2, abs=5e-7
     )
+
+
+def _shadow_row(ticker, epoch, remaining, outcome="UP", baseline_signal="UP",
+                shadow_signal="UP", source="KALSHI_VERIFIED", shadow_status="SHADOW_DIRECTIONAL"):
+    row = _row(
+        ticker, epoch, remaining, outcome=outcome, signal=baseline_signal,
+        source=source,
+    )
+    row["payload"] = {
+        "intelligence_shadow": {
+            "status": shadow_status,
+            "signal": shadow_signal,
+            "up_alignment": 0.8 if shadow_signal == "UP" else 0.2,
+            "down_alignment": 0.2 if shadow_signal == "UP" else 0.8,
+        }
+    }
+    return row
+
+
+def test_shadow_evaluation_compares_baseline_and_shadow_on_same_official_cohort():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_shadow
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600, outcome="UP", baseline_signal="UP", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-B", 200, 600, outcome="DOWN", baseline_signal="UP", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-C", 300, 300, outcome="UP", baseline_signal="DOWN", shadow_signal="UP"),
+        _shadow_row("KXBTC15M-D", 400, 60, outcome="DOWN", baseline_signal="DOWN", shadow_signal="UP"),
+        _shadow_row("KXBTC15M-PROXY", 500, 600, outcome="UP", source="SPOT_CLOSE_PROXY"),
+    ]
+    report = evaluate_settlement_win_radar_shadow(rows, holdout_fraction=0.25)
+
+    cohort = report["all_same_cohort"]
+    assert report["shadow_eligible_observations"] == 4
+    assert report["independent_shadow_contracts"] == 4
+    assert cohort["baseline"]["observations"] == cohort["shadow"]["observations"] == 4
+    assert cohort["baseline"]["directional_accuracy_pct"] == 50.0
+    assert cohort["shadow"]["directional_accuracy_pct"] == 50.0
+    assert report["holdout_contracts"] == ["KXBTC15M-D"]
+    assert report["holdout"]["baseline"]["observations"] == 1
+    assert report["holdout"]["shadow"]["observations"] == 1
+    assert report["baseline_probability_evaluation"]["accepted_observations"] == 4
+
+
+def test_shadow_evaluation_reports_coverage_and_does_not_score_wait_as_direction():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_shadow
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600, outcome="UP", shadow_signal="UP"),
+        _shadow_row("KXBTC15M-B", 200, 600, outcome="DOWN", shadow_signal="WAIT", shadow_status="SHADOW_CONFLICT_OR_CHOP"),
+        _shadow_row("KXBTC15M-C", 300, 600, outcome="UP", shadow_signal="UP"),
+    ]
+    report = evaluate_settlement_win_radar_shadow(rows)
+    shadow = report["all_same_cohort"]["shadow"]
+    assert shadow["observations"] == 3
+    assert shadow["directional_calls"] == 2
+    assert shadow["coverage_pct"] == pytest.approx(66.67)
+    assert shadow["directional_accuracy_pct"] == 100.0
+    assert report["shadow_missing_or_wait_observations"] == 1
+
+
+def test_shadow_evaluation_accepts_generator_input_and_excludes_proxy_rows():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_shadow
+
+    rows = (
+        _shadow_row("KXBTC15M-A", 100, 600, outcome="UP"),
+        _shadow_row("KXBTC15M-PROXY", 200, 600, outcome="UP", source="SPOT_CLOSE_PROXY"),
+    )
+    report = evaluate_settlement_win_radar_shadow(iter(rows))
+    assert report["shadow_eligible_observations"] == 1
+    assert report["all_same_cohort"]["shadow"]["directional_calls"] == 1
