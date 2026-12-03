@@ -32,6 +32,51 @@ def _apply_actionability_interlock(final, reason: str):
         ),
     })
 
+def _resolve_forecast(final, settlement_win_radar=None):
+    """Resolve one consistent forecast side/source for checkpoints and Engine E UI."""
+    model_direction = getattr(final, "directional_signal", final.signal)
+    if model_direction in (Signal.UP, Signal.DOWN):
+        return (
+            model_direction, "MODEL_DIRECTION", final.confidence,
+            final.up_probability, final.down_probability,
+        )
+
+    try:
+        up_probability = float(final.up_probability)
+        down_probability = float(final.down_probability)
+    except (TypeError, ValueError, OverflowError):
+        up_probability = down_probability = float("nan")
+
+    if (
+        math.isfinite(up_probability)
+        and math.isfinite(down_probability)
+        and 0.0 <= up_probability <= 1.0
+        and 0.0 <= down_probability <= 1.0
+        and abs(up_probability - down_probability) > 1e-9
+    ):
+        probability_direction = Signal.UP if up_probability > down_probability else Signal.DOWN
+        return (
+            probability_direction, "MODEL_PROBABILITY", final.confidence,
+            final.up_probability, final.down_probability,
+        )
+
+    if (
+        settlement_win_radar is not None
+        and settlement_win_radar.status == "READY"
+        and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
+    ):
+        return (
+            settlement_win_radar.signal, "OFFICIAL_BRTI",
+            settlement_win_radar.confidence,
+            settlement_win_radar.up_probability,
+            settlement_win_radar.down_probability,
+        )
+
+    return (
+        Signal.WAIT, "WAIT", final.confidence,
+        final.up_probability, final.down_probability,
+    )
+
 class PredictorOrchestrator:
     def __init__(self, hub: MarketDataHub, ledger: PredictionLedger):
         self.hub = hub
@@ -133,68 +178,23 @@ class PredictorOrchestrator:
         )
         records = {row["checkpoint_type"]: row for row in existing_rows}
 
-        def model_probability_direction() -> Signal:
-            # A directional probability is still a forecast when Engine E
-            # abstains from trade actionability. Use its argmax as the most
-            # likely side, except for an exact/effectively exact tie.
-            try:
-                up_probability = float(final.up_probability)
-                down_probability = float(final.down_probability)
-            except (TypeError, ValueError, OverflowError):
-                return Signal.WAIT
-            if (
-                not math.isfinite(up_probability)
-                or not math.isfinite(down_probability)
-                or not 0.0 <= up_probability <= 1.0
-                or not 0.0 <= down_probability <= 1.0
-                or abs(up_probability - down_probability) <= 1e-9
-            ):
-                return Signal.WAIT
-            return Signal.UP if up_probability > down_probability else Signal.DOWN
-
         def forecast_source() -> str:
-            direction = getattr(final, "directional_signal", final.signal)
-            if direction in (Signal.UP, Signal.DOWN):
-                return "MODEL_DIRECTION"
-            if model_probability_direction() in (Signal.UP, Signal.DOWN):
-                return "MODEL_PROBABILITY"
-            if (
-                settlement_win_radar is not None
-                and settlement_win_radar.status == "READY"
-                and settlement_win_radar.signal in (Signal.UP, Signal.DOWN)
-            ):
-                return "OFFICIAL_BRTI"
-            return "WAIT"
+            return _resolve_forecast(final, settlement_win_radar)[1]
 
         def forecast_direction() -> Signal:
-            source = forecast_source()
-            if source == "MODEL_DIRECTION":
-                return getattr(final, "directional_signal", final.signal)
-            if source == "MODEL_PROBABILITY":
-                return model_probability_direction()
-            if source == "OFFICIAL_BRTI":
-                return settlement_win_radar.signal
-            return Signal.WAIT
+            return _resolve_forecast(final, settlement_win_radar)[0]
 
         def forecast_metrics():
-            source = forecast_source()
-            if source in ("MODEL_DIRECTION", "MODEL_PROBABILITY"):
-                return final.confidence, final.up_probability, final.down_probability
-            if source == "OFFICIAL_BRTI":
-                return (
-                    settlement_win_radar.confidence,
-                    settlement_win_radar.up_probability,
-                    settlement_win_radar.down_probability,
-                )
-            return final.confidence, final.up_probability, final.down_probability
+            return _resolve_forecast(final, settlement_win_radar)[2:]
 
         def forecast_rationale() -> str:
-            source = forecast_source()
+            direction, source, _confidence, up_probability, down_probability = (
+                _resolve_forecast(final, settlement_win_radar)
+            )
             if source == "MODEL_DIRECTION":
                 return final.rationale
             if source == "MODEL_PROBABILITY":
-                direction = model_probability_direction()
-                probability = max(float(final.up_probability), float(final.down_probability))
+                probability = max(float(up_probability), float(down_probability))
                 edge_pp = max(0.0, (probability - 0.5) * 100.0)
                 return (
                     f"Most likely settlement side from model probability: {direction.value} "
@@ -1167,12 +1167,13 @@ class PredictorOrchestrator:
             else "RESEARCH_ONLY_BRTI_UNAVAILABLE" if not brti_is_fresh
             else "WAIT_BELOW_RESEARCH_THRESHOLD"
         )
+        engine_e_forecast = _resolve_forecast(final, settlement_win_radar)
         engines_summary = EngineStatusSummary(
             engine_a_evidence={"status": engine_block_status, "signal": ev.signal.value, "raw_score": ev.raw_score, "structure": ev.structure_bias, "input_health": engine_input_health},
             engine_b_weakness={"status": "DEGRADED_FEED" if weakness.feed_degraded else "ACTIVE", "weakness_score": weakness.weakness_score, "flags": weakness.flags, "input_health": engine_input_health},
             engine_c_regime={"status": engine_block_status, "regime": regime.regime.value, "min_confidence_required": regime.min_confidence_required, "chop_index": regime.chop_index, "input_health": engine_input_health},
             engine_d_early={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else ("ACTIVE_WINDOW" if early.active_window else "MONITORING"), "signal": early.signal.value, "confidence": early.confidence, "input_health": engine_input_health},
-            engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": (final.directional_signal if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.signal).value, "directional_signal": final.directional_signal.value, "actionability": final.signal.value, "confidence": final.confidence if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.confidence, "up_probability": final.up_probability if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.up_probability, "down_probability": final.down_probability if final.directional_signal in (Signal.UP, Signal.DOWN) else settlement_win_radar.down_probability, "agreement": final.agreement_status, "input_health": engine_input_health},
+            engine_e_final={"status": "BLOCKED_STALE_INPUT" if not engine_inputs_fresh else "ACTIVE", "signal": engine_e_forecast[0].value, "directional_signal": engine_e_forecast[0].value, "model_directional_signal": final.directional_signal.value, "forecast_source": engine_e_forecast[1], "actionability": final.signal.value, "confidence": engine_e_forecast[2], "up_probability": engine_e_forecast[3], "down_probability": engine_e_forecast[4], "agreement": final.agreement_status, "input_health": engine_input_health},
             engine_f_forecast={"status": forecast_engine_status, "signal": forecast.signal.value, "model_signal": forecast.model_signal.value if forecast.model_signal else None, "research_eligible": forecast.research_eligible, "research_mode": forecast.research_mode, "confidence": forecast.confidence, "calibration_samples": forecast.calibration_samples, "separate_model": True, "input_independence": "SHARED_VALIDATED_EVIDENCE", "arbitrated": True, "input_health": engine_input_health},
         )
         stored_forecast_lock = self.ledger.get_forecast_lock(new_contract.ticker) if new_contract.is_official_kalshi else None
