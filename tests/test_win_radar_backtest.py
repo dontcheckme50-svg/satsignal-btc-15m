@@ -142,7 +142,7 @@ def test_shadow_evaluation_compares_baseline_and_shadow_on_same_official_cohort(
     report = evaluate_settlement_win_radar_shadow(rows, holdout_fraction=0.25)
 
     cohort = report["all_same_cohort"]
-    assert report["shadow_eligible_observations"] == 4
+    assert report["comparison_cohort_observations"] == 4
     assert report["independent_shadow_contracts"] == 4
     assert cohort["baseline"]["observations"] == cohort["shadow"]["observations"] == 4
     assert cohort["baseline"]["directional_accuracy_pct"] == 50.0
@@ -178,5 +178,5 @@ def test_shadow_evaluation_accepts_generator_input_and_excludes_proxy_rows():
         _shadow_row("KXBTC15M-PROXY", 200, 600, outcome="UP", source="SPOT_CLOSE_PROXY"),
     )
     report = evaluate_settlement_win_radar_shadow(iter(rows))
-    assert report["shadow_eligible_observations"] == 1
+    assert report["comparison_cohort_observations"] == 1
     assert report["all_same_cohort"]["shadow"]["directional_calls"] == 1
