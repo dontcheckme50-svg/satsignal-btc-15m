@@ -50,14 +50,18 @@ class SettlementWinRadarIntelligenceEngine:
                 rationale="Shadow intelligence waits for a valid official-BRTI settlement baseline.",
             )
 
-        votes: list[tuple[str, Signal, float]] = []
+        # Components are grouped into evidence families before aggregation.
+        # This prevents correlated indicators from the same underlying feed
+        # (BRTI distance/trend/structure, or trade-flow leadership/venue votes)
+        # from being counted as independent full-strength votes.
+        components: list[tuple[str, str, Signal, float]] = []
         ignored: list[str] = []
         up_probability = float(baseline.up_probability)
         if math.isfinite(up_probability) and 0.0 <= up_probability <= 1.0:
             if up_probability >= 0.5 + self.MIN_BASELINE_EDGE:
-                votes.append(("official_brti_probability", Signal.UP, 0.25))
+                components.append(("official_brti_probability", "official_brti", Signal.UP, 1.0))
             elif up_probability <= 0.5 - self.MIN_BASELINE_EDGE:
-                votes.append(("official_brti_probability", Signal.DOWN, 0.25))
+                components.append(("official_brti_probability", "official_brti", Signal.DOWN, 1.0))
             else:
                 ignored.append("official_brti_probability:edge_too_small")
         else:
@@ -66,7 +70,7 @@ class SettlementWinRadarIntelligenceEngine:
         leadership_quality = self._quality(getattr(leadership, "evidence_quality", 0.0))
         control = getattr(leadership, "effective_control", Signal.WAIT)
         if leadership.status == "READY" and leadership_quality >= self.MIN_LEADERSHIP_QUALITY and control in (Signal.UP, Signal.DOWN):
-            votes.append(("market_leadership", control, 0.20))
+            components.append(("market_leadership", "aggressive_flow", control, 1.0))
         else:
             ignored.append("market_leadership:unconfirmed_or_low_quality")
 
@@ -75,7 +79,7 @@ class SettlementWinRadarIntelligenceEngine:
             and self._quality(structure.quality) >= self.MIN_STRUCTURE_QUALITY
             and structure.signal in (Signal.UP, Signal.DOWN)
         ):
-            votes.append(("official_brti_structure", structure.signal, 0.20))
+            components.append(("official_brti_structure", "official_brti", structure.signal, 0.8))
         else:
             ignored.append("official_brti_structure:unconfirmed_or_low_quality")
 
@@ -86,7 +90,7 @@ class SettlementWinRadarIntelligenceEngine:
             and self._quality(leadership.cross_venue_agreement_ratio) >= self.MIN_CROSS_VENUE_AGREEMENT
             and cross_signal in (Signal.UP, Signal.DOWN)
         ):
-            votes.append(("cross_venue_flow", cross_signal, 0.15))
+            components.append(("cross_venue_flow", "aggressive_flow", cross_signal, 0.75))
         else:
             ignored.append("cross_venue_flow:insufficient_agreement")
 
@@ -99,7 +103,7 @@ class SettlementWinRadarIntelligenceEngine:
             and 0.0 <= float(spread) <= self.MIN_KALSHI_MAX_SPREAD
             and kalshi_signal in (Signal.UP, Signal.DOWN)
         ):
-            votes.append(("kalshi_implied_probability", kalshi_signal, 0.10))
+            components.append(("kalshi_implied_probability", "kalshi_market", kalshi_signal, 1.0))
         else:
             ignored.append("kalshi_implied_probability:stale_wide_or_neutral")
 
@@ -109,10 +113,11 @@ class SettlementWinRadarIntelligenceEngine:
             and math.isfinite(absorption_bias)
             and abs(absorption_bias) >= 0.20
         ):
-            votes.append((
+            components.append((
                 "passive_absorption_response",
+                "passive_response",
                 Signal.UP if absorption_bias > 0 else Signal.DOWN,
-                0.10,
+                1.0,
             ))
         else:
             ignored.append("passive_absorption_response:weak_or_degraded")
@@ -125,25 +130,64 @@ class SettlementWinRadarIntelligenceEngine:
             and abs(float(trend15)) >= 0.05 and abs(float(trend60)) >= 0.05
             and float(trend15) * float(trend60) > 0
         ):
-            votes.append((
+            components.append((
                 "official_brti_trend",
+                "official_brti",
                 Signal.UP if float(trend15) > 0 else Signal.DOWN,
-                0.05,
+                0.5,
             ))
         else:
             ignored.append("official_brti_trend:not_aligned")
 
-        total_weight = sum(weight for _, _, weight in votes)
+        family_caps = {
+            "official_brti": 0.35,
+            "aggressive_flow": 0.30,
+            "passive_response": 0.20,
+            "kalshi_market": 0.15,
+        }
+        family_components: dict[str, list[tuple[Signal, float]]] = defaultdict(list)
+        for _name, family, side, quality_weight in components:
+            family_components[family].append((side, quality_weight))
+
+        family_scores = {}
+        family_votes = {}
+        for family, entries in family_components.items():
+            denominator = sum(weight for _, weight in entries)
+            score = sum(
+                weight * (1.0 if side == Signal.UP else -1.0)
+                for side, weight in entries
+            ) / denominator
+            family_scores[family] = round(score, 4)
+            # Neutralize a family when its own correlated components disagree.
+            family_votes[family] = (
+                Signal.UP if score >= 0.20
+                else Signal.DOWN if score <= -0.20
+                else Signal.WAIT
+            )
+
+        active_families = [
+            (family, side, family_caps[family])
+            for family, side in family_votes.items()
+            if side in (Signal.UP, Signal.DOWN)
+        ]
+        total_weight = sum(weight for _, _, weight in active_families)
         signed_score = (
-            sum(weight * (1.0 if side == Signal.UP else -1.0) for _, side, weight in votes)
-            / total_weight
+            sum(weight * (1.0 if side == Signal.UP else -1.0)
+                for _, side, weight in active_families) / total_weight
             if total_weight > 0 else 0.0
         )
         up_score = (1.0 + signed_score) / 2.0
         down_score = 1.0 - up_score
-        up_votes = sum(1 for _, side, _ in votes if side == Signal.UP)
-        down_votes = sum(1 for _, side, _ in votes if side == Signal.DOWN)
+        up_votes = sum(1 for _, side, _ in active_families if side == Signal.UP)
+        down_votes = sum(1 for _, side, _ in active_families if side == Signal.DOWN)
         conflict = up_votes > 0 and down_votes > 0
+        component_votes = {
+            name: side.value for name, _family, side, _weight in components
+        }
+        component_votes.update({
+            f"family_{family}": side.value
+            for family, side in family_votes.items()
+        })
         chop_index = self._quality(getattr(regime, "chop_index", 0.0)) if regime else 0.0
         high_chop = chop_index >= 0.70
 
