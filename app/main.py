@@ -9,7 +9,7 @@ from app.database import PredictionLedger
 from app.feeds import MarketDataHub, iso_now
 from app.models import DashboardSnapshot
 from app.orchestrator import PredictorOrchestrator
-from app.win_radar_backtest import evaluate_settlement_win_radar
+from app.win_radar_backtest import evaluate_settlement_win_radar, evaluate_settlement_win_radar_shadow
 from app.engine_observation_backtest import evaluate_engine_observations
 
 hub = MarketDataHub()
@@ -181,6 +181,13 @@ async def get_settlement_win_radar_stats():
 async def get_settlement_win_radar_backtest():
     rows = await asyncio.to_thread(ledger.get_settlement_win_radar_backtest_rows)
     return evaluate_settlement_win_radar(rows)
+
+
+@app.get("/api/radar/win-probability/shadow-backtest")
+async def get_settlement_win_radar_shadow_backtest():
+    """Compare persisted shadow decisions with baseline on the same verified cohort."""
+    rows = await asyncio.to_thread(ledger.get_settlement_win_radar_backtest_rows)
+    return evaluate_settlement_win_radar_shadow(rows)
 
 
 @app.get("/api/engines/backtest")
