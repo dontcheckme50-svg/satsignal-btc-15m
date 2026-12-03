@@ -430,7 +430,8 @@ def test_win_radar_backtest_rows_include_ready_status():
         contract_ticker=ticker, epoch_ts=1800004001.0, seconds_remaining=600.0,
         strike_price=100000.0, brti_price=100100.0,
         up_probability=0.7, down_probability=0.3,
-        signal="UP", evidence_quality=0.9, status="READY", payload={},
+        signal="UP", evidence_quality=0.9, status="READY",
+        payload={"intelligence_shadow": {"status": "SHADOW_DIRECTIONAL", "signal": "UP"}},
     )
     ledger.settle_contract(
         ticker, settlement_price=None, official_result="UP",
@@ -442,3 +443,4 @@ def test_win_radar_backtest_rows_include_ready_status():
     assert len(matching) == 1
     assert matching[0]["status"] == "READY"
     assert matching[0]["settlement_source"] == "KALSHI_VERIFIED"
+    assert matching[0]["payload"]["intelligence_shadow"]["signal"] == "UP"
