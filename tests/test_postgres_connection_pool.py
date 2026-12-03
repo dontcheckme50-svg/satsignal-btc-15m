@@ -1,0 +1,80 @@
+from app import postgres_compat
+
+
+class FakeConnection:
+    def __init__(self):
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = False
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def close(self):
+        self.closed = True
+
+
+class FakePool:
+    def __init__(self, connection=None):
+        self.connection = connection or FakeConnection()
+        self.borrowed = []
+        self.returned = []
+
+    def getconn(self, timeout=None):
+        self.borrowed.append(timeout)
+        return self.connection
+
+    def putconn(self, connection):
+        self.returned.append(connection)
+
+
+def test_connect_borrows_and_returns_connection_to_pool(monkeypatch):
+    raw = FakeConnection()
+    pool = FakePool(raw)
+    monkeypatch.setattr(postgres_compat, "_get_pool", lambda _url: pool)
+
+    conn = postgres_compat.connect("postgresql://test/db")
+    conn.commit()
+    conn.rollback()
+    conn.close()
+    conn.close()
+
+    assert pool.borrowed == [postgres_compat._POOL_TIMEOUT_SECONDS]
+    assert raw.commits == 1
+    assert raw.rollbacks == 1
+    assert pool.returned == [raw]
+    assert raw.closed is False
+
+
+def test_pool_is_reused_for_same_conninfo(monkeypatch):
+    created = []
+
+    class StubPool:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.closed = False
+            created.append(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(postgres_compat, "ConnectionPool", StubPool)
+    original = dict(postgres_compat._POOLS)
+    try:
+        postgres_compat._POOLS.clear()
+        first = postgres_compat._get_pool("postgresql://example/db")
+        second = postgres_compat._get_pool("postgresql://example/db")
+
+        assert first is second
+        assert len(created) == 1
+        assert first.kwargs["min_size"] == 1
+        assert first.kwargs["max_size"] == 8
+        assert first.kwargs["timeout"] == 10.0
+        assert first.kwargs["conninfo"].endswith("?sslmode=require")
+        assert first.kwargs["kwargs"]["connect_timeout"] == 10
+    finally:
+        postgres_compat._POOLS.clear()
+        postgres_compat._POOLS.update(original)
