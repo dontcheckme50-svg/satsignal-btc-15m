@@ -1422,7 +1422,11 @@ class PredictorOrchestrator:
             "last_cycle_success_ts": self.last_cycle_success_ts,
             "last_cycle_age_seconds": cycle_age,
             "last_cycle_duration_seconds": self.last_cycle_duration_sec,
-            "ledger_call_timings": self.ledger.snapshot_timings(),
+            "ledger_call_timings": (
+                self.ledger.snapshot_timings()
+                if callable(getattr(getattr(self, "ledger", None), "snapshot_timings", None))
+                else {}
+            ),
             "radar_absorption_duration_ms": getattr(self, "last_radar_absorption_duration_ms", None),
             "radar_leadership_duration_ms": getattr(self, "last_radar_leadership_duration_ms", None),
             "radar_absorption_errors": getattr(self, "radar_absorption_errors", 0),
