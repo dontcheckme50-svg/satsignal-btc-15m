@@ -6,14 +6,14 @@ import threading
 
 import psycopg
 from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 
 _POOL_LOCK = threading.Lock()
 _POOLS = {}
-_POOL_MIN_SIZE = 1
+_POOL_MIN_SIZE = 0
 _POOL_MAX_SIZE = 8
-_POOL_TIMEOUT_SECONDS = 10.0
+_POOL_TIMEOUT_SECONDS = 3.0
 
 
 def _normalized_conninfo(database_url: str) -> str:
@@ -33,7 +33,7 @@ def _get_pool(database_url: str) -> ConnectionPool:
                 min_size=_POOL_MIN_SIZE,
                 max_size=_POOL_MAX_SIZE,
                 timeout=_POOL_TIMEOUT_SECONDS,
-                kwargs={"row_factory": dict_row, "connect_timeout": 10},
+                kwargs={"row_factory": dict_row, "connect_timeout": 3},
                 open=True,
             )
             _POOLS[conninfo] = pool
@@ -123,5 +123,10 @@ class ConnectionAdapter:
 def connect(database_url: str) -> ConnectionAdapter:
     """Borrow a TLS-required PostgreSQL connection from the process pool."""
     pool = _get_pool(database_url)
-    connection = pool.getconn(timeout=_POOL_TIMEOUT_SECONDS)
+    try:
+        connection = pool.getconn(timeout=_POOL_TIMEOUT_SECONDS)
+    except PoolTimeout as exc:
+        # Preserve the adapter's established connection-failure contract for
+        # health checks and callers that expect psycopg OperationalError.
+        raise psycopg.OperationalError("PostgreSQL connection unavailable") from exc
     return ConnectionAdapter(connection, pool=pool)
