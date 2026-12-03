@@ -78,3 +78,20 @@ def test_pool_is_reused_for_same_conninfo(monkeypatch):
     finally:
         postgres_compat._POOLS.clear()
         postgres_compat._POOLS.update(original)
+
+
+
+def test_pool_timeout_preserves_operational_error(monkeypatch):
+    class TimedOutPool:
+        def getconn(self, timeout=None):
+            from psycopg_pool import PoolTimeout
+            raise PoolTimeout("pool checkout timed out")
+
+    monkeypatch.setattr(postgres_compat, "_get_pool", lambda _url: TimedOutPool())
+
+    try:
+        postgres_compat.connect("postgresql://test/db")
+    except postgres_compat.psycopg.OperationalError as exc:
+        assert "connection unavailable" in str(exc)
+    else:
+        raise AssertionError("Expected OperationalError for unavailable connection")
