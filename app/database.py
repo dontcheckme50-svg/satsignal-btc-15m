@@ -10,7 +10,7 @@ from app.models import MarketRegime, PredictionRecord, Scoreboard, Signal, Trade
 def _decode_payload_json(raw_payload):
     """Decode persisted JSON without letting one malformed row break a report."""
     try:
-        payload = json.loads(raw_payload or "{}")
+        payload = json.loads(raw_payload)
     except (TypeError, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
