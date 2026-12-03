@@ -659,7 +659,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const actionability = engineE.actionability || d.final.signal || "WAIT";
     const forecastSource = engineE.forecast_source || "MODEL_DIRECTION";
     const stableSignal = d.final.stability_signal || d.final.directional_signal || d.final.signal;
-    const displaySignal = stableSignal !== "WAIT" ? stableSignal : forecastSide;
+    const displaySignal = forecastSide !== "WAIT" ? forecastSide : stableSignal;
     const modelConfidence = Number.isFinite(Number(d.final.confidence))
       ? Number(d.final.confidence) : 50;
     const stableUp = d.final.stability_up_probability != null
