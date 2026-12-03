@@ -337,7 +337,7 @@ def evaluate_settlement_win_radar_shadow(
     def partition(tickers: set[str]) -> dict:
         subset = [row for row in accepted if row["contract_ticker"] in tickers]
         return {
-            "same_cohort_baseline": _score_shadow_cohort(subset, lambda row: row["signal"]),
+            "baseline": _score_shadow_cohort(subset, lambda row: row["signal"]),
             "shadow": _score_shadow_cohort(subset, lambda row: row["_shadow_signal"]),
         }
 
@@ -348,7 +348,7 @@ def evaluate_settlement_win_radar_shadow(
             if low <= row["seconds_remaining"] <= high
         ]
         checkpoints[name] = {
-            "same_cohort_baseline": _score_shadow_cohort(subset, lambda row: row["signal"]),
+            "baseline": _score_shadow_cohort(subset, lambda row: row["signal"]),
             "shadow": _score_shadow_cohort(subset, lambda row: row["_shadow_signal"]),
         }
 
