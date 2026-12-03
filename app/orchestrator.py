@@ -7,11 +7,12 @@ from app.integrity import RuntimeIntegrityGuard
 from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, EvidenceEngine, FinalDecisionEngine, ForecastEngine, RadarLeadershipEngine, RegimeEngine, WeaknessEngine
 from app.win_radar import SettlementWinRadarEngine
+from app.win_radar_intelligence import SettlementWinRadarIntelligenceEngine
 from app.structure_hold import StructureHoldEngine
 from app.forecast_stability import ForecastStabilityFilter
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarReport, StructureHoldReport, Signal
+from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarIntelligenceReport, SettlementWinRadarReport, StructureHoldReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ class PredictorOrchestrator:
         self.absorption_reversal_engine = AbsorptionReversalEngine()
         self.radar_leadership_engine = RadarLeadershipEngine()
         self.settlement_win_radar_engine = SettlementWinRadarEngine()
+        self.settlement_win_radar_intelligence_engine = SettlementWinRadarIntelligenceEngine()
         self.structure_hold_engine = StructureHoldEngine()
         # Time-based smoothing/hysteresis prevents one-second direction churn.
         self._forecast_stability_filter = ForecastStabilityFilter()
@@ -879,6 +881,23 @@ class PredictorOrchestrator:
                 status="UNAVAILABLE",
                 rationale=f"Win-radar diagnostic error isolated: {type(exc).__name__}",
             )
+        regime = self.regime_engine.analyze(ev, weakness, observed_bars)
+        try:
+            settlement_win_radar_intelligence = self.settlement_win_radar_intelligence_engine.analyze(
+                contract=new_contract,
+                baseline=settlement_win_radar,
+                leadership=radar_leadership,
+                absorption=absorption_reversal,
+                structure=structure_hold,
+                weakness=weakness,
+                regime=regime,
+            )
+        except Exception as exc:
+            logger.exception("Settlement win-radar shadow intelligence failed; baseline remains unchanged")
+            settlement_win_radar_intelligence = SettlementWinRadarIntelligenceReport(
+                status="UNAVAILABLE",
+                rationale=f"Shadow intelligence error isolated: {type(exc).__name__}",
+            )
         if (
             record_to_db
             and new_contract.is_official_kalshi
@@ -899,7 +918,7 @@ class PredictorOrchestrator:
                     signal=settlement_win_radar.signal.value,
                     evidence_quality=settlement_win_radar.evidence_quality,
                     status=settlement_win_radar.status,
-                    payload={**settlement_win_radar.model_dump(), "structure_hold": structure_hold.model_dump()},
+                    payload={**settlement_win_radar.model_dump(), "structure_hold": structure_hold.model_dump(), "radar_leadership": radar_leadership.model_dump(), "absorption_reversal": absorption_reversal.model_dump(), "weakness": weakness.model_dump(), "regime": regime.model_dump(), "intelligence_shadow": settlement_win_radar_intelligence.model_dump()},
                 )
             except Exception:
                 logger.exception("Failed to persist settlement win radar observation; core prediction cycle continues")
@@ -931,7 +950,6 @@ class PredictorOrchestrator:
                 self.last_absorption_logged_ticker = new_contract.ticker
             except Exception:
                 logger.exception("Failed to persist absorption/reversal research observation")
-        regime = self.regime_engine.analyze(ev, weakness, observed_bars)
         early = self.early_engine.analyze(ev, weakness, new_contract, structure_hold=structure_hold)
         self._maybe_record_early_engine_checkpoint(
             new_contract, early, engine_inputs_fresh, ts, record_to_db
@@ -1238,7 +1256,9 @@ class PredictorOrchestrator:
             server_time_iso=iso_now(ts), contract=new_contract,
             feeds=self.hub.get_feed_statuses(), evidence=ev, weakness=weakness,
             absorption_reversal=absorption_reversal, radar_leadership=radar_leadership,
-            settlement_win_radar=settlement_win_radar, structure_hold=structure_hold, regime=regime, early=early,
+            settlement_win_radar=settlement_win_radar,
+            settlement_win_radar_intelligence=settlement_win_radar_intelligence,
+            structure_hold=structure_hold, regime=regime, early=early,
             final=final, engines=engines_summary, forecast=forecast,
             checkpoint_predictions=prior.checkpoint_predictions if same_contract else [],
             checkpoint_scoreboard=prior.checkpoint_scoreboard if same_contract else [],
