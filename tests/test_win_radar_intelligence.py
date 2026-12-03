@@ -101,7 +101,9 @@ def test_shadow_engine_combines_qualified_evidence_without_claiming_probability(
 
     assert report.status == "SHADOW_DIRECTIONAL"
     assert report.signal == Signal.UP
-    assert report.qualified_sources >= 5
+    assert report.qualified_sources == 4
+    assert report.component_votes["family_official_brti"] == "UP"
+    assert report.component_votes["family_aggressive_flow"] == "UP"
     assert report.up_alignment > report.down_alignment
     assert "not calibrated settlement probabilities" in report.rationale
     assert "kalshi_implied_probability" in report.component_votes
