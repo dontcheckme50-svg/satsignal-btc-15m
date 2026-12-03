@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 
 from app.models import (
     ContractInfo,
@@ -206,7 +207,7 @@ class SettlementWinRadarIntelligenceEngine:
         )
 
         threshold = 0.25 if high_chop else 0.15
-        if len(votes) < 2:
+        if len(active_families) < 2:
             signal = Signal.WAIT
             status = "INSUFFICIENT_INDEPENDENT_EVIDENCE"
         elif signed_score >= threshold:
@@ -219,11 +220,8 @@ class SettlementWinRadarIntelligenceEngine:
             signal = Signal.WAIT
             status = "SHADOW_CONFLICT_OR_CHOP"
 
-        component_votes = {
-            name: side.value for name, side, _ in votes
-        }
         rationale = (
-            f"Shadow-only alignment: {signal.value}; {len(votes)} qualified evidence "
+            f"Shadow-only alignment: {signal.value}; {len(active_families)} qualified evidence "
             f"families, {up_votes} UP and {down_votes} DOWN votes. "
             f"Alignment score {up_score * 100.0:.1f}% UP / {down_score * 100.0:.1f}% DOWN; "
             f"high chop={high_chop}, reversal risk={reversal_risk}. "
@@ -235,7 +233,7 @@ class SettlementWinRadarIntelligenceEngine:
             up_alignment=round(up_score, 4),
             down_alignment=round(down_score, 4),
             signed_alignment=round(signed_score, 4),
-            qualified_sources=len(votes),
+            qualified_sources=len(active_families),
             up_votes=up_votes,
             down_votes=down_votes,
             directional_conflict=conflict,
