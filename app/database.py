@@ -7,6 +7,15 @@ from app.config import settings
 from app.models import MarketRegime, PredictionRecord, Scoreboard, Signal, TradeRecord
 
 
+def _decode_payload_json(raw_payload):
+    """Decode persisted JSON without letting one malformed row break a report."""
+    try:
+        payload = json.loads(raw_payload)
+    except (TypeError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def _parse_market_regime(raw):
     if isinstance(raw, MarketRegime):
         return raw
@@ -1825,9 +1834,14 @@ class PredictionLedger:
             rows = conn.execute(
                 """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
                           brti_price, up_probability, down_probability, signal, status,
-                          settled, settlement_source, actual_outcome
+                          settled, settlement_source, actual_outcome, payload_json
                    FROM settlement_win_radar_observations
                    WHERE settled = 1
                    ORDER BY epoch_ts ASC, contract_ticker ASC"""
             ).fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result

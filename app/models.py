@@ -395,6 +395,29 @@ class CheckpointScoreboard(BaseModel):
     brier_score: Optional[float] = None
 
 
+
+
+class SettlementWinRadarIntelligenceReport(BaseModel):
+    """Uncalibrated shadow evidence alignment; never a win probability."""
+    status: str = "WAITING_FOR_BASELINE"
+    signal: Signal = Signal.WAIT
+    up_alignment: float = 0.5
+    down_alignment: float = 0.5
+    signed_alignment: float = 0.0
+    qualified_sources: int = 0
+    up_votes: int = 0
+    down_votes: int = 0
+    directional_conflict: bool = False
+    high_chop: bool = False
+    chop_index: float = 0.0
+    reversal_risk: bool = False
+    reversal_confirmed: bool = False
+    momentum_fading: bool = False
+    volume_divergence: bool = False
+    component_votes: Dict[str, str] = Field(default_factory=dict)
+    ignored_sources: List[str] = Field(default_factory=list)
+    rationale: str = "Waiting for a valid official-BRTI baseline."
+
 class DashboardSnapshot(BaseModel):
     server_time_iso: str
     contract: ContractInfo
@@ -409,6 +432,7 @@ class DashboardSnapshot(BaseModel):
     absorption_reversal: AbsorptionReversalReport = Field(default_factory=AbsorptionReversalReport)
     radar_leadership: RadarLeadershipReport = Field(default_factory=RadarLeadershipReport)
     settlement_win_radar: SettlementWinRadarReport = Field(default_factory=SettlementWinRadarReport)
+    settlement_win_radar_intelligence: SettlementWinRadarIntelligenceReport = Field(default_factory=SettlementWinRadarIntelligenceReport)
     structure_hold: StructureHoldReport = Field(default_factory=StructureHoldReport)
     checkpoint_predictions: List[CheckpointPrediction] = Field(default_factory=list)
     checkpoint_scoreboard: List[CheckpointScoreboard] = Field(default_factory=list)
