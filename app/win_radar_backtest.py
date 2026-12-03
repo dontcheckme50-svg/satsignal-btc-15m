@@ -229,3 +229,149 @@ def evaluate_settlement_win_radar(rows: Iterable[dict], holdout_fraction: float 
             "WAIT forecasts are included in Brier scoring but excluded from directional accuracy.",
         ],
     }
+
+
+def _shadow_signal_from_payload(row: dict) -> str | None:
+    payload = row.get("payload")
+    if isinstance(payload, str):
+        try:
+            import json
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(payload, dict):
+        return None
+    shadow = payload.get("intelligence_shadow")
+    if not isinstance(shadow, dict):
+        return None
+    if shadow.get("status") != "SHADOW_DIRECTIONAL":
+        return None
+    signal = str(shadow.get("signal") or "").upper()
+    return signal if signal in ("UP", "DOWN") else None
+
+
+def _score_shadow_cohort(rows: list[dict], signal_getter) -> dict:
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    calls = []
+    for row in rows:
+        by_contract[row["contract_ticker"]].append(row)
+        signal = signal_getter(row)
+        if signal in ("UP", "DOWN"):
+            calls.append(int(signal == row["actual_outcome"]))
+
+    latest = []
+    for contract_rows in by_contract.values():
+        contract_rows.sort(key=lambda item: item["epoch_ts"])
+        latest_row = next(
+            (row for row in reversed(contract_rows)
+             if signal_getter(row) in ("UP", "DOWN")),
+            None,
+        )
+        if latest_row is not None:
+            latest.append(int(signal_getter(latest_row) == latest_row["actual_outcome"]))
+
+    total = len(rows)
+    return {
+        "observations": total,
+        "contracts": len(by_contract),
+        "directional_calls": len(calls),
+        "coverage_pct": round(len(calls) / total * 100.0, 2) if total else None,
+        "directional_accuracy_pct": round(sum(calls) / len(calls) * 100.0, 2) if calls else None,
+        "contracts_with_directional_call": len(latest),
+        "latest_directional_accuracy_pct": round(sum(latest) / len(latest) * 100.0, 2) if latest else None,
+    }
+
+
+def evaluate_settlement_win_radar_shadow(
+    rows: Iterable[dict], holdout_fraction: float = 0.20
+) -> dict:
+    """Compare shadow direction with baseline on the exact same verified cohort.
+
+    Shadow reports must have been persisted at prediction time. No component is
+    reconstructed from later observations, and proxy settlements are excluded.
+    Probabilistic scores remain the baseline's responsibility: shadow alignment
+    is deliberately not interpreted as a calibrated probability.
+    """
+    baseline_report = evaluate_settlement_win_radar(rows, holdout_fraction)
+    accepted = []
+    rejected_shadow = 0
+    for raw in rows:
+        normalised = _normalise_row(raw)
+        if normalised is None:
+            continue
+        shadow_signal = _shadow_signal_from_payload(raw)
+        if shadow_signal is None:
+            rejected_shadow += 1
+            continue
+        accepted.append({**normalised, "_shadow_signal": shadow_signal})
+
+    # Keep only contracts with one verified outcome, matching the baseline guard.
+    outcomes: dict[str, set[str]] = defaultdict(set)
+    for row in accepted:
+        outcomes[row["contract_ticker"]].add(row["actual_outcome"])
+    conflicted = {ticker for ticker, values in outcomes.items() if len(values) != 1}
+    accepted = [row for row in accepted if row["contract_ticker"] not in conflicted]
+
+    baseline_cohort = _score_shadow_cohort(accepted, lambda row: row["signal"])
+    shadow_cohort = _score_shadow_cohort(accepted, lambda row: row["_shadow_signal"])
+
+    ordered_contracts = sorted(
+        {row["contract_ticker"] for row in accepted},
+        key=lambda ticker: (
+            min(row["epoch_ts"] for row in accepted if row["contract_ticker"] == ticker),
+            ticker,
+        ),
+    )
+    if len(ordered_contracts) >= 2:
+        holdout_count = max(1, math.ceil(len(ordered_contracts) * float(holdout_fraction)))
+        holdout_tickers = set(ordered_contracts[-holdout_count:])
+        train_tickers = set(ordered_contracts[:-holdout_count])
+        split_status = "CHRONOLOGICAL_HOLDOUT_AVAILABLE"
+    else:
+        holdout_tickers = set()
+        train_tickers = set(ordered_contracts)
+        split_status = "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT"
+
+    def partition(tickers: set[str]) -> dict:
+        subset = [row for row in accepted if row["contract_ticker"] in tickers]
+        return {
+            "same_cohort_baseline": _score_shadow_cohort(subset, lambda row: row["signal"]),
+            "shadow": _score_shadow_cohort(subset, lambda row: row["_shadow_signal"]),
+        }
+
+    checkpoints = {}
+    for name, (low, high) in CHECKPOINT_WINDOWS.items():
+        subset = [
+            row for row in accepted
+            if low <= row["seconds_remaining"] <= high
+        ]
+        checkpoints[name] = {
+            "same_cohort_baseline": _score_shadow_cohort(subset, lambda row: row["signal"]),
+            "shadow": _score_shadow_cohort(subset, lambda row: row["_shadow_signal"]),
+        }
+
+    return {
+        "evaluation_type": "PERSISTED_SHADOW_VS_BASELINE_DIRECTIONAL_COMPARISON",
+        "settlement_source": OFFICIAL_SETTLEMENT_SOURCE,
+        "baseline_probability_evaluation": baseline_report,
+        "shadow_eligible_observations": len(accepted),
+        "shadow_missing_or_wait_observations": rejected_shadow,
+        "independent_shadow_contracts": len(ordered_contracts),
+        "split_status": split_status,
+        "all_same_cohort": {
+            "baseline": baseline_cohort,
+            "shadow": shadow_cohort,
+        },
+        "train": partition(train_tickers),
+        "holdout": partition(holdout_tickers),
+        "checkpoint_same_cohort": checkpoints,
+        "holdout_contracts": sorted(holdout_tickers),
+        "train_contracts": sorted(train_tickers),
+        "limitations": [
+            "Only persisted shadow reports and KALSHI_VERIFIED outcomes are scored.",
+            "Baseline and shadow directional accuracy use exactly the same observation cohort.",
+            "Coverage is reported separately; WAIT and missing shadow reports are not directional calls.",
+            "Shadow alignment is not a calibrated probability; no shadow Brier score is reported.",
+            "This is stored-snapshot scoring, not raw-tick historical replay.",
+        ],
+    }
