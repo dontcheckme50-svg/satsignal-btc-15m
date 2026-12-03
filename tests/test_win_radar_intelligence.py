@@ -186,3 +186,45 @@ def test_shadow_engine_waits_when_official_baseline_is_not_ready():
 
     assert report.status == "WAITING_FOR_BASELINE"
     assert report.signal == Signal.WAIT
+
+
+
+def test_correlated_official_brti_components_neutralize_when_they_conflict():
+    report = SettlementWinRadarIntelligenceEngine().analyze(
+        _contract(),
+        _baseline(up_probability=0.70, trend_15s_bps=-0.20, trend_60s_bps=-0.30),
+        _leadership(
+            effective_control=Signal.UP,
+            cross_venue_signal=Signal.UP,
+            kalshi_market_signal=Signal.UP,
+        ),
+        AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"),
+        _structure(signal=Signal.DOWN),
+        _weakness(absorption_bias_score=0.0),
+        _regime(),
+    )
+
+    # Baseline probability votes UP, while structure and aligned BRTI trend
+    # vote DOWN. They are one family, so the family cannot become a false vote.
+    assert report.component_votes["family_official_brti"] == "WAIT"
+
+
+def test_correlated_aggressive_flow_components_neutralize_when_they_conflict():
+    report = SettlementWinRadarIntelligenceEngine().analyze(
+        _contract(),
+        _baseline(),
+        _leadership(
+            effective_control=Signal.UP,
+            cross_venue_signal=Signal.DOWN,
+            cross_venue_venue_count=3,
+            cross_venue_agreement_ratio=1.0,
+            kalshi_market_signal=Signal.UP,
+        ),
+        AbsorptionReversalReport(status="INSUFFICIENT_HISTORY"),
+        _structure(signal=Signal.UP),
+        _weakness(absorption_bias_score=0.0),
+        _regime(),
+    )
+
+    # Leadership and cross-venue flow are one family, not two independent votes.
+    assert report.component_votes["family_aggressive_flow"] == "WAIT"
