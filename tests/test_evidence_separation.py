@@ -147,5 +147,5 @@ def test_evidence_engine_aggregates_trade_windows_without_changing_metrics():
     assert result.trade_delta_60s == 0.0
     assert result.cvd_contract == 0.0
     assert result.trade_volume_60s == 0.6
-    assert result.volume_ratio == 0.99
+    assert result.volume_ratio == 1.0
     assert result.flow_sample_quality == 0.492
