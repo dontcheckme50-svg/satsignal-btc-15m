@@ -70,11 +70,11 @@ def test_pool_is_reused_for_same_conninfo(monkeypatch):
 
         assert first is second
         assert len(created) == 1
-        assert first.kwargs["min_size"] == 1
+        assert first.kwargs["min_size"] == 0
         assert first.kwargs["max_size"] == 8
-        assert first.kwargs["timeout"] == 10.0
+        assert first.kwargs["timeout"] == 3.0
         assert first.kwargs["conninfo"].endswith("?sslmode=require")
-        assert first.kwargs["kwargs"]["connect_timeout"] == 10
+        assert first.kwargs["kwargs"]["connect_timeout"] == 3
     finally:
         postgres_compat._POOLS.clear()
         postgres_compat._POOLS.update(original)
