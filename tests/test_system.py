@@ -1179,6 +1179,49 @@ def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_orde
 
 
 @pytest.mark.asyncio
+async def test_settlement_database_calls_run_off_event_loop(tmp_path, monkeypatch):
+    import threading
+    from app.orchestrator import PredictorOrchestrator
+
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-THREAD-CHECK"
+    ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
+    hub = MarketDataHub()
+    orchestrator = PredictorOrchestrator(hub, ledger)
+    event_loop_thread = threading.get_ident()
+    observed_threads = {}
+
+    original_get_unsettled = ledger.get_unsettled_contract_tickers
+    original_settle = ledger.settle_contract
+
+    def tracked_get_unsettled():
+        observed_threads["get_unsettled"] = threading.get_ident()
+        return original_get_unsettled()
+
+    def tracked_settle(*args, **kwargs):
+        observed_threads["settle"] = threading.get_ident()
+        return original_settle(*args, **kwargs)
+
+    async def verified(_ticker):
+        return ("UP", None)
+
+    monkeypatch.setattr(ledger, "get_unsettled_contract_tickers", tracked_get_unsettled)
+    monkeypatch.setattr(ledger, "settle_contract", tracked_settle)
+    monkeypatch.setattr(hub, "fetch_verified_kalshi_settlement", verified)
+
+    await orchestrator.reconcile_unsettled_contracts("KXBTC15M-CURRENT")
+
+    assert observed_threads["get_unsettled"] != event_loop_thread
+    assert observed_threads["settle"] != event_loop_thread
+    settled = next(
+        row for row in ledger.get_recent_predictions(limit=10)
+        if row.contract_ticker == ticker
+    )
+    assert settled.settled is True
+    assert settled.actual_outcome == "UP"
+
+
+@pytest.mark.asyncio
 async def test_settlement_reconciliation_is_bounded_to_ten_and_five_concurrent(tmp_path, monkeypatch):
     from app.orchestrator import PredictorOrchestrator
 
