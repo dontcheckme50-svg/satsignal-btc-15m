@@ -16,6 +16,40 @@ from app.models import AbsorptionReversalReport, CheckpointPrediction, Checkpoin
 logger = logging.getLogger(__name__)
 
 
+class _LedgerTimingProxy:
+    """Record bounded per-method latency for synchronous ledger calls."""
+
+    def __init__(self, ledger):
+        self._ledger = ledger
+        self._lock = RLock()
+        self._timings = {}
+
+    def __getattr__(self, name):
+        target = getattr(self._ledger, name)
+        if not callable(target):
+            return target
+
+        def timed_call(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return target(*args, **kwargs)
+            finally:
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                with self._lock:
+                    metric = self._timings.setdefault(
+                        name, {"calls": 0, "last_ms": 0.0, "max_ms": 0.0}
+                    )
+                    metric["calls"] += 1
+                    metric["last_ms"] = round(elapsed_ms, 3)
+                    metric["max_ms"] = round(max(metric["max_ms"], elapsed_ms), 3)
+
+        return timed_call
+
+    def snapshot_timings(self):
+        with self._lock:
+            return {name: dict(metric) for name, metric in self._timings.items()}
+
+
 def _apply_actionability_interlock(final, reason: str):
     """Block trading permission without destroying the directional forecast."""
     direction = getattr(final, "directional_signal", final.signal)
@@ -80,7 +114,8 @@ def _resolve_forecast(final, settlement_win_radar=None):
 class PredictorOrchestrator:
     def __init__(self, hub: MarketDataHub, ledger: PredictionLedger):
         self.hub = hub
-        self.ledger = ledger
+        self.ledger = _LedgerTimingProxy(ledger)
+        # Execution retains the raw ledger; prediction-cycle ledger calls are timed.
         # Evaluation runs in a worker thread while API requests can lock forecasts.
         # Serialize mutations of checkpoint candidates and the published snapshot.
         self._state_lock = RLock()
@@ -1387,6 +1422,7 @@ class PredictorOrchestrator:
             "last_cycle_success_ts": self.last_cycle_success_ts,
             "last_cycle_age_seconds": cycle_age,
             "last_cycle_duration_seconds": self.last_cycle_duration_sec,
+            "ledger_call_timings": self.ledger.snapshot_timings(),
             "radar_absorption_duration_ms": getattr(self, "last_radar_absorption_duration_ms", None),
             "radar_leadership_duration_ms": getattr(self, "last_radar_leadership_duration_ms", None),
             "radar_absorption_errors": getattr(self, "radar_absorption_errors", 0),
