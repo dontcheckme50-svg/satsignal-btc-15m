@@ -303,7 +303,8 @@ def evaluate_settlement_win_radar_shadow(
         shadow_signal = _shadow_signal_from_payload(raw)
         if shadow_signal is None:
             rejected_shadow += 1
-            continue
+        # Retain every verified baseline observation in the comparison cohort.
+        # Missing/WAIT shadow results count against coverage, not accuracy.
         accepted.append({**normalised, "_shadow_signal": shadow_signal})
 
     # Keep only contracts with one verified outcome, matching the baseline guard.
@@ -355,7 +356,8 @@ def evaluate_settlement_win_radar_shadow(
         "evaluation_type": "PERSISTED_SHADOW_VS_BASELINE_DIRECTIONAL_COMPARISON",
         "settlement_source": OFFICIAL_SETTLEMENT_SOURCE,
         "baseline_probability_evaluation": baseline_report,
-        "shadow_eligible_observations": len(accepted),
+        "comparison_cohort_observations": len(accepted),
+        "shadow_directional_observations": sum(1 for row in accepted if row["_shadow_signal"] in ("UP", "DOWN")),
         "shadow_missing_or_wait_observations": rejected_shadow,
         "independent_shadow_contracts": len(ordered_contracts),
         "split_status": split_status,
