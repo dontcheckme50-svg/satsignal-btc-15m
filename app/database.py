@@ -1825,9 +1825,14 @@ class PredictionLedger:
             rows = conn.execute(
                 """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
                           brti_price, up_probability, down_probability, signal, status,
-                          settled, settlement_source, actual_outcome
+                          settled, settlement_source, actual_outcome, payload_json
                    FROM settlement_win_radar_observations
                    WHERE settled = 1
                    ORDER BY epoch_ts ASC, contract_ticker ASC"""
             ).fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            result.append(item)
+        return result
