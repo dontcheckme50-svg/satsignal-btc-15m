@@ -627,8 +627,14 @@ class PredictorOrchestrator:
         # price must never be attributed to an already-closed contract.
         # Keep reconciliation bounded so a historical backlog cannot stall the
         # prediction loop for dozens of sequential HTTP timeouts.
+        # PostgreSQL calls must not run on the asyncio event loop. In
+        # particular, settlement uses an advisory transaction lock and can
+        # wait behind another writer for several seconds.
+        unsettled_tickers = await asyncio.to_thread(
+            self.ledger.get_unsettled_contract_tickers
+        )
         pending = [
-            ticker for ticker in self.ledger.get_unsettled_contract_tickers()
+            ticker for ticker in unsettled_tickers
             if ticker != current_ticker
         ]
         pending_count = len(pending)
@@ -667,7 +673,11 @@ class PredictorOrchestrator:
         for old_ticker, verified in results:
             if verified is not None:
                 outcome, exp_val = verified
-                self.ledger.settle_contract(
+                # Keep the transaction and its advisory-lock wait off
+                # the event loop so feeds, health endpoints, and prediction
+                # scheduling continue while the verified settlement is stored.
+                await asyncio.to_thread(
+                    self.ledger.settle_contract,
                     old_ticker,
                     settlement_price=exp_val,
                     official_result=outcome,
