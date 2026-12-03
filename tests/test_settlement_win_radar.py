@@ -444,3 +444,15 @@ def test_win_radar_backtest_rows_include_ready_status():
     assert matching[0]["status"] == "READY"
     assert matching[0]["settlement_source"] == "KALSHI_VERIFIED"
     assert matching[0]["payload"]["intelligence_shadow"]["signal"] == "UP"
+
+
+
+def test_malformed_backtest_payload_json_is_returned_as_missing_payload():
+    from app.database import _decode_payload_json
+
+    assert _decode_payload_json('{"intelligence_shadow":') is None
+    assert _decode_payload_json(None) is None
+    assert _decode_payload_json('[]') is None
+    assert _decode_payload_json('{"intelligence_shadow":{"signal":"UP"}}') == {
+        "intelligence_shadow": {"signal": "UP"}
+    }
