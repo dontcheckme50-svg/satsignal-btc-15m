@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from app.models import ContractInfo, FinalDecisionReport, Signal
-from app.orchestrator import PredictorOrchestrator, _apply_actionability_interlock
+from app.orchestrator import PredictorOrchestrator, _apply_actionability_interlock, _resolve_forecast
 
 
 class FakeLedger:
@@ -209,3 +209,28 @@ def test_checkpoint_uses_model_probability_argmax_before_official_radar_when_dir
     assert primary["down_prob"] == 0.485
     assert "Most likely settlement side from model probability: UP" in primary["rationale"]
     assert "Trade action remains separate" in primary["rationale"]
+
+
+def test_engine_e_and_checkpoint_share_model_probability_forecast_resolution():
+    final = FakeFinal(Signal.WAIT, directional_signal=Signal.WAIT)
+    final.confidence = 58.0
+    final.up_probability = 0.515
+    final.down_probability = 0.485
+    settlement_radar = SimpleNamespace(
+        status="READY",
+        signal=Signal.DOWN,
+        confidence=66.0,
+        up_probability=0.42,
+        down_probability=0.58,
+        rationale="Official BRTI radar favors DOWN.",
+    )
+
+    direction, source, confidence, up_probability, down_probability = _resolve_forecast(
+        final, settlement_radar
+    )
+
+    assert direction == Signal.UP
+    assert source == "MODEL_PROBABILITY"
+    assert confidence == 58.0
+    assert up_probability == 0.515
+    assert down_probability == 0.485
