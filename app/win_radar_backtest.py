@@ -292,6 +292,7 @@ def evaluate_settlement_win_radar_shadow(
     Probabilistic scores remain the baseline's responsibility: shadow alignment
     is deliberately not interpreted as a calibrated probability.
     """
+    rows = list(rows)
     baseline_report = evaluate_settlement_win_radar(rows, holdout_fraction)
     accepted = []
     rejected_shadow = 0
