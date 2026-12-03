@@ -122,3 +122,30 @@ def test_synthetic_benchmark_cannot_outweigh_fresh_official_brti():
     assert both.synthetic_benchmark_used is True
     assert both.strike_z_score == brti_only.strike_z_score
     assert baseline.strike_z_score is None
+
+
+
+def test_evidence_engine_aggregates_trade_windows_without_changing_metrics():
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
+    trades = [
+        (now - 100.0 + i, 90000.0, 0.01, bool(i % 2))
+        for i in range(100)
+    ]
+
+    result = EvidenceEngine().analyze(
+        now, 90010.0, contract, trades, [], [], [],
+        trade_flow_history_complete=False,
+    )
+
+    # 60 prints in the inclusive trailing minute; the one-pass aggregation
+    # preserves the previous pressure, delta, contract CVD, volume ratio,
+    # and incomplete-window quality semantics.
+    assert result.trade_count_60s == 60
+    assert result.buying_pressure_pct == 50.0
+    assert result.selling_pressure_pct == 50.0
+    assert result.trade_delta_60s == 0.0
+    assert result.cvd_contract == 0.0
+    assert result.trade_volume_60s == 0.6
+    assert result.volume_ratio == 1.0
+    assert result.flow_sample_quality == 0.492

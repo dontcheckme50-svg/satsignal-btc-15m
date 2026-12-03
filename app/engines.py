@@ -13,11 +13,46 @@ class EvidenceEngine:
     def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None, book_age_sec: Optional[float] = None, book_source_matches: bool = True) -> EvidenceMetrics:
         dist = live_price - contract.strike_price
         dist_pct = (dist / contract.strike_price * 100.0) if contract.strike_price > 0 else 0.0
-        recent_trades = [t for t in trades if contract.open_timestamp <= t[0] and now - 60.0 <= t[0] <= now]
-        buy_vol_60s = sum(t[2] for t in recent_trades if not t[3])
-        sell_vol_60s = sum(t[2] for t in recent_trades if t[3])
+        # Aggregate the active-contract, 10-minute, and 60-second windows in
+        # one pass. The hub retains up to 50,000 trades; repeated list
+        # comprehensions here made every one-second cycle scan that buffer
+        # several times and allocated multiple temporary lists.
+        recent_trade_count = 0
+        recent_buy_volume = 0.0
+        recent_sell_volume = 0.0
+        recent_first_ts = None
+        recent_last_ts = None
+        contract_cvd = 0.0
+        contract_total_volume = 0.0
+        ten_minute_volume = 0.0
+        ten_minute_first_ts = None
+        cutoff_60s = now - 60.0
+        cutoff_10m = now - 600.0
+        for trade in trades:
+            trade_ts, _trade_price, trade_volume, is_sell = trade
+            if trade_ts < contract.open_timestamp or trade_ts > now:
+                continue
+            contract_total_volume += trade_volume
+            contract_cvd += -trade_volume if is_sell else trade_volume
+            if trade_ts >= cutoff_10m:
+                ten_minute_volume += trade_volume
+                if ten_minute_first_ts is None or trade_ts < ten_minute_first_ts:
+                    ten_minute_first_ts = trade_ts
+            if trade_ts >= cutoff_60s:
+                recent_trade_count += 1
+                if is_sell:
+                    recent_sell_volume += trade_volume
+                else:
+                    recent_buy_volume += trade_volume
+                if recent_first_ts is None or trade_ts < recent_first_ts:
+                    recent_first_ts = trade_ts
+                if recent_last_ts is None or trade_ts > recent_last_ts:
+                    recent_last_ts = trade_ts
+
+        buy_vol_60s = recent_buy_volume
+        sell_vol_60s = recent_sell_volume
         tot_vol_60s = buy_vol_60s + sell_vol_60s
-        trade_count_60s = len(recent_trades)
+        trade_count_60s = recent_trade_count
         buy_pct, sell_pct = (round((buy_vol_60s / tot_vol_60s) * 100.0, 1), round((sell_vol_60s / tot_vol_60s) * 100.0, 1)) if tot_vol_60s > 0 else (50.0, 50.0)
         # Do not let one print create a 100% buy/sell "signal". Pressure is
         # fully weighted only after both a minimum trade count and volume have
@@ -36,31 +71,28 @@ class EvidenceEngine:
             # Retain a capped, coverage-adjusted research weight while keeping
             # the integrity flag separate for actionability and disclosure.
             observed_span = (
-                max(t[0] for t in recent_trades) - min(t[0] for t in recent_trades)
-                if len(recent_trades) >= 2 else 0.0
+                recent_last_ts - recent_first_ts
+                if recent_trade_count >= 2 and recent_first_ts is not None and recent_last_ts is not None
+                else 0.0
             )
             observed_coverage = float(np.clip(observed_span / 60.0, 0.0, 1.0))
             partial_integrity_factor = 0.50 * observed_coverage
             flow_sample_quality = round(flow_sample_quality * partial_integrity_factor, 3)
         delta_60s = round(buy_vol_60s - sell_vol_60s, 4)
-        # Only use observed trades within this contract and at/before the snapshot time.
-        contract_trades = [t for t in trades if contract.open_timestamp <= t[0] <= now]
-        cvd = sum((t[2] if not t[3] else -t[2]) for t in contract_trades)
-        contract_total_volume = sum(t[2] for t in contract_trades)
-        # Full-contract CVD is directional only when the stream proves complete
-        # continuity from before contract open; partial CVD remains visible but
-        # cannot masquerade as the contract's cumulative aggressor balance.
+        # Full-contract CVD remains diagnostic unless stream continuity is verified.
+        cvd = contract_cvd
         cvd_bias_score = (
             math.tanh((cvd / contract_total_volume) * 2.0)
             if cvd_history_complete and contract_total_volume > 0 else 0.0
         )
-        trades_10m = [t for t in trades if contract.open_timestamp <= t[0] and now - 600.0 <= t[0] <= now]
-        # Normalize against the amount of observed history. A short startup
-        # sample must not be divided by a full ten minutes and create a false
-        # volume-spike signal.
-        if trades_10m:
-            observed_seconds = min(600.0, now - min(t[0] for t in trades_10m))
-            avg_1m_vol = (sum(t[2] for t in trades_10m) / (observed_seconds / 60.0)) if observed_seconds >= 60.0 else 0.0
+        # Normalize volume against observed active-contract history, not a
+        # fixed ten-minute denominator during startup.
+        if ten_minute_first_ts is not None:
+            observed_seconds = min(600.0, now - ten_minute_first_ts)
+            avg_1m_vol = (
+                ten_minute_volume / (observed_seconds / 60.0)
+                if observed_seconds >= 60.0 else 0.0
+            )
         else:
             avg_1m_vol = 0.0
         vol_ratio = round(tot_vol_60s / avg_1m_vol, 2) if avg_1m_vol > 1e-6 else 1.0
@@ -170,7 +202,7 @@ class EvidenceEngine:
             + 0.20 * structure_component
         )
         flow_age_seconds = (
-            now - max(t[0] for t in recent_trades) if recent_trades else None
+            now - recent_last_ts if recent_last_ts is not None else None
         )
         flow_family_quality = (
             flow_sample_quality * max(0.0, 1.0 - flow_age_seconds / 60.0)
