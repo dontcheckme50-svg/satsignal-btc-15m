@@ -785,14 +785,22 @@ class PredictionLedger:
             return [self._checkpoint_row_to_dict(row) for row in rows]
 
     def get_checkpoint_scoreboard(self) -> List[dict]:
+        """Score checkpoint directions only against verified Kalshi settlements."""
         with self._connection() as conn:
             rows = conn.execute(
                 """SELECT checkpoint_type,
                           COUNT(*) AS total,
                           SUM(CASE WHEN signal = 'WAIT' THEN 1 ELSE 0 END) AS passes,
-                          SUM(CASE WHEN settled = 0 AND signal IN ('UP','DOWN') THEN 1 ELSE 0 END) AS pending,
-                          SUM(CASE WHEN settled = 1 AND won = 1 THEN 1 ELSE 0 END) AS wins,
-                          SUM(CASE WHEN settled = 1 AND won = 0 THEN 1 ELSE 0 END) AS losses
+                          SUM(CASE WHEN signal IN ('UP','DOWN') AND (settled = 0 OR settlement_source IS NULL OR settlement_source <> 'KALSHI_VERIFIED') THEN 1 ELSE 0 END) AS pending,
+                          SUM(CASE WHEN settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                                   AND won = 1 THEN 1 ELSE 0 END) AS wins,
+                          SUM(CASE WHEN settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                                   AND won = 0 THEN 1 ELSE 0 END) AS losses,
+                          SUM(CASE WHEN settled = 1 AND settlement_source <> 'KALSHI_VERIFIED'
+                                   AND signal IN ('UP','DOWN') THEN 1 ELSE 0 END) AS unverified_settled,
+                          AVG(POWER(up_prob - CASE WHEN actual_outcome = 'UP' THEN 1.0 ELSE 0.0 END, 2))
+                              FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                                      AND actual_outcome IN ('UP','DOWN')) AS brier_score
                    FROM checkpoint_predictions
                    WHERE checkpoint_type <> 'REVERSAL_WARNING'
                    GROUP BY checkpoint_type
@@ -800,13 +808,15 @@ class PredictionLedger:
                        WHEN 'PRIMARY_10M' THEN 1
                        WHEN 'CONFIRM_7M' THEN 2
                        WHEN 'BACKUP_5M' THEN 3 ELSE 4 END"""
-            ).fetchall()
+             ).fetchall()
             result = []
             for row in rows:
                 item = dict(row)
                 wins, losses = int(item["wins"] or 0), int(item["losses"] or 0)
+                item["verified_scored"] = wins + losses
                 item["accuracy_pct"] = round(wins / (wins + losses) * 100.0, 2) if wins + losses else None
-                for key in ("total", "passes", "pending", "wins", "losses"):
+                item["brier_score"] = round(float(item["brier_score"]), 4) if item["brier_score"] is not None else None
+                for key in ("total", "passes", "pending", "wins", "losses", "unverified_settled"):
                     item[key] = int(item[key] or 0)
                 result.append(item)
             return result
@@ -1397,6 +1407,8 @@ class PredictionLedger:
                      brier, observation["id"]),
                 )
 
+            # Persist proxy settlement metadata for reconciliation; official
+            # accuracy remains restricted to KALSHI_VERIFIED in the scoreboard.
             checkpoint_rows = conn.execute(
                 """SELECT id, signal, strike_price FROM checkpoint_predictions
                    WHERE contract_ticker = ? AND settled = 0""",
@@ -1414,8 +1426,32 @@ class PredictionLedger:
                     """UPDATE checkpoint_predictions SET settled = 1,
                        settlement_source = ?, settlement_price = ?, actual_outcome = ?, won = ?
                        WHERE id = ? AND settled = 0""",
-                    (settlement_source, settlement_price, checkpoint_outcome, checkpoint_won, checkpoint["id"]),
+                    (settlement_source, settlement_price, checkpoint_outcome,
+                     checkpoint_won, checkpoint["id"]),
                 )
+
+            # Replace proxy grade with the verified Kalshi outcome once available.
+            # Only settlement metadata changes; checkpoint forecast fields stay immutable.
+            if settlement_source == "KALSHI_VERIFIED" and official_result in ("UP", "DOWN"):
+                proxy_rows = conn.execute(
+                    """SELECT id, signal FROM checkpoint_predictions
+                       WHERE contract_ticker = ? AND settled = 1
+                         AND settlement_source <> 'KALSHI_VERIFIED'""",
+                    (contract_ticker,),
+                ).fetchall()
+                for checkpoint in proxy_rows:
+                    checkpoint_won = (
+                        None if checkpoint["signal"] == "WAIT"
+                        else int(checkpoint["signal"] == official_result)
+                    )
+                    conn.execute(
+                        """UPDATE checkpoint_predictions SET settlement_source = ?,
+                           settlement_price = ?, actual_outcome = ?, won = ?
+                           WHERE id = ? AND settled = 1
+                             AND settlement_source <> 'KALSHI_VERIFIED'""",
+                        (settlement_source, settlement_price, official_result,
+                         checkpoint_won, checkpoint["id"]),
+                    )
 
             forecast_locks = conn.execute(
                 "SELECT * FROM forecast_locks WHERE contract_ticker = ? AND settled = 0",

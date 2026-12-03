@@ -131,7 +131,7 @@ def test_win_radar_filters_history_before_active_contract_open():
 
 
 
-def test_win_radar_waits_when_strike_advantage_is_small_relative_to_remaining_risk():
+def test_win_radar_reports_most_likely_side_even_when_probability_edge_is_small():
     flat_history = [(float(ts), 100000.0 + (0.01 * (ts - 1540))) for ts in range(1540, 1601)]
     report = SettlementWinRadarEngine().analyze(
         now=1600.0,
@@ -143,9 +143,32 @@ def test_win_radar_waits_when_strike_advantage_is_small_relative_to_remaining_ri
     )
 
     assert report.status == "READY"
-    assert report.signal == Signal.WAIT
+    assert report.signal == Signal.UP
+    assert report.up_probability > report.down_probability
     assert report.up_probability < 0.58
     assert report.down_probability < 0.58
+    assert "Most likely settlement side: UP" in report.rationale
+    assert "not a trade-entry authorization" in report.rationale
+
+
+def test_win_radar_keeps_direction_when_evidence_quality_is_low():
+    sparse_history = [
+        (1590.0 + (i * 10.0 / 11.0), 100500.0 + (i * 10.0 / 11.0) * 0.15)
+        for i in range(12)
+    ]
+    report = SettlementWinRadarEngine().analyze(
+        now=1600.0,
+        contract=_contract(),
+        brti_observations=sparse_history,
+        official_brti_price=sparse_history[-1][1],
+        official_brti_age_sec=0.2,
+        volatility_annualized=0.25,
+    )
+
+    assert report.status == "READY"
+    assert report.signal == Signal.UP
+    assert report.evidence_quality < 0.60
+    assert "Data quality is" in report.rationale
 
 
 def test_win_radar_rejects_mismatched_latest_history_and_official_price():

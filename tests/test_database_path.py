@@ -51,12 +51,12 @@ def test_checkpoint_ledger_is_immutable_and_settles_against_official_outcome():
     assert len(ledger.get_checkpoint_predictions(contract_ticker=ticker)) == 1
 
     ledger.record_checkpoint_prediction(**dict(common, checkpoint_type="BACKUP_5M", signal="WAIT", status="PASS"))
-    ledger.settle_contract(contract_ticker=ticker, settlement_price=None, official_result="UP", settlement_source="KALSHI_OFFICIAL_RESULT")
+    ledger.settle_contract(contract_ticker=ticker, settlement_price=None, official_result="UP", settlement_source="KALSHI_VERIFIED")
     rows = {row["checkpoint_type"]: row for row in ledger.get_checkpoint_predictions(ticker)}
     assert rows["PRIMARY_10M"]["settled"] is True
     assert rows["PRIMARY_10M"]["actual_outcome"] == "UP"
     assert rows["PRIMARY_10M"]["won"] is True
-    assert rows["PRIMARY_10M"]["settlement_source"] == "KALSHI_OFFICIAL_RESULT"
+    assert rows["PRIMARY_10M"]["settlement_source"] == "KALSHI_VERIFIED"
     assert rows["BACKUP_5M"]["settled"] is True
     assert rows["BACKUP_5M"]["actual_outcome"] == "UP"
     assert rows["BACKUP_5M"]["won"] is None

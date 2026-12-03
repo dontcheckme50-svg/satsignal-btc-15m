@@ -625,9 +625,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     scoreEl.textContent = scores.length
       ? scores.map(row => {
           const accuracy = row.accuracy_pct == null ? "--" : Number(row.accuracy_pct).toFixed(1) + "%";
+          const brier = row.brier_score == null ? "--" : Number(row.brier_score).toFixed(3);
+          const verified = Number(row.verified_scored || 0);
+          const unverified = Number(row.unverified_settled || 0);
           return (labels[row.checkpoint_type] || row.checkpoint_type)
-            + ": " + row.wins + "W / " + row.losses + "L / " + row.passes + " Pass / "
-            + row.pending + " Pending · " + accuracy;
+            + ": " + row.wins + "W / " + row.losses + "L (" + verified + " verified) / "
+            + row.passes + " Pass / " + row.pending + " awaiting verified"
+            + (unverified ? " / " + unverified + " proxy" : "")
+            + " · Acc " + accuracy + " · Brier " + brier;
         }).join(" | ")
       : "No settled checkpoint history yet.";
     const rows = Array.isArray(predictions) ? predictions : [];
@@ -649,7 +654,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     contractOpenEpochMs = Number(d.contract.open_timestamp) * 1000;
     document.getElementById("contract-meta").innerHTML = `Contract: <b>${d.contract.ticker}</b> | Kalshi Official: ${d.contract.is_official_kalshi ? "YES" : "NO (UTC Proxy)"} | <a class="api-link" href="/docs" target="_blank">API Docs</a>`;
     tickTimers();
+    const engineE = d.engines?.engine_e_final || {};
+    const forecastSide = engineE.signal || d.final.directional_signal || d.final.signal || "WAIT";
+    const actionability = engineE.actionability || d.final.signal || "WAIT";
+    const forecastSource = engineE.forecast_source || "MODEL_DIRECTION";
     const stableSignal = d.final.stability_signal || d.final.directional_signal || d.final.signal;
+    const displaySignal = forecastSide !== "WAIT" ? forecastSide : stableSignal;
     const modelConfidence = Number.isFinite(Number(d.final.confidence))
       ? Number(d.final.confidence) : 50;
     const stableUp = d.final.stability_up_probability != null
@@ -658,14 +668,23 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const stableDown = d.final.stability_down_probability != null
       && Number.isFinite(Number(d.final.stability_down_probability))
       ? Number(d.final.stability_down_probability) : Number(d.final.down_probability);
-    const fb = document.getElementById("final-badge"); fb.textContent = stableSignal; fb.className = `badge sig-${stableSignal}`;
+    const fb = document.getElementById("final-badge"); fb.textContent = displaySignal; fb.className = `badge sig-${displaySignal}`;
     document.getElementById("final-conf").textContent = `${modelConfidence.toFixed(1)}%`;
     const upP = (stableUp*100).toFixed(1), dnP = (stableDown*100).toFixed(1);
     document.getElementById("up-prob").textContent = `${upP}%`; document.getElementById("down-prob").textContent = `${dnP}%`;
     document.getElementById("up-bar").style.width = `${upP}%`; document.getElementById("down-bar").style.width = `${dnP}%`;
-    const qualifiedSignal = d.final.directional_signal || d.final.signal;
-    document.getElementById("directional-signal").textContent = `${stableSignal} stable display · model: ${qualifiedSignal} · action: ${d.final.signal} · ${d.final.stability_status || "STABILITY_PENDING"}`;
-    document.getElementById("final-rationale").textContent = d.final.rationale;
+    const qualifiedSignal = forecastSide;
+    document.getElementById("directional-signal").textContent = `${qualifiedSignal} most likely · source: ${forecastSource} · stable: ${stableSignal} · action: ${actionability} · ${d.final.stability_status || "STABILITY_PENDING"}`;
+    const selectedProbability = qualifiedSignal === "UP"
+      ? Number(engineE.up_probability ?? d.final.up_probability)
+      : qualifiedSignal === "DOWN"
+        ? Number(engineE.down_probability ?? d.final.down_probability)
+        : null;
+    const selectedProbabilityText = selectedProbability !== null && Number.isFinite(selectedProbability)
+      ? `Most likely settlement side: ${qualifiedSignal} at ${(selectedProbability*100).toFixed(1)}% model probability. `
+      : "";
+    document.getElementById("final-rationale").textContent = selectedProbabilityText
+      + `Trade action: ${actionability}. ` + (d.final.rationale || "Forecast rationale unavailable.");
     document.getElementById("live-price").textContent = fmtUSD(d.evidence.live_price);
     document.getElementById("strike-price").textContent = fmtUSD(d.contract.strike_price);
     document.getElementById("strike-src").textContent = d.contract.strike_source;
@@ -711,7 +730,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("dot-b").className = `feed-dot st-${d.engines.engine_b_weakness.status}`;
     document.getElementById("eng-c").textContent = `${d.regime.regime} (>=${d.regime.min_confidence_required}%) · ${d.engines.engine_c_regime.status}`;
     document.getElementById("eng-d").innerHTML = `${sigBadge(d.early.signal)} ${d.early.confidence}% · ${d.engines.engine_d_early.status}`;
-    document.getElementById("eng-e").innerHTML = `${sigBadge(d.final.signal)} ${d.final.confidence}% · ${d.engines.engine_e_final.status}`;
+    document.getElementById("eng-e").innerHTML = `${sigBadge(forecastSide)} ${Number(engineE.confidence ?? d.final.confidence).toFixed(1)}% · action ${actionability} · ${d.engines.engine_e_final.status}`;
     const forecast = d.forecast || {};
     const forecastSignal = forecast.signal || "WAIT";
     const forecastModelSignal = forecast.model_signal || "WAIT";

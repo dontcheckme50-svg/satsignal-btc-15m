@@ -1331,6 +1331,10 @@ async def test_settlement_reconciliation_checks_ten_with_at_most_five_concurrent
 
     assert len(calls) == 10
     assert max_active <= 5
+    assert orchestrator._last_settlement_batch["pending_count"] == 12
+    assert orchestrator._last_settlement_batch["attempted_count"] == 10
+    assert orchestrator._last_settlement_batch["verified_count"] == 0
+    assert orchestrator._last_settlement_batch["unresolved_count"] == 10
 
 
 @pytest.mark.asyncio
@@ -3113,3 +3117,47 @@ def test_paper_execution_still_refuses_entries_inside_final_lockout(tmp_path):
 
     assert result is None
     assert ledger.get_recent_trades() == []
+
+@pytest.mark.asyncio
+async def test_settlement_lookup_diagnostics_explain_non_final_market(monkeypatch):
+    import app.feeds as feeds_module
+
+    ticker = "KXBTC15M-26NOV301900-00"
+    hub = MarketDataHub()
+    market = {"ticker": ticker, "status": "determined", "result": "yes"}
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def json(self):
+            return {"market": market}
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def get(self, _url, timeout):
+            assert timeout == 6
+            return FakeResponse()
+
+    monkeypatch.setattr(feeds_module.aiohttp, "ClientSession", lambda: FakeSession())
+
+    assert await hub.fetch_verified_kalshi_settlement(ticker) is None
+    diagnostics = hub.get_settlement_diagnostics()
+    assert diagnostics["attempts"] == 1
+    assert diagnostics["verified"] == 0
+    assert diagnostics["unresolved"] == 1
+    assert diagnostics["last_ticker"] == ticker
+    assert diagnostics["last_http_status"] == 200
+    assert diagnostics["last_market_status"] == "determined"
+    assert diagnostics["last_market_result"] == "yes"
+    assert diagnostics["last_reason"] == "MARKET_NOT_FINAL"

@@ -389,7 +389,10 @@ class CheckpointScoreboard(BaseModel):
     pending: int = 0
     wins: int = 0
     losses: int = 0
+    verified_scored: int = 0
+    unverified_settled: int = 0
     accuracy_pct: Optional[float] = None
+    brier_score: Optional[float] = None
 
 
 class DashboardSnapshot(BaseModel):

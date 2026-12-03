@@ -1364,9 +1364,36 @@ class FinalDecisionEngine:
             # evidence/absorption drift. Structure Hold is a fast control
             # signal; it may veto actionability, but must not swing the
             # settlement probability by a large additive amount.
+            # Use the radar's measured price-control margin as the bounded
+            # flow/response adjustment when its longer sample is qualified.
+            # It replaces (rather than stacks on) the legacy absorption-bias
+            # term, avoiding a second vote from the same trade-flow family.
+            control_adjustment = 0.20 * float(
+                np.clip(weakness.absorption_bias_score, -1.0, 1.0)
+            )
+            if (
+                radar_leadership is not None
+                and radar_leadership.status == "READY"
+                and radar_leadership.evidence_quality >= RadarLeadershipEngine.MIN_SAMPLE_QUALITY
+                and radar_leadership.effective_control in (Signal.UP, Signal.DOWN)
+                and math.isfinite(float(radar_leadership.control_margin))
+            ):
+                signed_control_margin = float(np.clip(
+                    radar_leadership.control_margin / 100.0, -1.0, 1.0
+                ))
+                control_adjustment = 0.20 * signed_control_margin * float(
+                    np.clip(radar_leadership.evidence_quality, 0.0, 1.0)
+                )
+                if (
+                    radar_leadership.reversal_confirmed
+                    and radar_leadership.absorption_state not in ("NONE", "UNKNOWN")
+                ):
+                    control_adjustment = float(np.clip(
+                        control_adjustment * 1.25, -0.25, 0.25
+                    ))
             micro_drift_z = (
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
-                + 0.20 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
+                + control_adjustment
             )
             raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
             shrink = min(0.70, weakness.weakness_score / 130.0)
