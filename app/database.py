@@ -1786,7 +1786,7 @@ class PredictionLedger:
                      AND final_signal IN ('UP', 'DOWN')
                      AND actual_outcome IN ('UP', 'DOWN')
                      AND settlement_source = 'KALSHI_VERIFIED'
-                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}"""
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'"""
             ).fetchall()
         if len(rows) < 30:
             self._engine_weights_cache = dict(weights)
