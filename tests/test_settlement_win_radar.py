@@ -3,6 +3,15 @@ import uuid
 
 import pytest
 
+def _kalshi_test_ticker():
+    value = uuid.uuid4().int
+    day = value % 28 + 1
+    slot = (value >> 8) % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    return f"KXBTC15M-26NOV{day:02d}{hour:02d}{minute:02d}-{minute:02d}"
+
+
 from app.models import ContractInfo, Signal
 from app.database import PredictionLedger
 from app.win_radar import SettlementWinRadarEngine
@@ -252,7 +261,7 @@ def test_win_radar_probability_is_monotonic_with_brtI_distance_from_strike():
 
 def test_win_radar_observation_is_idempotent_and_scored_from_verified_result():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-WIN-LEDGER-" + uuid.uuid4().hex[:10]
+    ticker = _kalshi_test_ticker()
     payload = {"model": "test", "signal": "UP"}
     first = ledger.record_settlement_win_radar_observation(
         contract_ticker=ticker, epoch_ts=1800000001.0, seconds_remaining=120.0,
