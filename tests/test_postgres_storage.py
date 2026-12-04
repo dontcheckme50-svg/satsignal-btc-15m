@@ -3,6 +3,15 @@ import uuid
 
 import pytest
 
+def _kalshi_test_ticker():
+    value = uuid.uuid4().int
+    day = value % 28 + 1
+    slot = (value >> 8) % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    return f"KXBTC15M-26NOV{day:02d}{hour:02d}{minute:02d}-{minute:02d}"
+
+
 from app.database import PredictionLedger
 from app.models import MarketRegime, PredictionRecord, Signal, TradeRecord
 
@@ -14,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_postgres_ledger_lock_settlement_and_scoreboard():
-    ticker = "KXBTC15M-PG-" + uuid.uuid4().hex[:12]
+    ticker = _kalshi_test_ticker()
     ledger = PredictionLedger()
     prediction = PredictionRecord(
         contract_ticker=ticker,
@@ -160,7 +169,7 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
 
 
 def test_postgres_verified_settlement_includes_contract_without_directional_lock():
-    ticker = "KXBTC15M-WAIT-" + uuid.uuid4().hex[:12]
+    ticker = _kalshi_test_ticker()
     ledger = PredictionLedger()
     close_ts = 1795176300.0
     payload = {

@@ -2,6 +2,15 @@ from uuid import uuid4
 
 import pytest
 
+def _kalshi_test_ticker():
+    value = uuid4().int
+    day = value % 28 + 1
+    slot = (value >> 8) % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    return f"KXBTC15M-26NOV{day:02d}{hour:02d}{minute:02d}-{minute:02d}"
+
+
 from app.database import PredictionLedger
 from app.models import ContractInfo, EarlyPredictionReport, Signal
 from app.orchestrator import PredictorOrchestrator
@@ -87,7 +96,7 @@ def test_early_engine_checkpoint_rejects_invalid_capture_conditions(
 
 def test_early_engine_checkpoint_is_immutable_and_only_verified_kalshi_grades_it():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-EARLY-LEDGER-" + uuid4().hex[:12]
+    ticker = _kalshi_test_ticker()
     args = dict(
         contract_ticker=ticker,
         timestamp_iso="2026-12-01 12:05:00 UTC",

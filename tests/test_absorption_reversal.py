@@ -3,6 +3,15 @@ import uuid
 
 import pytest
 
+def _kalshi_test_ticker():
+    value = uuid.uuid4().int
+    day = value % 28 + 1
+    slot = (value >> 8) % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    return f"KXBTC15M-26NOV{day:02d}{hour:02d}{minute:02d}-{minute:02d}"
+
+
 from app.database import PredictionLedger
 from app.engines import AbsorptionReversalEngine
 from app.models import ContractInfo, Signal
@@ -191,7 +200,7 @@ def test_order_book_is_not_an_input_to_the_absorption_reversal_detector():
 
 def test_absorption_research_observation_is_idempotent_and_graded_by_verified_result():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-ABSORB-VERIFIED-" + uuid.uuid4().hex[:10]
+    ticker = _kalshi_test_ticker()
     payload = {
         "status": "READY",
         "classification": "BEARISH_REVERSAL_CONFIRMED",
