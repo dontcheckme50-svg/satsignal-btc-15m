@@ -573,6 +573,8 @@ class PredictionLedger:
                    SUM(CASE WHEN final_won = 0 THEN 1 ELSE 0 END) AS losses
                    FROM predictions
                    WHERE is_official_lock = 1 AND settled = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                      AND final_signal IN ('UP', 'DOWN') AND final_won IS NOT NULL
                    GROUP BY brti_cohort ORDER BY brti_cohort"""
             ).fetchall()
@@ -594,6 +596,8 @@ class PredictionLedger:
                    SUM(CASE WHEN final_won = 0 THEN 1 ELSE 0 END) AS losses
                    FROM predictions
                    WHERE is_official_lock = 1 AND settled = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                      AND final_signal IN ('UP', 'DOWN') AND final_won IS NOT NULL"""
             ).fetchone()
         settled = int(row["settled"] or 0)
@@ -606,6 +610,8 @@ class PredictionLedger:
                           SUM(CASE WHEN spot_side_at_lock = actual_outcome THEN 1 ELSE 0 END) AS spot_hits
                    FROM predictions
                    WHERE is_official_lock = 1 AND settled = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                      AND actual_outcome IN ('UP', 'DOWN')
                      AND brti_side_at_lock IN ('UP', 'DOWN')
                      AND spot_side_at_lock IN ('UP', 'DOWN')"""
@@ -812,6 +818,7 @@ class PredictionLedger:
                                       AND actual_outcome IN ('UP','DOWN')) AS brier_score
                    FROM checkpoint_predictions
                    WHERE checkpoint_type <> 'REVERSAL_WARNING'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                    GROUP BY checkpoint_type
                    ORDER BY CASE checkpoint_type
                        WHEN 'PRIMARY_10M' THEN 1
@@ -1561,30 +1568,39 @@ class PredictionLedger:
             p = conn.execute(
                 """SELECT
                        COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE contract_ticker !~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$') AS excluded_test_tickers,
                        COUNT(*) FILTER (WHERE settled = 0) AS pending,
                        COUNT(*) FILTER (WHERE settled = 1 AND is_official_lock = 1
-                                               AND settlement_source = 'KALSHI_VERIFIED') AS verified_settled,
+                                               AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}) AS verified_settled,) AS verified_settled,
                        COUNT(*) FILTER (WHERE settled = 1 AND is_official_lock = 1
-                                               AND COALESCE(settlement_source, '') <> 'KALSHI_VERIFIED') AS unverified_settled,
+                                               AND COALESCE(settlement_source, '') <> 'KALSHI_VERIFIED' AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}) AS unverified_settled,
                        COUNT(*) FILTER (WHERE final_signal = 'WAIT') AS waits,
                        COUNT(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
-                                                   AND settlement_source = 'KALSHI_VERIFIED') AS final_n,
+                                                   AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}) AS final_n,) AS final_n,
                        COALESCE(SUM(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
                                                         AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
                                                         AND final_won IS NOT NULL), 0) AS final_wins,
                        COUNT(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
-                                                  AND settlement_source = 'KALSHI_VERIFIED') AS main_n,
+                                                  AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}) AS main_n,) AS main_n,
                        COALESCE(SUM(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
                                                         AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
                                                         AND main_won IS NOT NULL), 0) AS main_wins,
                        COUNT(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
-                                                   AND settlement_source = 'KALSHI_VERIFIED') AS early_n,
+                                                   AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}) AS early_n,) AS early_n,
                        COALESCE(SUM(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
                                                         AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
                                                         AND early_won IS NOT NULL), 0) AS early_wins,
                        AVG(POWER(up_prob - CASE WHEN actual_outcome = 'UP' THEN 1.0 ELSE 0.0 END, 2))
                            FILTER (WHERE settled = 1 AND is_official_lock = 1
                                    AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
                                    AND actual_outcome IN ('UP','DOWN')) AS brier
                    FROM predictions WHERE is_official_lock = 1"""
             ).fetchone()
@@ -1607,12 +1623,14 @@ class PredictionLedger:
                              AND ABS(kalshi_yes_probability - 0.5) >= 0.05
                              AND ((kalshi_yes_probability > 0.5) = (actual_outcome = 'UP'))
                        ) AS market_wins
-                   FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL AND settlement_source = 'KALSHI_VERIFIED'"""
+                   FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}""""""
             ).fetchone()
             early_stats = conn.execute(
                 """SELECT COUNT(*) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL) AS n,
                           COALESCE(SUM(won) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL), 0) AS wins
-                   FROM early_engine_checkpoints WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'"""
+                   FROM early_engine_checkpoints WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                                                   AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}""""""
             ).fetchone()
             trade_stats = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
@@ -1637,6 +1655,7 @@ class PredictionLedger:
             total_settled=int(p["verified_settled"] or 0),
             verified_settled_predictions=int(p["verified_settled"] or 0),
             unverified_settled_predictions=int(p["unverified_settled"] or 0),
+            excluded_non_kalshi_ticker_predictions=int(p["excluded_test_tickers"] or 0),
             final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
             final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
             main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
@@ -1683,6 +1702,7 @@ class PredictionLedger:
                 """SELECT up_prob, actual_outcome FROM forecast_locks
                    WHERE settled = 1 AND actual_outcome IN ('UP', 'DOWN')
                      AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
                    ORDER BY epoch_ts DESC LIMIT 500"""
             ).fetchall()
 
