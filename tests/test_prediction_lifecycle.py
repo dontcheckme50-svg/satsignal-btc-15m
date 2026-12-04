@@ -148,7 +148,7 @@ def test_official_lock_is_idempotent_and_immutable_per_contract(tmp_path):
 
 def test_observations_do_not_inflate_scoreboard_and_lock_settles_once(tmp_path):
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-OBS"
+    ticker = "KXBTC15M-26NOV210000-00"
     for ts, sig in [(100.0, Signal.UP), (130.0, Signal.DOWN), (160.0, Signal.UP)]:
         ledger.record_prediction_observation(ticker, ts, 500.0, {"signal": sig.value, "prob": 0.7})
     ledger.record_prediction(_prediction(ticker, 100.0, Signal.UP))
