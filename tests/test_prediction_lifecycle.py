@@ -155,8 +155,12 @@ def test_observations_do_not_inflate_scoreboard_and_lock_settles_once(tmp_path):
 
     assert len(ledger.get_recent_prediction_observations(limit=10)) == 3
     assert ledger.get_scoreboard().total_predictions == 1
-    assert ledger.settle_contract(ticker, 90020.0, official_result="UP") == 1
-    assert ledger.settle_contract(ticker, 90020.0, official_result="UP") == 0
+    assert ledger.settle_contract(
+        ticker, 90020.0, official_result="UP", settlement_source="KALSHI_VERIFIED"
+    ) == 1
+    assert ledger.settle_contract(
+        ticker, 90020.0, official_result="UP", settlement_source="KALSHI_VERIFIED"
+    ) == 0
     sb = ledger.get_scoreboard()
     assert sb.final_scored == 1
     assert sb.final_wins == 1
