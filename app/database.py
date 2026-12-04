@@ -1707,6 +1707,7 @@ class PredictionLedger:
                 """SELECT up_prob, actual_outcome FROM forecast_locks
                    WHERE settled = 1 AND actual_outcome IN ('UP', 'DOWN')
                      AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
+                     AND settlement_source = 'KALSHI_VERIFIED'
                      AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                    ORDER BY epoch_ts DESC LIMIT 500"""
             ).fetchall()
@@ -1784,6 +1785,115 @@ class PredictionLedger:
                    WHERE settled = 1 AND is_official_lock = 1
                      AND final_signal IN ('UP', 'DOWN')
                      AND actual_outcome IN ('UP', 'DOWN')
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}"""
+            ).fetchall()
+        if len(rows) < 30:
+            self._engine_weights_cache = dict(weights)
+            self._engine_weights_cache_ts = now
+            return weights
+
+        # Fit a regularized two-parameter logistic calibration:
+        # calibrated_logit = intercept + slope * logit(model_probability).
+        # The prior (slope=1, intercept=0) prevents small samples from
+        # producing extreme corrections.
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([1.0 if row["actual_outcome"] == "UP" else 0.0 for row in rows], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)  # intercept, slope
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+        weights["calibration_intercept"] = round(float(np.clip(beta[0], -1.0, 1.0)), 4)
+        weights["calibration_slope"] = round(float(np.clip(beta[1], 0.25, 2.5)), 4)
+        weights["calibration_samples"] = len(rows)
+        self._engine_weights_cache = dict(weights)
+        self._engine_weights_cache_ts = now
+        return weights
+
+
+    def get_engine_observation_backtest_rows(self) -> List[dict]:
+        """Load only observations attached to verified, settled official contracts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch, NULL AS locked_strike_price
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch,
+                              p.strike_price AS locked_strike_price
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND p.contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, s.locked_strike_price
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            raw_payload = item.pop("payload_json") or "{}"
+            try:
+                item["payload"] = json.loads(raw_payload)
+            except (TypeError, ValueError):
+                # Keep malformed historical rows visible to the evaluator as
+                # rejected observations instead of failing the whole endpoint.
+                item["payload"] = None
+            result.append(item)
+        return result
+
+    def get_settlement_win_radar_backtest_rows(self) -> List[dict]:
+        """Return compact settled snapshots for offline evaluation; no live data."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
+                          brti_price, up_probability, down_probability, signal, status,
+                          settled, settlement_source, actual_outcome, payload_json
+                   FROM settlement_win_radar_observations
+                   WHERE settled = 1
+                   ORDER BY epoch_ts ASC, contract_ticker ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+
                    ORDER BY epoch_ts DESC LIMIT 500"""
             ).fetchall()
         if len(rows) < 30:
