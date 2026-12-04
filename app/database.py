@@ -808,7 +808,7 @@ class PredictionLedger:
                           SUM(CASE WHEN settled = 1 AND settlement_source <> 'KALSHI_VERIFIED'
                                    AND signal IN ('UP','DOWN') THEN 1 ELSE 0 END) AS unverified_settled,
                           COUNT(*) FILTER (
-                              WHERE payload_json::jsonb ? 'checkpoint_shadow_candidate_v1'
+                              WHERE payload_json::jsonb #> '{checkpoint_shadow_candidate_v1}' IS NOT NULL
                           ) AS shadow_policy_observed,
                           COUNT(*) FILTER (
                               WHERE payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' = 'WAIT'
