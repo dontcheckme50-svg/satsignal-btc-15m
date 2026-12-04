@@ -419,8 +419,8 @@ def test_late_old_contract_settlement_does_not_change_new_contract_score_or_trad
     from app.models import TradeRecord
 
     ledger = PredictionLedger()
-    old_ticker = "KXBTC15M-OLD-LATE-SETTLE"
-    new_ticker = "KXBTC15M-NEW-STILL-OPEN"
+    old_ticker = "KXBTC15M-26NOV300000-00"
+    new_ticker = "KXBTC15M-26NOV300015-15"
 
     ledger.record_prediction(_prediction(old_ticker, 100.0, Signal.UP))
     ledger.record_prediction(_prediction(new_ticker, 200.0, Signal.DOWN))
