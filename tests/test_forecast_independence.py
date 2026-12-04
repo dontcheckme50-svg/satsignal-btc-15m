@@ -1,6 +1,15 @@
 from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine
 from app.orchestrator import PredictorOrchestrator
 import uuid
+def _kalshi_test_ticker():
+    value = uuid.uuid4().int
+    day = value % 28 + 1
+    slot = (value >> 8) % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    return f"KXBTC15M-26NOV{day:02d}{hour:02d}{minute:02d}-{minute:02d}"
+
+
 from threading import RLock
 from types import SimpleNamespace
 
@@ -580,7 +589,7 @@ def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus()
 
 def test_engine_f_lock_is_in_settlement_queue_and_graded_by_verified_outcome():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-ENGINEF-SETTLE-" + uuid.uuid4().hex[:10]
+    ticker = _kalshi_test_ticker()
     ledger.record_forecast_lock({
         "contract_ticker": ticker,
         "timestamp_iso": "2026-11-24 12:05:00 UTC",
