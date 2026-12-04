@@ -1,5 +1,9 @@
 from pathlib import Path
+import os
 import re
+
+import psycopg
+import pytest
 
 
 MIGRATION_PATH = (
@@ -11,7 +15,7 @@ MIGRATION_PATH = (
 
 
 def _normalized_migration() -> str:
-    return re.sub(r"\s+", " ", MIGRATION_PATH.read_text(encoding="utf-8")).lower()
+    return re.sub(r"\\s+", " ", MIGRATION_PATH.read_text(encoding="utf-8")).lower()
 
 
 def test_epoch_precision_migration_converts_only_the_three_legacy_real_columns():
@@ -60,3 +64,102 @@ def test_epoch_precision_migration_has_bounded_lock_and_statement_waits():
 
     assert "set local lock_timeout = '5s'" in sql
     assert "set local statement_timeout = '60s'" in sql
+
+
+def test_epoch_precision_migration_executes_against_isolated_postgres_database():
+    database_url = os.getenv("MIGRATION_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("MIGRATION_TEST_DATABASE_URL is not configured")
+
+    migration_sql = MIGRATION_PATH.read_text(encoding="utf-8")
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        conn.execute(
+            """
+            CREATE TABLE public.predictions (
+                id BIGINT PRIMARY KEY,
+                epoch_ts REAL NOT NULL,
+                timestamp_iso TEXT NOT NULL,
+                is_official_lock INTEGER NOT NULL,
+                contract_ticker TEXT NOT NULL
+            );
+            CREATE TABLE public.prediction_observations (
+                id BIGINT PRIMARY KEY,
+                epoch_ts REAL NOT NULL
+            );
+            CREATE TABLE public.multi_exchange_reference (
+                id BIGINT PRIMARY KEY,
+                epoch_ts REAL NOT NULL
+            );
+            CREATE TABLE public.checkpoint_predictions (
+                id BIGINT PRIMARY KEY,
+                epoch_ts DOUBLE PRECISION NOT NULL
+            );
+            """
+        )
+
+        # The REAL cast deliberately reproduces the precision loss seen in production.
+        conn.execute(
+            """
+            INSERT INTO public.predictions
+                (id, epoch_ts, timestamp_iso, is_official_lock, contract_ticker)
+            VALUES
+                (1, 1796080000::REAL, '2026-11-30 22:43:08 UTC', 1,
+                 'KXBTC15M-30NOV202643-00'),
+                (2, 1796080000::REAL, '2026-11-30 22:43:08 UTC', 1,
+                 'SYNTHETIC-TEST'),
+                (3, 1796080000::REAL, 'not-a-canonical-time', 1,
+                 'KXBTC15M-30NOV202643-00');
+            INSERT INTO public.prediction_observations VALUES (1, 1796080000::REAL);
+            INSERT INTO public.multi_exchange_reference VALUES (1, 1796080000::REAL);
+            INSERT INTO public.checkpoint_predictions VALUES (1, 1796080000::DOUBLE PRECISION);
+            """
+        )
+        excluded_before = conn.execute(
+            "SELECT id, epoch_ts FROM public.predictions WHERE id IN (2, 3) ORDER BY id"
+        ).fetchall()
+        observation_before = conn.execute(
+            "SELECT epoch_ts FROM public.prediction_observations WHERE id = 1"
+        ).fetchone()[0]
+        reference_before = conn.execute(
+            "SELECT epoch_ts FROM public.multi_exchange_reference WHERE id = 1"
+        ).fetchone()[0]
+        checkpoint_before = conn.execute(
+            "SELECT epoch_ts FROM public.checkpoint_predictions WHERE id = 1"
+        ).fetchone()[0]
+
+        conn.execute(migration_sql, prepare=False)
+
+        column_types = conn.execute(
+            """
+            SELECT table_name, data_type
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND column_name = 'epoch_ts'
+            ORDER BY table_name
+            """
+        ).fetchall()
+        assert column_types == [
+            ("checkpoint_predictions", "double precision"),
+            ("multi_exchange_reference", "double precision"),
+            ("prediction_observations", "double precision"),
+            ("predictions", "double precision"),
+        ]
+
+        corrected_epoch = conn.execute(
+            "SELECT epoch_ts FROM public.predictions WHERE id = 1"
+        ).fetchone()[0]
+        assert corrected_epoch == 1796088188.0
+
+        excluded_after = conn.execute(
+            "SELECT id, epoch_ts FROM public.predictions WHERE id IN (2, 3) ORDER BY id"
+        ).fetchall()
+        assert excluded_after == excluded_before
+        assert conn.execute(
+            "SELECT epoch_ts FROM public.prediction_observations WHERE id = 1"
+        ).fetchone()[0] == observation_before
+        assert conn.execute(
+            "SELECT epoch_ts FROM public.multi_exchange_reference WHERE id = 1"
+        ).fetchone()[0] == reference_before
+        assert conn.execute(
+            "SELECT epoch_ts FROM public.checkpoint_predictions WHERE id = 1"
+        ).fetchone()[0] == checkpoint_before
