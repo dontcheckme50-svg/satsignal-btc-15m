@@ -1179,6 +1179,59 @@ async def test_primary_spot_stream_clean_close_is_backed_off(monkeypatch):
 
 
 
+
+def test_malformed_kxbtc15m_prefix_ticker_is_excluded_from_every_settlement_source(tmp_path):
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-CONCURRENT-LOCK"
+    timestamp_iso = "2026-12-02 12:00:00 UTC"
+    epoch_ts = 1796212800.0
+
+    # The legacy queue used a prefix test, so this test-like ID could enter
+    # reconciliation regardless of which pending ledger table introduced it.
+    ledger.record_prediction(_prediction_record(ticker, ts=epoch_ts))
+    ledger.record_prediction_observation(
+        ticker, epoch_ts + 1.0, 599.0, {"signal": "UP"}
+    )
+    ledger.record_trade(TradeRecord(
+        mode="paper", contract_ticker=ticker, timestamp_iso=timestamp_iso,
+        side="YES", contracts=1, entry_price=0.20,
+        quote_source="KALSHI_LIVE_BOOK", fee_paid=0.01,
+        fair_prob_at_entry=0.70, net_edge=0.49, status="OPEN",
+        notes="Malformed ticker regression fixture",
+    ))
+    ledger.record_early_engine_checkpoint(
+        contract_ticker=ticker, timestamp_iso=timestamp_iso, epoch_ts=epoch_ts,
+        seconds_remaining=600.0, strike_price=90000.0, signal="UP",
+        confidence=70.0, up_prob=0.70, down_prob=0.30,
+    )
+    ledger.record_forecast_lock({
+        "contract_ticker": ticker, "timestamp_iso": timestamp_iso,
+        "epoch_ts": epoch_ts, "signal": "UP", "confidence": 70.0,
+        "up_prob": 0.70, "down_prob": 0.30, "forecast_mode": "OFFICIAL_BRTI",
+        "strike_price": 90000.0, "btc_price_at_lock": 90010.0,
+    })
+    ledger.record_checkpoint_prediction(
+        contract_ticker=ticker, checkpoint_type="PRIMARY_10M",
+        timestamp_iso=timestamp_iso, epoch_ts=epoch_ts,
+        strike_price=90000.0, btc_price_at_pred=90010.0,
+        seconds_remaining=600.0, signal="UP", confidence=70.0,
+        up_prob=0.70, down_prob=0.30, status="LOCKED",
+    )
+    ledger.record_absorption_reversal_observation(
+        contract_ticker=ticker, epoch_ts=epoch_ts + 2.0,
+        seconds_remaining=300.0, strike_price=90000.0,
+        classification="BUYER_ABSORPTION", signal="UP",
+        strength=70.0, confidence=70.0, reversal_confirmed=False,
+        payload={"test": True},
+    )
+    ledger.record_settlement_win_radar_observation(
+        ticker, epoch_ts + 3.0, 300.0, 90000.0, 90010.0,
+        0.70, 0.30, "UP", 0.9, "READY", {"test": True},
+    )
+
+    assert ticker not in ledger.get_unsettled_contract_tickers()
+
+
 def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_ordered(tmp_path):
     ledger = PredictionLedger()
     old_ticker = _kalshi_test_ticker()
