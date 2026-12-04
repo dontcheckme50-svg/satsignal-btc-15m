@@ -1562,15 +1562,30 @@ class PredictionLedger:
                 """SELECT
                        COUNT(*) AS total,
                        COUNT(*) FILTER (WHERE settled = 0) AS pending,
+                       COUNT(*) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                               AND settlement_source = 'KALSHI_VERIFIED') AS verified_settled,
+                       COUNT(*) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                               AND COALESCE(settlement_source, '') <> 'KALSHI_VERIFIED') AS unverified_settled,
                        COUNT(*) FILTER (WHERE final_signal = 'WAIT') AS waits,
-                       COUNT(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1) AS final_n,
-                       COALESCE(SUM(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND final_won IS NOT NULL), 0) AS final_wins,
-                       COUNT(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1) AS main_n,
-                       COALESCE(SUM(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND main_won IS NOT NULL), 0) AS main_wins,
-                       COUNT(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1) AS early_n,
-                       COALESCE(SUM(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND early_won IS NOT NULL), 0) AS early_wins,
+                       COUNT(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                                   AND settlement_source = 'KALSHI_VERIFIED') AS final_n,
+                       COALESCE(SUM(final_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                                        AND settlement_source = 'KALSHI_VERIFIED'
+                                                        AND final_won IS NOT NULL), 0) AS final_wins,
+                       COUNT(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                                  AND settlement_source = 'KALSHI_VERIFIED') AS main_n,
+                       COALESCE(SUM(main_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                                        AND settlement_source = 'KALSHI_VERIFIED'
+                                                        AND main_won IS NOT NULL), 0) AS main_wins,
+                       COUNT(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                                   AND settlement_source = 'KALSHI_VERIFIED') AS early_n,
+                       COALESCE(SUM(early_won) FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                                        AND settlement_source = 'KALSHI_VERIFIED'
+                                                        AND early_won IS NOT NULL), 0) AS early_wins,
                        AVG(POWER(up_prob - CASE WHEN actual_outcome = 'UP' THEN 1.0 ELSE 0.0 END, 2))
-                           FILTER (WHERE settled = 1 AND is_official_lock = 1 AND actual_outcome IN ('UP','DOWN')) AS brier
+                           FILTER (WHERE settled = 1 AND is_official_lock = 1
+                                   AND settlement_source = 'KALSHI_VERIFIED'
+                                   AND actual_outcome IN ('UP','DOWN')) AS brier
                    FROM predictions WHERE is_official_lock = 1"""
             ).fetchone()
             f = conn.execute(
@@ -1592,12 +1607,12 @@ class PredictionLedger:
                              AND ABS(kalshi_yes_probability - 0.5) >= 0.05
                              AND ((kalshi_yes_probability > 0.5) = (actual_outcome = 'UP'))
                        ) AS market_wins
-                   FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"""
+                   FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL AND settlement_source = 'KALSHI_VERIFIED'"""
             ).fetchone()
             early_stats = conn.execute(
                 """SELECT COUNT(*) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL) AS n,
                           COALESCE(SUM(won) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL), 0) AS wins
-                   FROM early_engine_checkpoints WHERE settled = 1"""
+                   FROM early_engine_checkpoints WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'"""
             ).fetchone()
             trade_stats = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
@@ -1619,7 +1634,10 @@ class PredictionLedger:
         today_pnl = self.get_today_realized_pnl()
         return Scoreboard(
             total_predictions=int(p["total"] or 0), pending_predictions=int(p["pending"] or 0),
-            total_settled=f_n, final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
+            total_settled=int(p["verified_settled"] or 0),
+            verified_settled_predictions=int(p["verified_settled"] or 0),
+            unverified_settled_predictions=int(p["unverified_settled"] or 0),
+            final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
             final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
             main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
             early_accuracy_pct=e_acc,
