@@ -15,7 +15,7 @@ MIGRATION_PATH = (
 
 
 def _normalized_migration() -> str:
-    return re.sub(r"\\s+", " ", MIGRATION_PATH.read_text(encoding="utf-8")).lower()
+    return re.sub(r"\s+", " ", MIGRATION_PATH.read_text(encoding="utf-8")).lower()
 
 
 def test_epoch_precision_migration_converts_only_the_three_legacy_real_columns():
