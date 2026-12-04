@@ -800,32 +800,87 @@ class PredictionLedger:
                 """SELECT checkpoint_type,
                           COUNT(*) AS total,
                           SUM(CASE WHEN signal = 'WAIT' THEN 1 ELSE 0 END) AS passes,
-                          SUM(CASE WHEN signal IN ('UP','DOWN') AND (settled = 0 OR settlement_source IS NULL OR settlement_source <> 'KALSHI_VERIFIED') THEN 1 ELSE 0 END) AS pending,
+                          SUM(CASE WHEN signal IN ('UP','DOWN')
+                                   AND (settled = 0 OR settlement_source IS DISTINCT FROM 'KALSHI_VERIFIED')
+                                   THEN 1 ELSE 0 END) AS pending,
                           SUM(CASE WHEN settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
                                    AND won = 1 THEN 1 ELSE 0 END) AS wins,
                           SUM(CASE WHEN settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
                                    AND won = 0 THEN 1 ELSE 0 END) AS losses,
-                          SUM(CASE WHEN settled = 1 AND settlement_source <> 'KALSHI_VERIFIED'
+                          SUM(CASE WHEN settled = 1
+                                   AND settlement_source IS DISTINCT FROM 'KALSHI_VERIFIED'
                                    AND signal IN ('UP','DOWN') THEN 1 ELSE 0 END) AS unverified_settled,
+                          COUNT(*) FILTER (
+                              WHERE payload_json::jsonb #> '{checkpoint_shadow_candidate_v1}' IS NOT NULL
+                          ) AS shadow_policy_observed,
+                          COUNT(*) FILTER (
+                              WHERE payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' = 'WAIT'
+                          ) AS shadow_passes,
+                          COUNT(*) FILTER (
+                              WHERE payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' IN ('UP','DOWN')
+                          ) AS shadow_eligible,
+                          COUNT(*) FILTER (
+                              WHERE payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' IN ('UP','DOWN')
+                                AND (settled = 0 OR settlement_source IS DISTINCT FROM 'KALSHI_VERIFIED')
+                          ) AS shadow_pending,
+                          COUNT(*) FILTER (
+                              WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                                AND actual_outcome IN ('UP','DOWN')
+                                AND payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' IN ('UP','DOWN')
+                          ) AS shadow_scored,
+                          COUNT(*) FILTER (
+                              WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                                AND actual_outcome IN ('UP','DOWN')
+                                AND payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' = actual_outcome
+                          ) AS shadow_wins,
+                          COUNT(*) FILTER (
+                              WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                                AND actual_outcome IN ('UP','DOWN')
+                                AND payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' IN ('UP','DOWN')
+                                AND payload_json::jsonb #>> '{checkpoint_shadow_candidate_v1,signal}' <> actual_outcome
+                          ) AS shadow_losses,
                           AVG(POWER(up_prob - CASE WHEN actual_outcome = 'UP' THEN 1.0 ELSE 0.0 END, 2))
                               FILTER (WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
                                       AND actual_outcome IN ('UP','DOWN')) AS brier_score
                    FROM checkpoint_predictions
                    WHERE checkpoint_type <> 'REVERSAL_WARNING'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                    GROUP BY checkpoint_type
                    ORDER BY CASE checkpoint_type
                        WHEN 'PRIMARY_10M' THEN 1
                        WHEN 'CONFIRM_7M' THEN 2
                        WHEN 'BACKUP_5M' THEN 3 ELSE 4 END"""
-             ).fetchall()
+            ).fetchall()
             result = []
             for row in rows:
                 item = dict(row)
                 wins, losses = int(item["wins"] or 0), int(item["losses"] or 0)
                 item["verified_scored"] = wins + losses
-                item["accuracy_pct"] = round(wins / (wins + losses) * 100.0, 2) if wins + losses else None
-                item["brier_score"] = round(float(item["brier_score"]), 4) if item["brier_score"] is not None else None
-                for key in ("total", "passes", "pending", "wins", "losses", "unverified_settled"):
+                item["accuracy_pct"] = (
+                    round(wins / (wins + losses) * 100.0, 2)
+                    if wins + losses else None
+                )
+                item["brier_score"] = (
+                    round(float(item["brier_score"]), 4)
+                    if item["brier_score"] is not None else None
+                )
+                shadow_wins = int(item["shadow_wins"] or 0)
+                shadow_losses = int(item["shadow_losses"] or 0)
+                item["shadow_scored"] = shadow_wins + shadow_losses
+                item["shadow_accuracy_pct"] = (
+                    round(shadow_wins / (shadow_wins + shadow_losses) * 100.0, 2)
+                    if shadow_wins + shadow_losses else None
+                )
+                observed = int(item["shadow_policy_observed"] or 0)
+                item["shadow_coverage_pct"] = (
+                    round(int(item["shadow_eligible"] or 0) / observed * 100.0, 2)
+                    if observed else None
+                )
+                for key in (
+                    "total", "passes", "pending", "wins", "losses", "unverified_settled",
+                    "shadow_policy_observed", "shadow_passes", "shadow_eligible",
+                    "shadow_pending", "shadow_scored", "shadow_wins", "shadow_losses",
+                ):
                     item[key] = int(item[key] or 0)
                 result.append(item)
             return result

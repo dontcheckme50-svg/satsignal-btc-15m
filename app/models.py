@@ -393,6 +393,15 @@ class CheckpointScoreboard(BaseModel):
     unverified_settled: int = 0
     accuracy_pct: Optional[float] = None
     brier_score: Optional[float] = None
+    shadow_policy_observed: int = 0
+    shadow_passes: int = 0
+    shadow_eligible: int = 0
+    shadow_pending: int = 0
+    shadow_scored: int = 0
+    shadow_wins: int = 0
+    shadow_losses: int = 0
+    shadow_accuracy_pct: Optional[float] = None
+    shadow_coverage_pct: Optional[float] = None
 
 
 

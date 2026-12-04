@@ -380,7 +380,7 @@ def test_postgres_settlement_grades_all_research_records_once():
 
 
 def test_checkpoint_scoreboard_requires_verified_settlement_and_upgrades_proxy_grade():
-    ticker = "KXBTC15M-CP-SCORE-" + uuid.uuid4().hex[:12]
+    ticker = "KXBTC15M-26DEC021200-00"
     ledger = PredictionLedger()
     ledger.record_checkpoint_prediction(
         contract_ticker=ticker,
@@ -435,3 +435,90 @@ def test_checkpoint_scoreboard_requires_verified_settlement_and_upgrades_proxy_g
     assert score["wins"] == 0 and score["losses"] == 1
     assert score["accuracy_pct"] == 0.0
     assert score["brier_score"] == pytest.approx(0.49)
+
+
+def test_checkpoint_shadow_scoreboard_grades_only_kalshi_verified_candidate(tmp_path):
+    ticker = "KXBTC15M-26DEC021200-01"
+    ledger = PredictionLedger()
+    candidate_payload = {
+        "checkpoint_shadow_candidate_v1": {
+            "policy_id": "CHECKPOINT_SHADOW_GUARD_V1",
+            "shadow_only": True,
+            "eligible": True,
+            "signal": "UP",
+            "source_signal": "UP",
+            "confidence": 70.0,
+            "confidence_floor": 65.0,
+            "reasons": [],
+        }
+    }
+    ledger.record_checkpoint_prediction(
+        contract_ticker=ticker,
+        checkpoint_type="PRIMARY_10M",
+        timestamp_iso="2026-12-02 12:00:00 UTC",
+        epoch_ts=1796212800.0,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        seconds_remaining=600.0,
+        signal="UP",
+        confidence=70.0,
+        up_prob=0.70,
+        down_prob=0.30,
+        status="LOCKED",
+        rationale="shadow scoreboard source test",
+        payload=candidate_payload,
+    )
+
+    ledger.settle_contract(
+        ticker, settlement_price=90020.0,
+        official_result="UP", settlement_source="SPOT_CLOSE_PROXY",
+    )
+    score = next(
+        row for row in ledger.get_checkpoint_scoreboard()
+        if row["checkpoint_type"] == "PRIMARY_10M"
+    )
+    assert score["shadow_policy_observed"] >= 1
+    assert score["shadow_eligible"] >= 1
+    assert score["shadow_pending"] >= 1
+    assert score["shadow_scored"] == 0
+    assert score["shadow_accuracy_pct"] is None
+
+    ledger.settle_contract(
+        ticker, settlement_price=89990.0,
+        official_result="DOWN", settlement_source="KALSHI_VERIFIED",
+    )
+
+    # A malformed ticker with a KALSHI_VERIFIED label must not enter the
+    # official checkpoint or shadow accuracy totals.
+    noncanonical_ticker = "KXBTC15M-SHADOW-FAKE"
+    ledger.record_checkpoint_prediction(
+        contract_ticker=noncanonical_ticker,
+        checkpoint_type="PRIMARY_10M",
+        timestamp_iso="2026-12-02 12:00:01 UTC",
+        epoch_ts=1796212801.0,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        seconds_remaining=599.0,
+        signal="UP",
+        confidence=90.0,
+        up_prob=0.90,
+        down_prob=0.10,
+        status="LOCKED",
+        rationale="malformed ticker must be excluded",
+        payload=candidate_payload,
+    )
+    ledger.settle_contract(
+        noncanonical_ticker, settlement_price=90020.0,
+        official_result="UP", settlement_source="KALSHI_VERIFIED",
+    )
+    score = next(
+        row for row in ledger.get_checkpoint_scoreboard()
+        if row["checkpoint_type"] == "PRIMARY_10M"
+    )
+    assert score["verified_scored"] == 1
+    assert score["shadow_policy_observed"] == 1
+    assert score["shadow_eligible"] == 1
+    assert score["shadow_scored"] == 1
+    assert score["shadow_wins"] == 0
+    assert score["shadow_losses"] == 1
+    assert score["shadow_accuracy_pct"] == 0.0
