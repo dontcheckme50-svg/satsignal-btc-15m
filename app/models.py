@@ -318,6 +318,9 @@ class Scoreboard(BaseModel):
     total_predictions: int = 0
     pending_predictions: int = 0
     total_settled: int = 0
+    verified_settled_predictions: int = 0
+    unverified_settled_predictions: int = 0
+    excluded_non_kalshi_ticker_predictions: int = 0
     final_scored: int = 0
     final_wins: int = 0
     final_losses: int = 0
