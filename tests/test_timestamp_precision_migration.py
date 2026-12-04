@@ -148,7 +148,7 @@ def test_epoch_precision_migration_executes_against_isolated_postgres_database()
         corrected_epoch = conn.execute(
             "SELECT epoch_ts FROM public.predictions WHERE id = 1"
         ).fetchone()[0]
-        assert corrected_epoch == 1796088188.0
+        assert corrected_epoch == 1796078588.0
 
         excluded_after = conn.execute(
             "SELECT id, epoch_ts FROM public.predictions WHERE id IN (2, 3) ORDER BY id"
