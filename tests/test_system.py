@@ -1,5 +1,6 @@
 import asyncio
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import pytest
@@ -19,6 +20,15 @@ from app.models import (
 
 
 
+
+
+def _kalshi_test_ticker():
+    value = uuid.uuid4().int
+    day = value % 28 + 1
+    slot = (value >> 8) % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    return f"KXBTC15M-26NOV{day:02d}{hour:02d}{minute:02d}-{minute:02d}"
 
 
 def _observed_price_bars(now, base_price=90000.0):
@@ -1171,11 +1181,15 @@ async def test_primary_spot_stream_clean_close_is_backed_off(monkeypatch):
 
 def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_ordered(tmp_path):
     ledger = PredictionLedger()
+    old_ticker = _kalshi_test_ticker()
+    new_ticker = _kalshi_test_ticker()
     ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=0.5))
-    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=2.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1.0))
+    ledger.record_prediction(_prediction_record(new_ticker, ts=2.0))
+    ledger.record_prediction(_prediction_record(old_ticker, ts=1.0))
+    # A KXBTC15M prefix alone is not enough: malformed/test suffixes are excluded.
+    ledger.record_prediction(_prediction_record("KXBTC15M-ROTATE-1", ts=0.25))
 
-    assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
+    assert ledger.get_unsettled_contract_tickers() == [old_ticker, new_ticker]
 
 
 @pytest.mark.asyncio
@@ -1184,7 +1198,7 @@ async def test_settlement_database_calls_run_off_event_loop(tmp_path, monkeypatc
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-THREAD-CHECK"
+    ticker = _kalshi_test_ticker()
     ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1226,8 +1240,8 @@ async def test_settlement_reconciliation_is_bounded_to_ten_and_five_concurrent(t
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    for i in range(7):
-        ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
+    for i, ticker in enumerate([_kalshi_test_ticker() for _ in range(7)]):
+        ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1256,7 +1270,7 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(12)]
+    tickers = [_kalshi_test_ticker() for _ in range(12)]
     for i, ticker in enumerate(tickers):
         ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
@@ -1351,8 +1365,8 @@ async def test_settlement_reconciliation_checks_ten_with_at_most_five_concurrent
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    for i in range(12):
-        ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
+    for i, ticker in enumerate([_kalshi_test_ticker() for _ in range(12)]):
+        ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1385,7 +1399,7 @@ async def test_settlement_reconciliation_rotates_through_large_unsettled_backlog
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(25)]
+    tickers = [_kalshi_test_ticker() for _ in range(25)]
     for i, ticker in enumerate(tickers):
         ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
@@ -2066,7 +2080,7 @@ def test_verified_outcome_settles_paper_trade_without_prediction_lock(
 async def test_settlement_reconciler_discovers_open_trade_without_prediction_lock(tmp_path, monkeypatch):
     from app.orchestrator import PredictorOrchestrator
 
-    ticker = "KXBTC15M-TRADE-ONLY-RECONCILE"
+    ticker = _kalshi_test_ticker()
     ledger = PredictionLedger()
     ledger.record_trade(TradeRecord(
         mode="paper",
