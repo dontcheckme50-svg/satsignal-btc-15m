@@ -1298,3 +1298,79 @@ def test_confirmed_radar_control_is_a_safety_veto_not_an_independent_core_vote()
     assert final.signal == Signal.WAIT
     assert final.agreement_status == "CONTROL_CONFLICT"
     assert any("Confirmed Radar Control" in item for item in final.agreement_details)
+
+
+def test_engine_f_calibration_uses_only_verified_real_kalshi_contracts():
+    ledger = PredictionLedger()
+
+    def ticker_for(index):
+        hour, quarter = divmod(index, 4)
+        minute = quarter * 15
+        return f"KXBTC15M-26NOV28{hour:02d}{minute:02d}-{index % 60:02d}"
+
+    timestamp_iso = "2026-11-28 12:00:00 UTC"
+    epoch_ts = 1795867200.0
+
+    # Thirty valid official-BRTI forecasts establish the calibration minimum.
+    for index in range(30):
+        ticker = ticker_for(index)
+        outcome = "UP" if index % 2 == 0 else "DOWN"
+        up_prob = 0.80 if outcome == "UP" else 0.20
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": timestamp_iso,
+            "epoch_ts": epoch_ts,
+            "signal": outcome,
+            "forecast_mode": "OFFICIAL_BRTI",
+            "confidence": 80.0,
+            "up_prob": up_prob,
+            "down_prob": 1.0 - up_prob,
+            "strike_price": 100000.0,
+            "btc_price_at_lock": 100010.0,
+        })
+        ledger.settle_contract(
+            ticker, settlement_price=None, official_result=outcome,
+            settlement_source="KALSHI_VERIFIED",
+        )
+
+    # A malformed ticker carrying the verified label is not a real exchange
+    # contract and must not inflate Engine F's sample count.
+    malformed_ticker = "KXBTC15M-TEST-FORECAST"
+    ledger.record_forecast_lock({
+        "contract_ticker": malformed_ticker,
+        "timestamp_iso": timestamp_iso,
+        "epoch_ts": epoch_ts,
+        "signal": "UP",
+        "forecast_mode": "OFFICIAL_BRTI",
+        "confidence": 80.0,
+        "up_prob": 0.80,
+        "down_prob": 0.20,
+        "strike_price": 100000.0,
+        "btc_price_at_lock": 100010.0,
+    })
+    ledger.settle_contract(
+        malformed_ticker, settlement_price=None, official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+
+    # Valid-format contracts graded from a spot proxy are also ineligible.
+    for index in range(2):
+        ticker = ticker_for(40 + index)
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": timestamp_iso,
+            "epoch_ts": epoch_ts,
+            "signal": "UP",
+            "forecast_mode": "OFFICIAL_BRTI",
+            "confidence": 80.0,
+            "up_prob": 0.80,
+            "down_prob": 0.20,
+            "strike_price": 100000.0,
+            "btc_price_at_lock": 100010.0,
+        })
+        ledger.settle_contract(
+            ticker, settlement_price=100020.0, official_result=None,
+            settlement_source="SPOT_CLOSE_PROXY",
+        )
+
+    assert ledger.get_forecast_calibration()["calibration_samples"] == 30
