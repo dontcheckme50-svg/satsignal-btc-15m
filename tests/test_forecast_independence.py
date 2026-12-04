@@ -330,10 +330,10 @@ def test_engine_f_lock_is_persisted_and_immutable_in_supabase():
 def test_tape_only_research_locks_do_not_contaminate_official_brti_calibration():
     ledger = PredictionLedger()
     for index in range(30):
-        slot = index
+        slot = index % 96
         hour, quarter = divmod(slot, 4)
         minute = quarter * 15
-        ticker = f"KXBTC15M-26NOV28{hour:02d}{minute:02d}-{index:02d}"
+        ticker = f"KXBTC15M-26NOV28{hour:02d}{minute:02d}-{minute:02d}"
         outcome = "UP" if index % 2 == 0 else "DOWN"
         up_prob = 0.70 if outcome == "UP" else 0.30
         ledger.record_forecast_lock({
@@ -365,7 +365,8 @@ def test_forecast_scoreboard_compares_engine_f_to_fresh_kalshi_market():
         (1, "UP", 0.80),
         (2, "DOWN", 0.20),
     ):
-        ticker = f"KXBTC15M-26NOV2900{index * 15:02d}-{index:02d}"
+        minute = index * 15
+        ticker = f"KXBTC15M-26NOV2900{minute:02d}-{minute:02d}"
         up_prob = 0.80 if outcome == "UP" else 0.20
         ledger.record_forecast_lock({
             "contract_ticker": ticker,
