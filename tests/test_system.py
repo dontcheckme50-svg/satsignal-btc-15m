@@ -3204,3 +3204,61 @@ async def test_settlement_lookup_diagnostics_explain_non_final_market(monkeypatc
     assert diagnostics["last_market_status"] == "determined"
     assert diagnostics["last_market_result"] == "yes"
     assert diagnostics["last_reason"] == "MARKET_NOT_FINAL"
+
+
+def test_scoreboard_counts_only_kalshi_verified_settlements(tmp_path):
+    ledger = PredictionLedger()
+    verified_ticker = "KXBTC15M-SCORE-VERIFIED"
+    proxy_ticker = "KXBTC15M-SCORE-PROXY"
+
+    ledger.record_prediction(
+        _prediction_record(verified_ticker, final=Signal.UP, main=Signal.UP, early=Signal.UP)
+    )
+    ledger.record_prediction(
+        _prediction_record(proxy_ticker, final=Signal.DOWN, main=Signal.DOWN, early=Signal.DOWN, ts=1794873630.0)
+    )
+
+    def forecast_lock(ticker, ts, signal, yes_probability):
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker,
+            "timestamp_iso": datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "epoch_ts": ts,
+            "signal": signal,
+            "confidence": 70.0,
+            "up_prob": 0.70 if signal == "UP" else 0.30,
+            "down_prob": 0.30 if signal == "UP" else 0.70,
+            "forecast_mode": "OFFICIAL_BRTI",
+            "kalshi_yes_probability": yes_probability,
+            "strike_price": 90000.0,
+            "btc_price_at_lock": 90010.0,
+        })
+
+    forecast_lock(verified_ticker, 1794873600.0, "UP", 0.70)
+    forecast_lock(proxy_ticker, 1794873630.0, "DOWN", 0.30)
+
+    ledger.settle_contract(
+        verified_ticker, 90020.0,
+        official_result="UP", settlement_source="KALSHI_VERIFIED",
+    )
+    ledger.settle_contract(
+        proxy_ticker, 90020.0,
+        official_result=None, settlement_source="SPOT_CLOSE_PROXY",
+    )
+
+    scoreboard = ledger.get_scoreboard()
+    assert scoreboard.total_predictions == 2
+    assert scoreboard.pending_predictions == 0
+    assert scoreboard.total_settled == 1
+    assert scoreboard.verified_settled_predictions == 1
+    assert scoreboard.unverified_settled_predictions == 1
+
+    assert scoreboard.final_scored == 1
+    assert scoreboard.final_wins == 1
+    assert scoreboard.final_losses == 0
+    assert scoreboard.final_accuracy_pct == 100.0
+    assert scoreboard.main_scored == 1
+    assert scoreboard.early_scored == 1
+
+    assert scoreboard.forecast_scored == 1
+    assert scoreboard.forecast_brti_scored == 1
+    assert scoreboard.kalshi_market_scored == 1
