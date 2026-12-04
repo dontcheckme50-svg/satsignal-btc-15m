@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from app.models import ContractInfo, FinalDecisionReport, Signal
+from app.checkpoint_shadow_policy import build_checkpoint_shadow_candidate
 from app.orchestrator import PredictorOrchestrator, _apply_actionability_interlock, _resolve_forecast
 
 
@@ -234,3 +235,97 @@ def test_engine_e_and_checkpoint_share_model_probability_forecast_resolution():
     assert confidence == 58.0
     assert up_probability == 0.515
     assert down_probability == 0.485
+
+
+def test_shadow_candidate_requires_fresh_official_brti_and_kalshi_agreement():
+    evidence = {
+        "official_brti_price": 90012.0,
+        "official_brti_age_seconds": 0.4,
+        "brti_conflict": False,
+    }
+    market = {
+        "kalshi_market_status": "READY",
+        "kalshi_market_signal": "UP",
+    }
+
+    candidate = build_checkpoint_shadow_candidate(
+        "PRIMARY_10M", Signal.UP, 65.0, evidence, market
+    )
+
+    assert candidate["eligible"] is True
+    assert candidate["signal"] == "UP"
+    assert candidate["shadow_only"] is True
+    assert candidate["policy_id"] == "CHECKPOINT_SHADOW_GUARD_V1"
+    assert candidate["reasons"] == []
+
+
+def test_shadow_candidate_rejects_stale_brti_conflict_or_opposing_kalshi():
+    evidence = {
+        "official_brti_price": 90012.0,
+        "official_brti_age_seconds": 6.0,
+        "brti_conflict": True,
+    }
+    market = {
+        "kalshi_market_status": "READY",
+        "kalshi_market_signal": "DOWN",
+    }
+
+    candidate = build_checkpoint_shadow_candidate(
+        "CONFIRM_7M", Signal.UP, 80.0, evidence, market
+    )
+
+    assert candidate["eligible"] is False
+    assert candidate["signal"] == "WAIT"
+    assert "OFFICIAL_BRTI_NOT_FRESH" in candidate["reasons"]
+    assert "SPOT_BRTI_CONFLICT_OR_UNKNOWN" in candidate["reasons"]
+    assert "KALSHI_MARKET_DOES_NOT_CONFIRM" in candidate["reasons"]
+
+
+def test_shadow_candidate_requires_confidence_floor_and_never_uses_missing_brti():
+    candidate = build_checkpoint_shadow_candidate(
+        "BACKUP_5M",
+        Signal.DOWN,
+        64.9,
+        {"official_brti_price": None, "official_brti_age_seconds": None, "brti_conflict": False},
+        {"kalshi_market_status": "READY", "kalshi_market_signal": "DOWN"},
+    )
+
+    assert candidate["eligible"] is False
+    assert candidate["signal"] == "WAIT"
+    assert "OFFICIAL_BRTI_PRICE_UNAVAILABLE" in candidate["reasons"]
+    assert "OFFICIAL_BRTI_NOT_FRESH" in candidate["reasons"]
+    assert "CONFIDENCE_BELOW_FLOOR" in candidate["reasons"]
+
+
+def test_shadow_candidate_is_persisted_without_changing_official_checkpoint():
+    orchestrator = _orchestrator()
+    contract = _contract(600.0)
+    evidence = SimpleNamespace(
+        live_price=90010.0,
+        model_dump=lambda: {
+            "live_price": 90010.0,
+            "official_brti_price": 90012.0,
+            "official_brti_age_seconds": 0.4,
+            "brti_conflict": False,
+        },
+    )
+    radar = _radar(side=Signal.UP)
+    radar.model_dump = lambda: {
+        "effective_control": "UP",
+        "kalshi_market_status": "READY",
+        "kalshi_market_signal": "UP",
+    }
+    final = FakeFinal(Signal.UP)
+
+    orchestrator._update_checkpoint_lifecycle(
+        contract, final, radar, evidence, 1000.0, True
+    )
+
+    row = orchestrator.ledger.rows[(contract.ticker, "PRIMARY_10M")]
+    candidate = row["payload"]["checkpoint_shadow_candidate_v1"]
+
+    assert row["signal"] == "UP"
+    assert row["up_prob"] == final.up_probability
+    assert candidate["eligible"] is True
+    assert candidate["signal"] == "UP"
+    assert candidate["shadow_only"] is True
