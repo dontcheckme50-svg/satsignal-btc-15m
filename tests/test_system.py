@@ -2059,7 +2059,8 @@ async def test_official_settlement_without_expiration_value_never_uses_current_s
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    ledger.record_prediction(_prediction_record("KXBTC15M-NO-EXPIRATION-VALUE", final=Signal.UP))
+    ticker = _kalshi_test_ticker()
+    ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
     hub = MarketDataHub()
     async def verified_without_price(_ticker):
         return "UP", None
