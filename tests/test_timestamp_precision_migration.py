@@ -53,3 +53,10 @@ def test_epoch_precision_migration_does_not_delete_or_rewrite_other_ledger_rows(
     assert "truncate " not in sql
     assert "update public.prediction_observations" not in sql
     assert "update public.multi_exchange_reference" not in sql
+
+
+def test_epoch_precision_migration_has_bounded_lock_and_statement_waits():
+    sql = _normalized_migration()
+
+    assert "set local lock_timeout = '5s'" in sql
+    assert "set local statement_timeout = '60s'" in sql
