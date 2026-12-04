@@ -94,7 +94,11 @@ def test_postgres_ledger_lock_settlement_and_scoreboard():
 
 
 def test_postgres_engine_backtest_rows_join_only_verified_official_settlements():
-    ticker = "KXBTC15M-BT-" + uuid.uuid4().hex[:12]
+    slot = uuid.uuid4().int % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    suffix = uuid.uuid4().int % 100
+    ticker = f"KXBTC15M-26NOV20{hour:02d}{minute:02d}-{suffix:02d}"
     ledger = PredictionLedger()
     close_ts = 1795176300.0
     prediction = PredictionRecord(
@@ -163,7 +167,11 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
 
 
 def test_postgres_verified_settlement_includes_contract_without_directional_lock():
-    ticker = "KXBTC15M-WAIT-" + uuid.uuid4().hex[:12]
+    slot = uuid.uuid4().int % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    suffix = uuid.uuid4().int % 100
+    ticker = f"KXBTC15M-26NOV20{hour:02d}{minute:02d}-{suffix:02d}"
     ledger = PredictionLedger()
     close_ts = 1795176300.0
     payload = {
