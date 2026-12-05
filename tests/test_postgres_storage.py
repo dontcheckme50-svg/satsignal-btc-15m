@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_postgres_ledger_lock_settlement_and_scoreboard():
-    ticker = "KXBTC15M-PG-" + uuid.uuid4().hex[:12]
+    ticker = "KXBTC15M-26NOV301910-00"
     ledger = PredictionLedger()
     prediction = PredictionRecord(
         contract_ticker=ticker,
@@ -160,7 +160,7 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
 
 
 def test_postgres_verified_settlement_includes_contract_without_directional_lock():
-    ticker = "KXBTC15M-WAIT-" + uuid.uuid4().hex[:12]
+    ticker = "KXBTC15M-26NOV301911-00"
     ledger = PredictionLedger()
     close_ts = 1795176300.0
     payload = {
