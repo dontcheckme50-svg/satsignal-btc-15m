@@ -1273,7 +1273,6 @@ class PredictionLedger:
     def get_unsettled_contract_tickers(self) -> List[str]:
         # Only canonical official Kalshi BTC 15-minute tickers may reach the
         # settlement API. Test fixtures and malformed lookalikes stay out.
-        canonical = "contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'"
         with self._connection() as conn:
             rows = conn.execute(
                 """WITH pending AS (
@@ -1281,7 +1280,7 @@ class PredictionLedger:
                        FROM predictions
                        WHERE settled = 0 AND is_official_lock = 1
                          AND contract_ticker LIKE 'KXBTC15M%'
-                         AND ${canonical}
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT o.contract_ticker, MIN(o.epoch_ts) AS first_seen
@@ -1291,8 +1290,7 @@ class PredictionLedger:
                          AND NOT EXISTS (
                              SELECT 1 FROM predictions p
                              WHERE p.contract_ticker = o.contract_ticker
-                               AND p.is_official_lock = 1
-                               AND p.settled = 1
+                               AND p.is_official_lock = 1 AND p.settled = 1
                          )
                          AND NOT EXISTS (
                              SELECT 1 FROM verified_contract_settlements s
@@ -1301,43 +1299,40 @@ class PredictionLedger:
                        GROUP BY o.contract_ticker
                        UNION ALL
                        SELECT contract_ticker,
-                              COALESCE(
-                                  EXTRACT(EPOCH FROM MIN(timestamp_iso::timestamptz)),
-                                  0.0
-                              ) AS first_seen
+                              COALESCE(EXTRACT(EPOCH FROM MIN(timestamp_iso::timestamptz)), 0.0) AS first_seen
                        FROM trades
                        WHERE status = 'OPEN' AND contract_ticker LIKE 'KXBTC15M%'
-                         AND ${canonical}
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM early_engine_checkpoints
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
-                         AND ${canonical}
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM forecast_locks
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
-                         AND ${canonical}
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM checkpoint_predictions
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
-                         AND ${canonical}
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM absorption_reversal_observations
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
-                         AND ${canonical}
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM settlement_win_radar_observations
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
-                         AND ${canonical}
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        GROUP BY contract_ticker
                    )
                    SELECT contract_ticker, MIN(first_seen) AS first_seen
