@@ -580,7 +580,7 @@ def test_manual_engine_f_research_lock_does_not_require_final_engine_consensus()
 
 def test_engine_f_lock_is_in_settlement_queue_and_graded_by_verified_outcome():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-ENGINEF-SETTLE-" + uuid.uuid4().hex[:10]
+    ticker = "KXBTC15M-26NOV301915-00"
     ledger.record_forecast_lock({
         "contract_ticker": ticker,
         "timestamp_iso": "2026-11-24 12:05:00 UTC",
