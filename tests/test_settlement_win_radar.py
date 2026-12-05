@@ -252,7 +252,7 @@ def test_win_radar_probability_is_monotonic_with_brtI_distance_from_strike():
 
 def test_win_radar_observation_is_idempotent_and_scored_from_verified_result():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-WIN-LEDGER-" + uuid.uuid4().hex[:10]
+    ticker = "KXBTC15M-26NOV301914-00"
     payload = {"model": "test", "signal": "UP"}
     first = ledger.record_settlement_win_radar_observation(
         contract_ticker=ticker, epoch_ts=1800000001.0, seconds_remaining=120.0,
