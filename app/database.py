@@ -1271,8 +1271,9 @@ class PredictionLedger:
             return int(cur.lastrowid)
 
     def get_unsettled_contract_tickers(self) -> List[str]:
-        # Reconcile official prediction locks, research observations, and open paper trades.
-        # Synthetic proxy contracts must never enter the official queue.
+        # Only canonical official Kalshi BTC 15-minute tickers may reach the
+        # settlement API. Test fixtures and malformed lookalikes stay out.
+        canonical = "contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'"
         with self._connection() as conn:
             rows = conn.execute(
                 """WITH pending AS (
@@ -1280,11 +1281,13 @@ class PredictionLedger:
                        FROM predictions
                        WHERE settled = 0 AND is_official_lock = 1
                          AND contract_ticker LIKE 'KXBTC15M%'
+                         AND ${canonical}
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT o.contract_ticker, MIN(o.epoch_ts) AS first_seen
                        FROM prediction_observations o
                        WHERE o.contract_ticker LIKE 'KXBTC15M%'
+                         AND o.contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                          AND NOT EXISTS (
                              SELECT 1 FROM predictions p
                              WHERE p.contract_ticker = o.contract_ticker
@@ -1303,33 +1306,39 @@ class PredictionLedger:
                                   0.0
                               ) AS first_seen
                        FROM trades
-                       WHERE status = 'OPEN' AND contract_ticker LIKE 'KXBTC15M%' AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
+                       WHERE status = 'OPEN' AND contract_ticker LIKE 'KXBTC15M%'
+                         AND ${canonical}
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM early_engine_checkpoints
-                       WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%' AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
+                       WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                         AND ${canonical}
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM forecast_locks
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                         AND ${canonical}
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM checkpoint_predictions
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                         AND ${canonical}
                        GROUP BY contract_ticker
                        UNION ALL
                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
                        FROM absorption_reversal_observations
                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                         AND ${canonical}
                        GROUP BY contract_ticker
-                        UNION ALL
-                        SELECT contract_ticker, MIN(epoch_ts) AS first_seen
-                        FROM settlement_win_radar_observations
-                        WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
-                        GROUP BY contract_ticker
+                       UNION ALL
+                       SELECT contract_ticker, MIN(epoch_ts) AS first_seen
+                       FROM settlement_win_radar_observations
+                       WHERE settled = 0 AND contract_ticker LIKE 'KXBTC15M%'
+                         AND ${canonical}
+                       GROUP BY contract_ticker
                    )
                    SELECT contract_ticker, MIN(first_seen) AS first_seen
                    FROM pending
