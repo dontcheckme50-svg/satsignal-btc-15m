@@ -1336,7 +1336,13 @@ class PredictionLedger:
                    GROUP BY contract_ticker
                    ORDER BY first_seen ASC"""
             ).fetchall()
-            return [row["contract_ticker"] for row in rows]
+            import re
+            canonical_ticker = re.compile(r"^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$")
+            return [
+                row["contract_ticker"]
+                for row in rows
+                if canonical_ticker.fullmatch(row["contract_ticker"] or "")
+            ]
 
     def count_trades_for_ticker(self, contract_ticker: str) -> int:
         with self._connection() as conn:

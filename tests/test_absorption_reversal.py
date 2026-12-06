@@ -191,7 +191,7 @@ def test_order_book_is_not_an_input_to_the_absorption_reversal_detector():
 
 def test_absorption_research_observation_is_idempotent_and_graded_by_verified_result():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-ABSORB-VERIFIED-" + uuid.uuid4().hex[:10]
+    ticker = "KXBTC15M-26NOV301913-00"
     payload = {
         "status": "READY",
         "classification": "BEARISH_REVERSAL_CONFIRMED",

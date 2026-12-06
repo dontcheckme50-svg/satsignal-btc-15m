@@ -87,7 +87,7 @@ def test_early_engine_checkpoint_rejects_invalid_capture_conditions(
 
 def test_early_engine_checkpoint_is_immutable_and_only_verified_kalshi_grades_it():
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-EARLY-LEDGER-" + uuid4().hex[:12]
+    ticker = "KXBTC15M-26NOV301912-00"
     args = dict(
         contract_ticker=ticker,
         timestamp_iso="2026-12-01 12:05:00 UTC",

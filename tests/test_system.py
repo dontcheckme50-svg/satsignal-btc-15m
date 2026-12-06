@@ -1172,10 +1172,11 @@ async def test_primary_spot_stream_clean_close_is_backed_off(monkeypatch):
 def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_ordered(tmp_path):
     ledger = PredictionLedger()
     ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=0.5))
-    ledger.record_prediction(_prediction_record("KXBTC15M-NEW", ts=2.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-OLD", ts=1.0))
+    ledger.record_prediction(_prediction_record("KXBTC15M-TEST", ts=0.75))
+    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV301901-00", ts=2.0))
+    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV301900-00", ts=1.0))
 
-    assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-OLD", "KXBTC15M-NEW"]
+    assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-26NOV301900-00", "KXBTC15M-26NOV301901-00"]
 
 
 @pytest.mark.asyncio
@@ -1184,7 +1185,7 @@ async def test_settlement_database_calls_run_off_event_loop(tmp_path, monkeypatc
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-THREAD-CHECK"
+    ticker = "KXBTC15M-26NOV301902-00"
     ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1227,7 +1228,7 @@ async def test_settlement_reconciliation_is_bounded_to_ten_and_five_concurrent(t
 
     ledger = PredictionLedger()
     for i in range(7):
-        ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
+        ledger.record_prediction(_prediction_record(f"KXBTC15M-26NOV30{1900 + i:04d}-00", ts=1794873600.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1256,7 +1257,7 @@ async def test_settlement_reconciliation_rotates_past_unsettled_oldest_batch(tmp
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(12)]
+    tickers = [f"KXBTC15M-26NOV30{1900 + i:04d}-00" for i in range(12)]
     for i, ticker in enumerate(tickers):
         ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
@@ -1352,7 +1353,7 @@ async def test_settlement_reconciliation_checks_ten_with_at_most_five_concurrent
 
     ledger = PredictionLedger()
     for i in range(12):
-        ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
+        ledger.record_prediction(_prediction_record(f"KXBTC15M-26NOV30{1900 + i:04d}-00", ts=1794873600.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1385,7 +1386,7 @@ async def test_settlement_reconciliation_rotates_through_large_unsettled_backlog
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    tickers = [f"KXBTC15M-ROTATE-{i}" for i in range(25)]
+    tickers = [f"KXBTC15M-26NOV30{1900 + i:04d}-00" for i in range(25)]
     for i, ticker in enumerate(tickers):
         ledger.record_prediction(_prediction_record(ticker, ts=1794873600.0 + i))
 
@@ -1992,7 +1993,7 @@ async def test_official_settlement_without_expiration_value_never_uses_current_s
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    ledger.record_prediction(_prediction_record("KXBTC15M-NO-EXPIRATION-VALUE", final=Signal.UP))
+    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV301916-00", final=Signal.UP))
     hub = MarketDataHub()
     async def verified_without_price(_ticker):
         return "UP", None
@@ -2066,7 +2067,7 @@ def test_verified_outcome_settles_paper_trade_without_prediction_lock(
 async def test_settlement_reconciler_discovers_open_trade_without_prediction_lock(tmp_path, monkeypatch):
     from app.orchestrator import PredictorOrchestrator
 
-    ticker = "KXBTC15M-TRADE-ONLY-RECONCILE"
+    ticker = "KXBTC15M-26NOV301903-00"
     ledger = PredictionLedger()
     ledger.record_trade(TradeRecord(
         mode="paper",
