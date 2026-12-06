@@ -1228,7 +1228,7 @@ async def test_settlement_reconciliation_is_bounded_to_ten_and_five_concurrent(t
 
     ledger = PredictionLedger()
     for i in range(7):
-        ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
+        ledger.record_prediction(_prediction_record(f"KXBTC15M-26NOV30{1900 + i:04d}-00", ts=1794873600.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1353,7 +1353,7 @@ async def test_settlement_reconciliation_checks_ten_with_at_most_five_concurrent
 
     ledger = PredictionLedger()
     for i in range(12):
-        ledger.record_prediction(_prediction_record(f"KXBTC15M-{i}", ts=1794873600.0 + i))
+        ledger.record_prediction(_prediction_record(f"KXBTC15M-26NOV30{1900 + i:04d}-00", ts=1794873600.0 + i))
 
     hub = MarketDataHub()
     orchestrator = PredictorOrchestrator(hub, ledger)
@@ -1993,7 +1993,7 @@ async def test_official_settlement_without_expiration_value_never_uses_current_s
     from app.orchestrator import PredictorOrchestrator
 
     ledger = PredictionLedger()
-    ledger.record_prediction(_prediction_record("KXBTC15M-NO-EXPIRATION-VALUE", final=Signal.UP))
+    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV301916-00", final=Signal.UP))
     hub = MarketDataHub()
     async def verified_without_price(_ticker):
         return "UP", None
