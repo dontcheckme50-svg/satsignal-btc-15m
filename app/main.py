@@ -431,6 +431,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Independent research vote (not an actionable trade)</span><span id="forecast-model-vote">WAIT</span></div>
       <div class="kv"><span>Research lock eligibility</span><span id="forecast-research-status">--</span></div>
       <div class="kv"><span>Model confidence</span><span id="forecast-conf" class="big-val">50.0%</span></div>
+      <div class="bar-wrap"><div class="bar-label"><span>Live forecast confidence</span><span id="forecast-confidence-label">0.0%</span></div><div class="bar-track"><div id="forecast-confidence-bar" class="bar-fill-up" style="width:0%"></div></div></div>
+      <div class="kv"><span>Confidence captured at lock</span><span id="forecast-locked-confidence">--</span></div>
       <div class="kv"><span>Model UP probability</span><span id="forecast-up">50.0%</span></div>
       <div class="kv"><span>Model DOWN probability</span><span id="forecast-down">50.0%</span></div>
       <div class="kv"><span>Settled F calibration</span><span id="forecast-calibration">0 / 30 locks</span></div>
@@ -750,6 +752,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? "QUALIFIED — INDEPENDENT RESEARCH LOCK"
       : "NOT QUALIFIED — INSUFFICIENT / DEGRADED EVIDENCE";
     document.getElementById("forecast-conf").textContent = `${Number(forecast.confidence || 0).toFixed(1)}%`;
+    const liveForecastConfidence = Math.max(0, Math.min(100, Number(forecast.confidence || 0)));
+    document.getElementById("forecast-confidence-label").textContent = `${liveForecastConfidence.toFixed(1)}%`;
+    document.getElementById("forecast-confidence-bar").style.width = `${liveForecastConfidence}%`;
+    document.getElementById("forecast-locked-confidence").textContent = forecast.locked
+      ? `${Number(forecast.locked_confidence ?? forecast.confidence).toFixed(1)}% · ${forecast.locked_signal || ""}`
+      : "Not captured — live confidence shown above";
     document.getElementById("forecast-up").textContent = `${(Number(forecast.up_probability ?? 0.5)*100).toFixed(1)}%`;
     document.getElementById("forecast-down").textContent = `${(Number(forecast.down_probability ?? 0.5)*100).toFixed(1)}%`;
     document.getElementById("forecast-calibration").textContent = `${Number(forecast.calibration_samples || 0)} / 30 settled locks`;
