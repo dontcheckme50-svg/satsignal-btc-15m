@@ -260,6 +260,7 @@ class ForecastReport(BaseModel):
     locked: bool = False
     locked_signal: Optional[Signal] = None
     locked_at_iso: Optional[str] = None
+    locked_confidence: Optional[float] = None
     lock_ticker: Optional[str] = None
 
 
