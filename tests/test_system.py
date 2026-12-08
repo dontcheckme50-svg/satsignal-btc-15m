@@ -2386,7 +2386,7 @@ def test_execution_uses_latest_live_kalshi_ask_not_snapshot_quote(tmp_path):
 def test_database_reopen_preserves_predictions_trades_and_scoreboard(tmp_path):
     db_path = str(tmp_path / "restart-persistence.db")
     first = PredictionLedger()
-    ticker = "KXBTC15M-RESTART-PERSISTENCE"
+    ticker = "KXBTC15M-26NOV181015-15"
     first.record_prediction(_prediction_record(ticker, final=Signal.UP))
     first.record_trade(TradeRecord(
         mode="paper", contract_ticker=ticker,
@@ -2432,7 +2432,7 @@ def test_concurrent_prediction_writes_keep_one_official_lock(tmp_path):
 
 def test_concurrent_settlement_is_idempotent_and_does_not_double_pnl(tmp_path):
     db_path = str(tmp_path / "concurrent-settlement.db")
-    ticker = "KXBTC15M-CONCURRENT-SETTLEMENT"
+    ticker = "KXBTC15M-26NOV181030-30"
     ledger = PredictionLedger()
     ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
     ledger.record_trade(TradeRecord(
