@@ -10,6 +10,7 @@ from app.win_radar import SettlementWinRadarEngine
 from app.win_radar_intelligence import SettlementWinRadarIntelligenceEngine
 from app.structure_hold import StructureHoldEngine
 from app.forecast_stability import ForecastStabilityFilter
+from app.checkpoint_shadow_policy import build_checkpoint_shadow_candidate
 from app.early_direction_persistence import EarlyDirectionPersistenceMonitor
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
@@ -259,13 +260,23 @@ class PredictorOrchestrator:
             late_capture: bool = False,
         ) -> None:
             forecast_confidence, forecast_up_prob, forecast_down_prob = forecast_metrics()
+            evidence_payload = evidence.model_dump()
+            radar_payload = radar_leadership.model_dump()
             payload = {
                 "capture_target_seconds": capture_target_seconds,
                 "late_capture": late_capture,
                 "final": final.model_dump(),
-                "evidence": evidence.model_dump(),
-                "radar_leadership": radar_leadership.model_dump(),
+                "evidence": evidence_payload,
+                "radar_leadership": radar_payload,
             }
+            if checkpoint_type in {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M"}:
+                payload["checkpoint_shadow_candidate_v1"] = build_checkpoint_shadow_candidate(
+                    checkpoint_type,
+                    signal,
+                    forecast_confidence,
+                    evidence_payload,
+                    radar_payload,
+                )
             row = self.ledger.record_checkpoint_prediction(
                 contract_ticker=contract.ticker,
                 checkpoint_type=checkpoint_type,
