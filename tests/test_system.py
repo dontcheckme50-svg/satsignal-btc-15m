@@ -3218,3 +3218,16 @@ async def test_settlement_lookup_diagnostics_explain_non_final_market(monkeypatc
     assert diagnostics["last_market_status"] == "determined"
     assert diagnostics["last_market_result"] == "yes"
     assert diagnostics["last_reason"] == "MARKET_NOT_FINAL"
+
+
+def test_dashboard_exposes_checkpoint_shadow_guard_panel():
+    from app.main import DASHBOARD_HTML
+
+    assert 'id="checkpoint-shadow-guard"' in DASHBOARD_HTML
+    assert 'SHADOW GUARD' in DASHBOARD_HTML
+    assert 'id="shadow-guard-status"' in DASHBOARD_HTML
+    assert 'id="shadow-guard-breakdown"' in DASHBOARD_HTML
+    assert "renderCheckpointShadowPanel(predictions, scoreboard)" in DASHBOARD_HTML
+    assert "shadow_accuracy_pct" in DASHBOARD_HTML
+    assert "shadow_pending" in DASHBOARD_HTML
+    assert "canonical Kalshi contracts" in DASHBOARD_HTML
