@@ -3230,4 +3230,4 @@ def test_dashboard_exposes_checkpoint_shadow_guard_panel():
     assert "renderCheckpointShadowPanel(predictions, scoreboard)" in DASHBOARD_HTML
     assert "shadow_accuracy_pct" in DASHBOARD_HTML
     assert "shadow_pending" in DASHBOARD_HTML
-    assert "KALSHI_VERIFIED" in DASHBOARD_HTML
+    assert "canonical Kalshi contracts" in DASHBOARD_HTML
