@@ -1581,8 +1581,8 @@ class PredictionLedger:
         with self._connection() as conn:
             p = conn.execute(
                 """SELECT
-                       COUNT(*) FILTER (WHERE contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$') AS total,
-                       COUNT(*) FILTER (WHERE settled = 0 AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$') AS pending,
+                       COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE settled = 0) AS pending,
                        COUNT(*) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND settlement_source = 'KALSHI_VERIFIED' AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$') AS verified_settled,
                        COUNT(*) FILTER (WHERE settled = 1 AND is_official_lock = 1 AND settlement_source IS DISTINCT FROM 'KALSHI_VERIFIED' AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$') AS unverified_settled,
                        COUNT(*) FILTER (WHERE is_official_lock = 1 AND NOT (contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$')) AS excluded_non_kalshi_tickers,
