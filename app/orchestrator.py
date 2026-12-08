@@ -1245,6 +1245,7 @@ class PredictorOrchestrator:
                 "locked": True,
                 "locked_signal": Signal(stored_forecast_lock["signal"]),
                 "locked_at_iso": stored_forecast_lock["timestamp_iso"],
+                "locked_confidence": float(stored_forecast_lock["confidence"]),
                 "lock_ticker": stored_forecast_lock["contract_ticker"],
             })
         # Dashboard history is hydrated after the decision cycle in run(). Reuse the
@@ -1315,6 +1316,7 @@ class PredictorOrchestrator:
             "locked": True,
             "locked_signal": Signal(row["signal"]),
             "locked_at_iso": row["timestamp_iso"],
+            "locked_confidence": float(row["confidence"]),
             "lock_ticker": row["contract_ticker"],
         })
         # Publish a replacement snapshot atomically; readers never observe

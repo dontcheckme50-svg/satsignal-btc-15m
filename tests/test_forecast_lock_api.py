@@ -18,7 +18,11 @@ def test_server_time_endpoint_returns_millisecond_epoch():
 def test_forecast_endpoint_exposes_independent_engine_f_state(monkeypatch):
     snapshot = SimpleNamespace(
         contract=SimpleNamespace(ticker="KXBTC15M-TEST"),
-        forecast=ForecastReport(signal="UP", confidence=72.0, up_probability=0.72, down_probability=0.28),
+        forecast=ForecastReport(
+            signal="UP", confidence=72.0, up_probability=0.72, down_probability=0.28,
+            locked=True, locked_signal="UP", locked_confidence=68.5,
+            locked_at_iso="2026-12-06T18:00:00Z", lock_ticker="KXBTC15M-TEST",
+        ),
         engines=SimpleNamespace(engine_f_forecast={"status": "ACTIVE", "independent": True}),
     )
     monkeypatch.setattr(main_module.orchestrator, "latest_snapshot", snapshot)
@@ -29,6 +33,10 @@ def test_forecast_endpoint_exposes_independent_engine_f_state(monkeypatch):
     body = response.json()
     assert body["contract_ticker"] == "KXBTC15M-TEST"
     assert body["forecast"]["signal"] == "UP"
+    assert body["forecast"]["locked"] is True
+    assert body["forecast"]["locked_signal"] == "UP"
+    assert body["forecast"]["locked_confidence"] == 68.5
+    assert body["forecast"]["locked_at_iso"] == "2026-12-06T18:00:00Z"
     assert body["engine_status"]["independent"] is True
 
 
