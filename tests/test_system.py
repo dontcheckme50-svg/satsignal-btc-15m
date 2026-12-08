@@ -12,6 +12,16 @@ from app.engines import EarlyPredictionEngine, EvidenceEngine, ForecastEngine, R
 from app.feeds import MarketDataHub
 from fastapi.testclient import TestClient
 from app.main import app
+
+
+def _kalshi_test_ticker():
+    import uuid
+    value = uuid.uuid4().int
+    day = value % 28 + 1
+    slot = (value >> 8) % 96
+    hour, quarter = divmod(slot, 4)
+    minute = quarter * 15
+    return f"KXBTC15M-26NOV{day:02d}{hour:02d}{minute:02d}-{minute:02d}"
 from app.models import (
     ContractInfo, FinalDecisionReport, MarketRegime, PredictionRecord,
     RegimeReport, Signal, TradeRecord,
@@ -1171,12 +1181,15 @@ async def test_primary_spot_stream_clean_close_is_backed_off(monkeypatch):
 
 def test_unsettled_settlement_queue_contains_only_official_contracts_and_is_ordered(tmp_path):
     ledger = PredictionLedger()
+    old_ticker = _kalshi_test_ticker()
+    new_ticker = _kalshi_test_ticker()
     ledger.record_prediction(_prediction_record("SYNTH-BTC15M-A", ts=0.5))
-    ledger.record_prediction(_prediction_record("KXBTC15M-TEST", ts=0.75))
-    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV301901-00", ts=2.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV301900-00", ts=1.0))
+    ledger.record_prediction(_prediction_record(new_ticker, ts=2.0))
+    ledger.record_prediction(_prediction_record(old_ticker, ts=1.0))
+    # A KXBTC15M prefix alone is not enough: malformed/test suffixes are excluded.
+    ledger.record_prediction(_prediction_record("KXBTC15M-ROTATE-1", ts=0.25))
 
-    assert ledger.get_unsettled_contract_tickers() == ["KXBTC15M-26NOV301900-00", "KXBTC15M-26NOV301901-00"]
+    assert ledger.get_unsettled_contract_tickers() == [old_ticker, new_ticker]
 
 
 @pytest.mark.asyncio
