@@ -9,6 +9,7 @@ on:
       - reliability-isolation-v1
       - hostless-runtime-reliability-prod-v1
       - fix/supabase-clock-sync-and-engine-f-v1
+      - feature/early-direction-persistence-20261206
   pull_request:
     branches:
       - main

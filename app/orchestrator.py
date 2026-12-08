@@ -10,9 +10,10 @@ from app.win_radar import SettlementWinRadarEngine
 from app.win_radar_intelligence import SettlementWinRadarIntelligenceEngine
 from app.structure_hold import StructureHoldEngine
 from app.forecast_stability import ForecastStabilityFilter
+from app.early_direction_persistence import EarlyDirectionPersistenceMonitor
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
-from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarIntelligenceReport, SettlementWinRadarReport, StructureHoldReport, Signal
+from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarIntelligenceReport, SettlementWinRadarReport, StructureHoldReport, EarlyDirectionPersistenceReport, Signal
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,11 @@ class PredictorOrchestrator:
         self._forecast_stability_filter = ForecastStabilityFilter()
         self.regime_engine = RegimeEngine()
         self.early_engine = EarlyPredictionEngine()
+        self.early_direction_persistence_monitor = EarlyDirectionPersistenceMonitor()
+        # Research-only legacy comparator; never feeds forecast or lock logic.
+        self.early_direction_persistence_baseline_monitor = EarlyDirectionPersistenceMonitor(
+            brti_min_abs_z_score=None
+        )
         self.final_engine = FinalDecisionEngine()
         self.forecast_engine = ForecastEngine()
         # Engine F auto-lock qualification is intentionally separate from Engine E.
@@ -951,6 +957,59 @@ class PredictorOrchestrator:
             except Exception:
                 logger.exception("Failed to persist absorption/reversal research observation")
         early = self.early_engine.analyze(ev, weakness, new_contract, structure_hold=structure_hold)
+        try:
+            persistence_state = self.early_direction_persistence_monitor.update(
+                contract_ticker=new_contract.ticker,
+                now=ts,
+                seconds_remaining=new_contract.seconds_remaining,
+                early_signal=early.signal,
+                early_active=early.active_window,
+                early_confidence=early.confidence,
+                brti_price=official_brti_price,
+                brti_z_score=ev.strike_z_score,
+                strike_price=new_contract.strike_price,
+                brti_fresh=brti_is_fresh,
+                structure=structure_hold,
+                leadership=radar_leadership,
+                absorption=absorption_reversal,
+                feed_degraded=not research_inputs_fresh or not brti_is_fresh,
+            )
+            early_direction_persistence = EarlyDirectionPersistenceReport(**vars(persistence_state))
+        except Exception as exc:
+            logger.exception("Early direction persistence monitor failed; live forecast continues")
+            early_direction_persistence = EarlyDirectionPersistenceReport(
+                contract_ticker=new_contract.ticker,
+                status="UNAVAILABLE",
+                rationale=f"Persistence monitor error isolated: {type(exc).__name__}",
+            )
+        # Same inputs and timestamp as the primary monitor; research only.
+        try:
+            baseline_state = self.early_direction_persistence_baseline_monitor.update(
+                contract_ticker=new_contract.ticker,
+                now=ts,
+                seconds_remaining=new_contract.seconds_remaining,
+                early_signal=early.signal,
+                early_active=early.active_window,
+                early_confidence=early.confidence,
+                brti_price=official_brti_price,
+                brti_z_score=ev.strike_z_score,
+                strike_price=new_contract.strike_price,
+                brti_fresh=brti_is_fresh,
+                structure=structure_hold,
+                leadership=radar_leadership,
+                absorption=absorption_reversal,
+                feed_degraded=not research_inputs_fresh or not brti_is_fresh,
+            )
+            early_direction_persistence_baseline = EarlyDirectionPersistenceReport(
+                **vars(baseline_state)
+            )
+        except Exception as exc:
+            logger.exception("Legacy persistence shadow monitor failed; live forecast continues")
+            early_direction_persistence_baseline = EarlyDirectionPersistenceReport(
+                contract_ticker=new_contract.ticker,
+                status="UNAVAILABLE",
+                rationale=f"Legacy shadow monitor error isolated: {type(exc).__name__}",
+            )
         self._maybe_record_early_engine_checkpoint(
             new_contract, early, engine_inputs_fresh, ts, record_to_db
         )
@@ -1082,6 +1141,8 @@ class PredictorOrchestrator:
                 "radar_leadership": radar_leadership.model_dump(),
                 "regime": regime.model_dump(),
                 "early": early.model_dump(),
+                "early_direction_persistence": early_direction_persistence.model_dump(),
+                "early_direction_persistence_baseline": early_direction_persistence_baseline.model_dump(),
                 # Store Engine F's raw research vote separately from the
                 # arbiter-overwritten display signal for leakage-safe scoring.
                 "forecast": forecast.model_dump(),
@@ -1259,7 +1320,8 @@ class PredictorOrchestrator:
             absorption_reversal=absorption_reversal, radar_leadership=radar_leadership,
             settlement_win_radar=settlement_win_radar,
             settlement_win_radar_intelligence=settlement_win_radar_intelligence,
-            structure_hold=structure_hold, regime=regime, early=early,
+            structure_hold=structure_hold, early_direction_persistence=early_direction_persistence,
+            regime=regime, early=early,
             final=final, engines=engines_summary, forecast=forecast,
             checkpoint_predictions=prior.checkpoint_predictions if same_contract else [],
             checkpoint_scoreboard=prior.checkpoint_scoreboard if same_contract else [],

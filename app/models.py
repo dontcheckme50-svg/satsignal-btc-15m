@@ -419,6 +419,20 @@ class SettlementWinRadarIntelligenceReport(BaseModel):
     ignored_sources: List[str] = Field(default_factory=list)
     rationale: str = "Waiting for a valid official-BRTI baseline."
 
+class EarlyDirectionPersistenceReport(BaseModel):
+    """Research-only assessment of whether the first qualified early signal persists."""
+    contract_ticker: str = ""
+    original_signal: Signal = Signal.WAIT
+    status: str = "WAIT"
+    persistence_score: Optional[float] = None
+    evidence_coverage: float = 0.0
+    observations: int = 0
+    seconds_since_first_signal: float = 0.0
+    opposing_seconds: float = 0.0
+    seconds_remaining: float = 0.0
+    rationale: str = "Waiting for the first qualified early UP/DOWN direction."
+
+
 class DashboardSnapshot(BaseModel):
     server_time_iso: str
     contract: ContractInfo
@@ -435,6 +449,7 @@ class DashboardSnapshot(BaseModel):
     settlement_win_radar: SettlementWinRadarReport = Field(default_factory=SettlementWinRadarReport)
     settlement_win_radar_intelligence: SettlementWinRadarIntelligenceReport = Field(default_factory=SettlementWinRadarIntelligenceReport)
     structure_hold: StructureHoldReport = Field(default_factory=StructureHoldReport)
+    early_direction_persistence: EarlyDirectionPersistenceReport = Field(default_factory=EarlyDirectionPersistenceReport)
     checkpoint_predictions: List[CheckpointPrediction] = Field(default_factory=list)
     checkpoint_scoreboard: List[CheckpointScoreboard] = Field(default_factory=list)
     scoreboard: Scoreboard
