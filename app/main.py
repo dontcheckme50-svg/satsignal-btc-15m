@@ -485,6 +485,24 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div id="checkpoint-scoreboard" class="kv">Waiting for checkpoint records.</div>
       <div id="checkpoint-records" class="rationale">No checkpoint recorded for this contract yet.</div>
     </div>
+    <div class="card" id="checkpoint-shadow-guard">
+      <h3>SHADOW GUARD <span id="shadow-guard-status" class="badge sig-WAIT">WAITING</span></h3>
+      <div class="rationale">Research-only checkpoint filter. It records eligible directional candidates and rejected candidates as WAIT. It never changes the live prediction, immutable lock, or trade actionability.</div>
+      <div class="kv"><span>Policy</span><span id="shadow-guard-policy">CHECKPOINT_SHADOW_GUARD_V1</span></div>
+      <div class="kv"><span>Recorded candidates</span><span id="shadow-guard-observed">0</span></div>
+      <div class="kv"><span>Eligible / rejected</span><span id="shadow-guard-eligible">0 / 0</span></div>
+      <div class="kv"><span>Verified shadow wins / losses</span><span id="shadow-guard-record">0 / 0</span></div>
+      <div class="kv"><span>Verified shadow accuracy</span><span id="shadow-guard-accuracy">--</span></div>
+      <div class="kv"><span>Awaiting verified settlement</span><span id="shadow-guard-pending">0</span></div>
+      <div class="kv"><span>Latest candidate</span><span id="shadow-guard-latest">WAIT</span></div>
+      <div class="table-wrap" style="margin-top:10px;">
+        <table>
+          <thead><tr><th>Checkpoint</th><th>Observed</th><th>Eligible</th><th>Rejected</th><th>Wins</th><th>Losses</th><th>Accuracy</th></tr></thead>
+          <tbody id="shadow-guard-breakdown"><tr><td colspan="7">Waiting for shadow records.</td></tr></tbody>
+        </table>
+      </div>
+      <div class="rationale">Accuracy is calculated only from canonical Kalshi contracts with KALSHI_VERIFIED settlements. Small samples are descriptive, not proof of predictive improvement.</div>
+    </div>
     <div class="card">
       <h3>Order Flow & Microstructure</h3>
       <div class="bar-wrap"><div class="bar-label"><span style="color:var(--up)">Buying Pressure</span><span id="buy-pct">50%</span></div><div class="bar-track"><div id="buy-bar" class="bar-fill-up" style="width:50%"></div></div></div>
@@ -643,7 +661,60 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("countdown").textContent = fmtClock(remaining);
     document.getElementById("cp-countdown").textContent = fmtClock(checkpointRemaining);
   }
+  function renderCheckpointShadowPanel(predictions, scoreboard) {
+    const rows = Array.isArray(scoreboard) ? scoreboard : [];
+    const observed = rows.reduce((sum, row) => sum + Number(row.shadow_policy_observed || 0), 0);
+    const eligible = rows.reduce((sum, row) => sum + Number(row.shadow_eligible || 0), 0);
+    const rejected = rows.reduce((sum, row) => sum + Number(row.shadow_passes || 0), 0);
+    const pending = rows.reduce((sum, row) => sum + Number(row.shadow_pending || 0), 0);
+    const wins = rows.reduce((sum, row) => sum + Number(row.shadow_wins || 0), 0);
+    const losses = rows.reduce((sum, row) => sum + Number(row.shadow_losses || 0), 0);
+    const scored = wins + losses;
+    const accuracy = scored ? (wins / scored * 100).toFixed(1) + "%" : "--";
+    const status = observed ? "ACTIVE" : "WAITING";
+    const statusEl = document.getElementById("shadow-guard-status");
+    statusEl.textContent = status;
+    statusEl.className = "badge " + (observed ? "sig-UP" : "sig-WAIT");
+    document.getElementById("shadow-guard-observed").textContent = observed;
+    document.getElementById("shadow-guard-eligible").textContent = eligible + " / " + rejected;
+    document.getElementById("shadow-guard-record").textContent = wins + " / " + losses;
+    document.getElementById("shadow-guard-accuracy").textContent = accuracy + " (" + scored + " verified)";
+    document.getElementById("shadow-guard-pending").textContent = pending;
+    const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup"};
+    const latest = (Array.isArray(predictions) ? predictions : [])
+      .map(row => ({row, candidate:row.payload?.checkpoint_shadow_candidate_v1}))
+      .filter(item => item.candidate && typeof item.candidate === "object")
+      .sort((a,b) => Number(b.row.epoch_ts || 0) - Number(a.row.epoch_ts || 0))[0];
+    const latestEl = document.getElementById("shadow-guard-latest");
+    if (latest) {
+      const candidate = latest.candidate;
+      const signal = candidate.signal || "WAIT";
+      const eligibleText = candidate.eligible === true ? "ELIGIBLE" : "REJECTED";
+      latestEl.textContent = (labels[latest.row.checkpoint_type] || latest.row.checkpoint_type)
+        + " · " + signal + " · " + eligibleText
+        + (candidate.confidence == null ? "" : " · " + Number(candidate.confidence).toFixed(1) + "%");
+      latestEl.className = "badge sig-" + (signal === "UP" || signal === "DOWN" ? signal : "WAIT");
+    } else {
+      latestEl.textContent = "No candidate on current contract";
+      latestEl.className = "";
+    }
+    const body = document.getElementById("shadow-guard-breakdown");
+    body.innerHTML = rows.filter(row => labels[row.checkpoint_type]).map(row => {
+      const scoredCount = Number(row.shadow_scored || 0);
+      const rowAccuracy = row.shadow_accuracy_pct == null ? "--" : Number(row.shadow_accuracy_pct).toFixed(1) + "%";
+      const rejectedCount = Number(row.shadow_passes || 0);
+      return "<tr><td>" + labels[row.checkpoint_type] + "</td>"
+        + "<td>" + Number(row.shadow_policy_observed || 0) + "</td>"
+        + "<td>" + Number(row.shadow_eligible || 0) + "</td>"
+        + "<td>" + rejectedCount + "</td>"
+        + "<td>" + Number(row.shadow_wins || 0) + "</td>"
+        + "<td>" + Number(row.shadow_losses || 0) + "</td>"
+        + "<td>" + rowAccuracy + " (" + scoredCount + ")</td></tr>";
+    }).join("") || '<tr><td colspan="7">Waiting for shadow records.</td></tr>';
+  }
+
   function renderCheckpointPanel(predictions, scoreboard) {
+    renderCheckpointShadowPanel(predictions, scoreboard);
     const scoreEl = document.getElementById("checkpoint-scoreboard");
     const recordsEl = document.getElementById("checkpoint-records");
     const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup", REVERSAL_WARNING:"Reversal Warning"};
