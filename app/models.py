@@ -318,8 +318,7 @@ class TradeRecord(BaseModel):
 class Scoreboard(BaseModel):
     total_predictions: int = 0
     pending_predictions: int = 0
-    total_settled: int = 0
-    final_scored: int = 0
+()=>"    total_settled: int = 0\n    verified_settled_predictions: int = 0\n    unverified_settled_predictions: int = 0\n    excluded_non_kalshi_ticker_predictions: int = 0\n    final_scored: int = 0"
     final_wins: int = 0
     final_losses: int = 0
     final_accuracy_pct: float = 0.0
