@@ -380,7 +380,7 @@ def test_postgres_settlement_grades_all_research_records_once():
 
 
 def test_checkpoint_scoreboard_requires_verified_settlement_and_upgrades_proxy_grade():
-    ticker = "KXBTC15M-CP-SCORE-" + uuid.uuid4().hex[:12]
+    ticker = "KXBTC15M-26DEC021200-00"
     ledger = PredictionLedger()
     ledger.record_checkpoint_prediction(
         contract_ticker=ticker,

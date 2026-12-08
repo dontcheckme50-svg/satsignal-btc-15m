@@ -239,13 +239,13 @@ def _prediction_record(ticker, final=Signal.UP, main=Signal.UP, early=Signal.DOW
 
 def test_scoreboard_tracks_pending_and_each_engine_accuracy(tmp_path):
     ledger = PredictionLedger()
-    ledger.record_prediction(_prediction_record("KXBTC15M-A", final=Signal.UP, main=Signal.UP, early=Signal.DOWN))
-    ledger.record_prediction(_prediction_record("KXBTC15M-B", final=Signal.UP, main=Signal.WAIT, early=Signal.DOWN, ts=1794873630.0))
-    ledger.record_prediction(_prediction_record("KXBTC15M-C", final=Signal.WAIT, main=Signal.UP, early=Signal.UP, ts=1794873660.0))
+    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV170000-00", final=Signal.UP, main=Signal.UP, early=Signal.DOWN))
+    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV170015-15", final=Signal.UP, main=Signal.WAIT, early=Signal.DOWN, ts=1794873630.0))
+    ledger.record_prediction(_prediction_record("KXBTC15M-26NOV170030-30", final=Signal.WAIT, main=Signal.UP, early=Signal.UP, ts=1794873660.0))
 
     # Verified settlement: outcome UP. WAIT signals are excluded from directional accuracy.
-    ledger.settle_contract("KXBTC15M-A", 90020.0, official_result="UP", settlement_source="KALSHI_VERIFIED")
-    ledger.settle_contract("KXBTC15M-B", 89980.0, official_result="DOWN", settlement_source="KALSHI_VERIFIED")
+    ledger.settle_contract("KXBTC15M-26NOV170000-00", 90020.0, official_result="UP", settlement_source="KALSHI_VERIFIED")
+    ledger.settle_contract("KXBTC15M-26NOV170015-15", 89980.0, official_result="DOWN", settlement_source="KALSHI_VERIFIED")
 
     sb = ledger.get_scoreboard()
     assert sb.total_predictions == 3
@@ -1875,22 +1875,22 @@ def test_brti_cohort_is_preserved_and_performance_uses_settled_directional_locks
         regime=MarketRegime.STABLE,
     )
     records = [
-        PredictionRecord(contract_ticker="KXBTC15M-COHORT-A", brti_cohort="AGREE_UP",
+        PredictionRecord(contract_ticker="KXBTC15M-26NOV190000-00", brti_cohort="AGREE_UP",
                          brti_side_at_lock="UP", spot_side_at_lock="UP", **base),
-        PredictionRecord(contract_ticker="KXBTC15M-COHORT-B", brti_cohort="DISAGREE",
+        PredictionRecord(contract_ticker="KXBTC15M-26NOV190015-15", brti_cohort="DISAGREE",
                          brti_side_at_lock="DOWN", spot_side_at_lock="UP", **base),
-        PredictionRecord(contract_ticker="KXBTC15M-COHORT-C", brti_cohort="BRTI_UNAVAILABLE",
+        PredictionRecord(contract_ticker="KXBTC15M-26NOV190030-30", brti_cohort="BRTI_UNAVAILABLE",
                          brti_side_at_lock=None, spot_side_at_lock="UP", **base),
     ]
     for record in records:
         ledger.record_prediction(record)
-    ledger.settle_contract("KXBTC15M-COHORT-A", 90020.0, "UP", "KALSHI_OFFICIAL")
-    ledger.settle_contract("KXBTC15M-COHORT-B", 89980.0, "DOWN", "KALSHI_OFFICIAL")
+    ledger.settle_contract("KXBTC15M-26NOV190000-00", 90020.0, "UP", "KALSHI_VERIFIED")
+    ledger.settle_contract("KXBTC15M-26NOV190015-15", 89980.0, "DOWN", "KALSHI_VERIFIED")
     # Leave the third contract pending: pending predictions must not affect accuracy.
     saved = {p.contract_ticker: p for p in ledger.get_recent_predictions()}
-    assert saved["KXBTC15M-COHORT-A"].brti_cohort == "AGREE_UP"
-    assert saved["KXBTC15M-COHORT-B"].brti_side_at_lock == "DOWN"
-    assert saved["KXBTC15M-COHORT-C"].settled is False
+    assert saved["KXBTC15M-26NOV190000-00"].brti_cohort == "AGREE_UP"
+    assert saved["KXBTC15M-26NOV190015-15"].brti_side_at_lock == "DOWN"
+    assert saved["KXBTC15M-26NOV190030-30"].settled is False
     stats = {row["cohort"]: row for row in ledger.get_brti_cohort_performance()}
     assert stats["AGREE_UP"] == {
         "cohort": "AGREE_UP", "settled": 1, "wins": 1, "losses": 0, "accuracy_pct": 100.0
@@ -2386,7 +2386,7 @@ def test_execution_uses_latest_live_kalshi_ask_not_snapshot_quote(tmp_path):
 def test_database_reopen_preserves_predictions_trades_and_scoreboard(tmp_path):
     db_path = str(tmp_path / "restart-persistence.db")
     first = PredictionLedger()
-    ticker = "KXBTC15M-RESTART-PERSISTENCE"
+    ticker = "KXBTC15M-26NOV181015-15"
     first.record_prediction(_prediction_record(ticker, final=Signal.UP))
     first.record_trade(TradeRecord(
         mode="paper", contract_ticker=ticker,
@@ -2432,7 +2432,7 @@ def test_concurrent_prediction_writes_keep_one_official_lock(tmp_path):
 
 def test_concurrent_settlement_is_idempotent_and_does_not_double_pnl(tmp_path):
     db_path = str(tmp_path / "concurrent-settlement.db")
-    ticker = "KXBTC15M-CONCURRENT-SETTLEMENT"
+    ticker = "KXBTC15M-26NOV181030-30"
     ledger = PredictionLedger()
     ledger.record_prediction(_prediction_record(ticker, final=Signal.UP))
     ledger.record_trade(TradeRecord(
@@ -3101,14 +3101,14 @@ def test_settlement_win_radar_stats_aggregate_by_source_contract_and_checkpoint(
     ledger = PredictionLedger()
     rows = [
         # Official contract A: repeated observations must be averaged within contract.
-        ("KXBTC15M-A", 100.0, 600.0, "UP", 0.10, 1, "KALSHI_VERIFIED", 1, "UP"),
-        ("KXBTC15M-A", 200.0, 300.0, "DOWN", 0.30, 0, "KALSHI_VERIFIED", 1, "UP"),
+        ("KXBTC15M-26NOV170000-00", 100.0, 600.0, "UP", 0.10, 1, "KALSHI_VERIFIED", 1, "UP"),
+        ("KXBTC15M-26NOV170000-00", 200.0, 300.0, "DOWN", 0.30, 0, "KALSHI_VERIFIED", 1, "UP"),
         # Official contract B: WAIT still contributes to Brier, not directional accuracy.
-        ("KXBTC15M-B", 300.0, 60.0, "WAIT", 0.50, None, "KALSHI_VERIFIED", 1, "DOWN"),
-        ("KXBTC15M-B", 310.0, 60.0, "UP", 0.70, 1, "KALSHI_VERIFIED", 1, "DOWN"),
+        ("KXBTC15M-26NOV170015-15", 300.0, 60.0, "WAIT", 0.50, None, "KALSHI_VERIFIED", 1, "DOWN"),
+        ("KXBTC15M-26NOV170015-15", 310.0, 60.0, "UP", 0.70, 1, "KALSHI_VERIFIED", 1, "DOWN"),
         # NULL source must remain in the proxy bucket, matching the previous Python semantics.
-        ("KXBTC15M-C", 400.0, 600.0, "UP", 0.20, 1, None, 1, "UP"),
-        ("KXBTC15M-C", 410.0, 550.0, "WAIT", 0.40, None, None, 1, "UP"),
+        ("KXBTC15M-26NOV170030-30", 400.0, 600.0, "UP", 0.20, 1, None, 1, "UP"),
+        ("KXBTC15M-26NOV170030-30", 410.0, 550.0, "WAIT", 0.40, None, None, 1, "UP"),
         # Pending observations count in observations_total, but not in settled metrics.
         ("KXBTC15M-PENDING", 500.0, 500.0, "UP", None, None, None, 0, None),
     ]

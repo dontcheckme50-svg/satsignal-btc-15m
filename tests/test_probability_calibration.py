@@ -13,10 +13,10 @@ def _seed_settled_directional_rows(ledger: PredictionLedger, count: int) -> None
                     btc_price_at_pred, seconds_remaining, main_signal,
                     early_signal, final_signal, confidence, up_prob, down_prob,
                     regime, settled, actual_outcome, final_won, main_won,
-                    early_won, is_official_lock
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1)""",
+                    early_won, is_official_lock, settlement_source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, 'KALSHI_VERIFIED')""",
                 (
-                    f"TEST-{index}", "2026-01-01T00:00:00Z", float(index),
+                    f"KXBTC15M-26NOV{(index // 96) + 1:02d}{(index % 96 // 4):02d}{(index % 4) * 15:02d}-{(index % 4) * 15:02d}", "2026-01-01T00:00:00Z", float(index),
                     100000.0, 100010.0, 100.0, "UP", "UP", "UP",
                     80.0, 0.8, 0.2, "STABLE", outcome,
                     int(outcome == "UP"), int(outcome == "UP"),
