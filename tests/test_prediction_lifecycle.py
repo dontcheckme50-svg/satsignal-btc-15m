@@ -148,15 +148,15 @@ def test_official_lock_is_idempotent_and_immutable_per_contract(tmp_path):
 
 def test_observations_do_not_inflate_scoreboard_and_lock_settles_once(tmp_path):
     ledger = PredictionLedger()
-    ticker = "KXBTC15M-OBS"
+    ticker = "KXBTC15M-26NOV180030-30"
     for ts, sig in [(100.0, Signal.UP), (130.0, Signal.DOWN), (160.0, Signal.UP)]:
         ledger.record_prediction_observation(ticker, ts, 500.0, {"signal": sig.value, "prob": 0.7})
     ledger.record_prediction(_prediction(ticker, 100.0, Signal.UP))
 
     assert len(ledger.get_recent_prediction_observations(limit=10)) == 3
     assert ledger.get_scoreboard().total_predictions == 1
-    assert ledger.settle_contract(ticker, 90020.0, official_result="UP") == 1
-    assert ledger.settle_contract(ticker, 90020.0, official_result="UP") == 0
+    assert ledger.settle_contract(ticker, 90020.0, official_result="UP", settlement_source="KALSHI_VERIFIED") == 1
+    assert ledger.settle_contract(ticker, 90020.0, official_result="UP", settlement_source="KALSHI_VERIFIED") == 0
     sb = ledger.get_scoreboard()
     assert sb.final_scored == 1
     assert sb.final_wins == 1
@@ -415,8 +415,8 @@ def test_late_old_contract_settlement_does_not_change_new_contract_score_or_trad
     from app.models import TradeRecord
 
     ledger = PredictionLedger()
-    old_ticker = "KXBTC15M-OLD-LATE-SETTLE"
-    new_ticker = "KXBTC15M-NEW-STILL-OPEN"
+    old_ticker = "KXBTC15M-26NOV180045-45"
+    new_ticker = "KXBTC15M-26NOV181000-00"
 
     ledger.record_prediction(_prediction(old_ticker, 100.0, Signal.UP))
     ledger.record_prediction(_prediction(new_ticker, 200.0, Signal.DOWN))
