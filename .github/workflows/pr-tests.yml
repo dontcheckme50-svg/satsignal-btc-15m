@@ -11,6 +11,7 @@ on:
       - memory-ledger-transfer
       - supabase-only-memory-ledger-v1
       - feat/absorption-reversal-intelligence-20261129
+      - feature/early-direction-persistence-20261206
 
 permissions:
   contents: read

@@ -11,6 +11,7 @@ from app.models import DashboardSnapshot
 from app.orchestrator import PredictorOrchestrator
 from app.win_radar_backtest import evaluate_settlement_win_radar, evaluate_settlement_win_radar_shadow
 from app.engine_observation_backtest import evaluate_engine_observations
+from app.early_direction_persistence_backtest import evaluate_early_direction_persistence
 
 hub = MarketDataHub()
 ledger = PredictionLedger()
@@ -128,13 +129,13 @@ async def get_state():
 async def get_prediction():
     if orchestrator.latest_snapshot is None: return {"status": "warming_up", "signal": "WAIT", "confidence": 0.0}
     s = orchestrator.latest_snapshot
-    return {"contract_ticker": s.contract.ticker, "seconds_remaining": s.contract.seconds_remaining, "checkpoint_seconds_remaining": s.contract.checkpoint_seconds_remaining, "main_signal": s.evidence.signal, "early_signal": s.early.signal, "final_signal": s.final.signal, "confidence": s.final.confidence, "up_probability": s.final.up_probability, "down_probability": s.final.down_probability, "regime": s.regime.regime, "agreement_status": s.final.agreement_status, "rationale": s.final.rationale}
+    return {"contract_ticker": s.contract.ticker, "seconds_remaining": s.contract.seconds_remaining, "checkpoint_seconds_remaining": s.contract.checkpoint_seconds_remaining, "main_signal": s.evidence.signal, "early_signal": s.early.signal, "final_signal": s.final.signal, "confidence": s.final.confidence, "up_probability": s.final.up_probability, "down_probability": s.final.down_probability, "regime": s.regime.regime, "agreement_status": s.final.agreement_status, "rationale": s.final.rationale, "early_direction_persistence": s.early_direction_persistence.model_dump()}
 
 @app.get("/api/engines")
 async def get_engines():
     if orchestrator.latest_snapshot is None: return {"status": "warming_up"}
     s = orchestrator.latest_snapshot
-    return {"summary": s.engines.model_dump(), "evidence": s.evidence.model_dump(), "weakness": s.weakness.model_dump(), "absorption_reversal": s.absorption_reversal.model_dump(), "radar_leadership": s.radar_leadership.model_dump(), "regime": s.regime.model_dump(), "early": s.early.model_dump(), "final": s.final.model_dump(), "forecast": s.forecast.model_dump()}
+    return {"summary": s.engines.model_dump(), "evidence": s.evidence.model_dump(), "weakness": s.weakness.model_dump(), "absorption_reversal": s.absorption_reversal.model_dump(), "radar_leadership": s.radar_leadership.model_dump(), "regime": s.regime.model_dump(), "early": s.early.model_dump(), "early_direction_persistence": s.early_direction_persistence.model_dump(), "final": s.final.model_dump(), "forecast": s.forecast.model_dump()}
 
 @app.get("/api/radar/leadership")
 async def get_radar_leadership():
@@ -195,6 +196,12 @@ async def get_engine_observation_backtest():
     """Read-only historical scoring of persisted engine observations."""
     rows = await asyncio.to_thread(ledger.get_engine_observation_backtest_rows)
     return evaluate_engine_observations(rows)
+
+@app.get("/api/early-direction-persistence/backtest")
+async def get_early_direction_persistence_backtest():
+    """Score early-direction persistence against verified Kalshi outcomes only."""
+    rows = await asyncio.to_thread(ledger.get_engine_observation_backtest_rows)
+    return evaluate_early_direction_persistence(rows)
 
 
 @app.get("/api/radar/win-probability/history")
@@ -424,6 +431,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span><i class="feed-dot st-ACTIVE"></i>Engine E (Final)</span><span id="eng-e">--</span></div>
       <div class="kv"><span><i class="feed-dot st-ACTIVE"></i>Engine F (Forecast)</span><span id="eng-f">--</span></div>
       <div class="rationale" id="engine-notes"></div>
+    </div>
+    <div class="card" id="early-direction-persistence">
+      <h3>Early Direction Persistence <span id="persistence-status" class="badge sig-WAIT">WAIT</span></h3>
+      <div class="kv"><span>Immutable early direction</span><span id="persistence-original">WAIT</span></div>
+      <div class="kv"><span>Current persistence support</span><span id="persistence-score">--</span></div>
+      <div class="kv"><span>Evidence coverage</span><span id="persistence-coverage">0%</span></div>
+      <div class="kv"><span>Time observed / remaining</span><span id="persistence-time">--</span></div>
+      <div class="kv"><span>Continuous opposing evidence</span><span id="persistence-opposing">0s</span></div>
+      <div class="rationale" id="persistence-rationale">Waiting for the first qualified early direction.</div>
+      <div class="rationale">Research monitor only. It does not change the original signal, forecast, or trade lock. Support score is not a calibrated probability.</div>
     </div>
     <div class="card" id="engine-f-card">
       <h3>Engine F — Separate Forecast Model</h3>
@@ -739,6 +756,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("dot-b").className = `feed-dot st-${d.engines.engine_b_weakness.status}`;
     document.getElementById("eng-c").textContent = `${d.regime.regime} (>=${d.regime.min_confidence_required}%) · ${d.engines.engine_c_regime.status}`;
     document.getElementById("eng-d").innerHTML = `${sigBadge(d.early.signal)} ${d.early.confidence}% · ${d.engines.engine_d_early.status}`;
+    const persistence = d.early_direction_persistence || {};
+    const persistenceStatus = persistence.status || "WAIT";
+    const persistenceBadge = document.getElementById("persistence-status");
+    persistenceBadge.textContent = persistenceStatus;
+    persistenceBadge.className = `badge sig-${persistenceStatus === "HOLDING" ? "UP" : persistenceStatus === "REVERSAL_RISK" ? "DOWN" : "WAIT"}`;
+    document.getElementById("persistence-original").textContent = persistence.original_signal || "WAIT";
+    document.getElementById("persistence-score").textContent = persistence.persistence_score == null
+      ? "--" : `${Number(persistence.persistence_score).toFixed(1)} / 100 (support)`;
+    document.getElementById("persistence-coverage").textContent = `${(Number(persistence.evidence_coverage || 0)*100).toFixed(0)}%`;
+    document.getElementById("persistence-time").textContent =
+      `${Number(persistence.seconds_since_first_signal || 0).toFixed(0)}s / ${Number(persistence.seconds_remaining ?? d.contract.seconds_remaining).toFixed(0)}s`;
+    document.getElementById("persistence-opposing").textContent = `${Number(persistence.opposing_seconds || 0).toFixed(1)}s`;
+    document.getElementById("persistence-rationale").textContent = persistence.rationale || "Waiting for qualified early direction.";
     document.getElementById("eng-e").innerHTML = `${sigBadge(forecastSide)} ${Number(engineE.confidence ?? d.final.confidence).toFixed(1)}% · action ${actionability} · ${d.engines.engine_e_final.status}`;
     const forecast = d.forecast || {};
     const forecastSignal = forecast.signal || "WAIT";

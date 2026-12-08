@@ -10,6 +10,7 @@ on:
       - forecast-engine-calibration-v1
       - hostless-runtime-reliability-prod-v1
       - supabase-only-memory-ledger-v1
+      - feature/early-direction-persistence-20261206
 
 permissions:
   contents: read
