@@ -11,6 +11,7 @@ from app.win_radar_intelligence import SettlementWinRadarIntelligenceEngine
 from app.structure_hold import StructureHoldEngine
 from app.forecast_stability import ForecastStabilityFilter
 from app.checkpoint_shadow_policy import build_checkpoint_shadow_candidate
+from app.market_direction import MarketDirectionEngine
 from app.early_direction_persistence import EarlyDirectionPersistenceMonitor
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
@@ -125,6 +126,7 @@ class PredictorOrchestrator:
         self.executor = ExecutionManager(hub, ledger)
         self.evidence_engine = EvidenceEngine()
         self.weakness_engine = WeaknessEngine()
+        self.market_direction_engine = MarketDirectionEngine()
         self.absorption_reversal_engine = AbsorptionReversalEngine()
         self.radar_leadership_engine = RadarLeadershipEngine()
         self.settlement_win_radar_engine = SettlementWinRadarEngine()
@@ -204,6 +206,7 @@ class PredictorOrchestrator:
         now: float,
         record_to_db: bool,
         settlement_win_radar=None,
+        market_direction_shadow=None,
     ) -> None:
         """Persist immutable 10m, 7m, and 5m forecast checkpoints separately from trade actionability."""
         if (
@@ -269,6 +272,17 @@ class PredictorOrchestrator:
                 "evidence": evidence_payload,
                 "radar_leadership": radar_payload,
             }
+            if market_direction_shadow is not None:
+                payload["market_direction_shadow_v1"] = {
+                    "status": market_direction_shadow.status,
+                    "signal": market_direction_shadow.signal.value,
+                    "score": market_direction_shadow.score,
+                    "strength": market_direction_shadow.strength,
+                    "evidence_quality": market_direction_shadow.evidence_quality,
+                    "contributing_families": list(market_direction_shadow.contributing_families),
+                    "rationale": market_direction_shadow.rationale,
+                    "shadow_only": True,
+                }
             if checkpoint_type in {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M"}:
                 payload["checkpoint_shadow_candidate_v1"] = build_checkpoint_shadow_candidate(
                     checkpoint_type,
@@ -848,6 +862,19 @@ class PredictorOrchestrator:
             book_source_matches=book_source_matches,
             require_official_brti=True,
         )
+        # Strike-independent market read is captured for research only. It has
+        # no path into forecast, arbitration, locks, or execution.
+        try:
+            market_direction_shadow = self.market_direction_engine.analyze(
+                ev.evidence_families,
+                weakness,
+                contract_ticker=new_contract.ticker,
+                now=ts,
+            )
+        except Exception as exc:
+            # Research-only failures must never interrupt the live forecast cycle.
+            logger.exception("Market-direction shadow engine failed; core cycle continues")
+            market_direction_shadow = None
         # Independent research: compare 15s aggressive trade flow with the
         # observed spot-price response and the preceding 15s trend. This
         # report is diagnostic only and is not supplied to Engine E/F scoring.
@@ -1108,6 +1135,7 @@ class PredictorOrchestrator:
             self._update_checkpoint_lifecycle(
                 new_contract, final, radar_leadership, ev, ts, record_to_db,
                 settlement_win_radar=settlement_win_radar,
+                market_direction_shadow=market_direction_shadow,
             )
             self.last_checkpoint_error = None
         except Exception as exc:
