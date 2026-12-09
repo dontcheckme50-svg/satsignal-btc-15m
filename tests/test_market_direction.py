@@ -71,7 +71,7 @@ def test_market_direction_rejects_duplicate_independence_groups():
     families = {
         "aggressive_flow": _family("aggressive_flow", 1.0, group="SAME"),
         "price_response": _family("price_response", 1.0, group="SAME"),
-        "passive_liquidity": _family("passive_liquidity", -1.0),
+        "passive_liquidity": _family("passive_liquidity", -1.0, group="SAME"),
     }
     report = MarketDirectionEngine().analyze(
         families, _weakness(), contract_ticker="KXBTC15M-TEST", now=100.5
