@@ -357,4 +357,3 @@ def test_market_direction_shadow_is_persisted_without_changing_checkpoint_foreca
     assert shadow["signal"] == "DOWN"
     assert shadow["shadow_only"] is True
     assert shadow["contributing_families"] == ["aggressive_flow", "price_response"]
-
