@@ -329,3 +329,32 @@ def test_shadow_candidate_is_persisted_without_changing_official_checkpoint():
     assert candidate["eligible"] is True
     assert candidate["signal"] == "UP"
     assert candidate["shadow_only"] is True
+
+
+def test_market_direction_shadow_is_persisted_without_changing_checkpoint_forecast():
+    orchestrator = _orchestrator()
+    contract = _contract(600.0)
+    final = FakeFinal(Signal.UP)
+    market_shadow = SimpleNamespace(
+        status="READY",
+        signal=Signal.DOWN,
+        score=-0.31,
+        strength=31.0,
+        evidence_quality=0.82,
+        contributing_families=("aggressive_flow", "price_response"),
+        rationale="Strike-independent market read: DOWN.",
+    )
+
+    orchestrator._update_checkpoint_lifecycle(
+        contract, final, _radar(), _evidence(), 1000.0, True,
+        market_direction_shadow=market_shadow,
+    )
+
+    row = orchestrator.ledger.rows[(contract.ticker, "PRIMARY_10M")]
+    shadow = row["payload"]["market_direction_shadow_v1"]
+
+    assert row["signal"] == "UP"
+    assert row["up_prob"] == final.up_probability
+    assert shadow["signal"] == "DOWN"
+    assert shadow["shadow_only"] is True
+    assert shadow["contributing_families"] == ["aggressive_flow", "price_response"]
