@@ -69,12 +69,12 @@ class MarketDirectionEngine:
             group = str(getattr(family, "independence_group", "") or "")
             if not group or group in groups:
                 continue
-            groups.add(group)
             quality = clamp_quality(weakness_quality.get(name, family.quality))
             # Weakness-adjusted quality is the effective qualification gate;
             # raw family quality alone must not let degraded evidence count.
             if quality < self.MIN_FAMILY_QUALITY:
                 continue
+            groups.add(group)
             score = max(-1.0, min(1.0, float(family.score)))
             contributions.append((name, weight * score * quality, weight))
             quality_numerator += weight * quality
