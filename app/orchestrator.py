@@ -864,12 +864,17 @@ class PredictorOrchestrator:
         )
         # Strike-independent market read is captured for research only. It has
         # no path into forecast, arbitration, locks, or execution.
-        market_direction_shadow = self.market_direction_engine.analyze(
-            ev.evidence_families,
-            weakness,
-            contract_ticker=new_contract.ticker,
-            now=ts,
-        )
+        try:
+            market_direction_shadow = self.market_direction_engine.analyze(
+                ev.evidence_families,
+                weakness,
+                contract_ticker=new_contract.ticker,
+                now=ts,
+            )
+        except Exception as exc:
+            # Research-only failures must never interrupt the live forecast cycle.
+            logger.exception("Market-direction shadow engine failed; core cycle continues")
+            market_direction_shadow = None
         # Independent research: compare 15s aggressive trade flow with the
         # observed spot-price response and the preceding 15s trend. This
         # report is diagnostic only and is not supplied to Engine E/F scoring.
