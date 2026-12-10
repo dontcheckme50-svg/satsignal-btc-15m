@@ -98,6 +98,8 @@ class VenueBook:
             self.asks.clear()
             self.book_snapshot_ready = False
             self.last_book_health_ts = 0.0
+            self.last_book_event_ts = 0.0
+            self.last_book_event_source = None
             self.connected = bool(connected)
             if error is not None:
                 self.last_error = error
@@ -112,6 +114,8 @@ class VenueBook:
                 self.asks.clear()
                 self.book_snapshot_ready = False
                 self.last_book_health_ts = 0.0
+                self.last_book_event_ts = 0.0
+                self.last_book_event_source = None
 
     def copy_book(self):
         with self._state_lock:
