@@ -1,0 +1,100 @@
+import pytest
+
+from app.brti_reversal_gate_backtest import evaluate_brti_reversal_gate
+
+
+def _row(ticker, epoch, close, remaining, *, outcome="UP", primary="UP",
+         control="DOWN", brti="DOWN", fresh=True, confirmed=True):
+    brti_price = 101000.0 if brti == "UP" else 99000.0
+    return {
+        "contract_ticker": ticker,
+        "epoch_ts": float(epoch),
+        "seconds_remaining": float(remaining),
+        "settlement_source": "KALSHI_VERIFIED",
+        "settled": 1,
+        "actual_outcome": outcome,
+        "primary_checkpoint_epoch_ts": float(close) - 600.0,
+        "primary_checkpoint_signal": primary,
+        "payload": {
+            "contract": {
+                "ticker": ticker,
+                "close_timestamp": float(close),
+            },
+            "input_eligibility": {"official_brti_fresh": fresh},
+            "settlement_win_radar": {
+                "status": "READY",
+                "evaluated_at": float(epoch),
+                "brti_price": brti_price,
+                "strike_price": 100000.0,
+            },
+            "radar_leadership": {
+                "reversal_confirmed": confirmed,
+                "effective_control": control,
+            },
+        },
+    }
+
+
+def test_brti_gate_confirms_only_persistent_official_brti_aligned_reversal():
+    rows = [
+        _row("KXBTC15M-A", 410.0, 1000.0, 590.0, outcome="DOWN"),
+        _row("KXBTC15M-A", 440.0, 1000.0, 560.0, outcome="DOWN"),
+        _row("KXBTC15M-B", 1410.0, 2000.0, 590.0, outcome="UP"),
+        _row("KXBTC15M-B", 1440.0, 2000.0, 560.0, outcome="UP"),
+        _row("KXBTC15M-C", 2410.0, 3000.0, 590.0, outcome="UP"),
+        _row("KXBTC15M-C", 2440.0, 3000.0, 560.0, outcome="UP"),
+    ]
+    report = evaluate_brti_reversal_gate(rows, holdout_fraction=0.34)
+
+    by_ticker = {event["contract_ticker"]: event for event in report["events"]}
+    assert by_ticker["KXBTC15M-A"]["classification"] == "REVERSAL_CONFIRMED"
+    assert by_ticker["KXBTC15M-A"]["reversal_correct"] is True
+    assert by_ticker["KXBTC15M-B"]["classification"] == "REVERSAL_CONFIRMED"
+    assert by_ticker["KXBTC15M-B"]["reversal_correct"] is False
+    assert report["holdout"]["confirmed_reversal_warnings"] == 1
+    assert report["holdout"]["reversal_precision_pct"] == 0.0
+    assert report["diagnostic_only"] is True
+    assert report["live_prediction_or_lock_effect"] is False
+
+
+def test_brti_conflict_suppresses_reversal_and_counts_a_missed_true_reversal():
+    rows = [
+        _row("KXBTC15M-A", 410.0, 1000.0, 590.0, outcome="DOWN", brti="UP"),
+        _row("KXBTC15M-A", 440.0, 1000.0, 560.0, outcome="DOWN", brti="UP"),
+        _row("KXBTC15M-B", 1410.0, 2000.0, 590.0, outcome="UP", brti="UP"),
+    ]
+    report = evaluate_brti_reversal_gate(rows, holdout_fraction=0.5)
+    first = next(event for event in report["events"] if event["contract_ticker"] == "KXBTC15M-A")
+    assert first["classification"] == "REVERSAL_CONFLICT"
+    assert report["train"]["observed_true_reversals"] == 1
+    assert report["train"]["missed_true_reversals"] == 1
+    assert report["train"]["reversal_recall_pct"] == 0.0
+
+
+def test_brti_unavailable_or_nonpersistent_reversal_is_unconfirmed():
+    stale = _row("KXBTC15M-A", 410.0, 1000.0, 590.0, fresh=False)
+    stale_follow = _row("KXBTC15M-A", 440.0, 1000.0, 560.0, fresh=False)
+    single = _row("KXBTC15M-B", 1410.0, 2000.0, 590.0)
+    report = evaluate_brti_reversal_gate([stale, stale_follow, single], holdout_fraction=0.5)
+    by_ticker = {event["contract_ticker"]: event for event in report["events"]}
+    assert by_ticker["KXBTC15M-A"]["classification"] == "REVERSAL_UNCONFIRMED"
+    assert by_ticker["KXBTC15M-B"]["classification"] == "REVERSAL_UNCONFIRMED"
+
+
+def test_candidate_must_be_after_exact_primary_checkpoint_and_verified():
+    before = _row("KXBTC15M-A", 390.0, 1000.0, 610.0)
+    before["primary_checkpoint_epoch_ts"] = 400.0
+    unverified = _row("KXBTC15M-B", 1410.0, 2000.0, 590.0)
+    unverified["settlement_source"] = "SPOT_PROXY"
+    report = evaluate_brti_reversal_gate([before, unverified])
+    assert report["contracts_with_reversal_candidate"] == 0
+    assert report["rejected_rows"] == 1
+
+
+def test_invalid_replay_configuration_is_rejected():
+    with pytest.raises(ValueError):
+        evaluate_brti_reversal_gate([], holdout_fraction=1.0)
+    with pytest.raises(ValueError):
+        evaluate_brti_reversal_gate([], min_persistence=0)
+    with pytest.raises(ValueError):
+        evaluate_brti_reversal_gate([], max_gap_seconds=0)
