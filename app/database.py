@@ -1950,7 +1950,10 @@ class PredictionLedger:
                     AND cp.signal IN ('UP', 'DOWN')
                     AND cp.settlement_source = 'KALSHI_VERIFIED'
                     AND cp.actual_outcome = s.actual_outcome
-                   WHERE o.epoch_ts > cp.epoch_ts
+                   -- Do not filter on o.epoch_ts here: historical rows may
+                   -- contain reduced-precision epochs. The evaluator uses the
+                   -- exact input_eligibility.evaluated_at_ts from payload_json
+                   -- to determine whether each observation follows the checkpoint.
                    ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
             ).fetchall()
         result = []
