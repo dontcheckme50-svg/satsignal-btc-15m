@@ -66,7 +66,7 @@ def test_brti_conflict_suppresses_reversal_and_counts_a_missed_true_reversal():
     report = evaluate_brti_reversal_gate(rows, holdout_fraction=0.5)
     first = next(event for event in report["events"] if event["contract_ticker"] == "KXBTC15M-A")
     assert first["classification"] == "REVERSAL_CONFLICT"
-    assert report["train"]["observed_true_reversals"] == 1
+    assert report["train"]["candidate_true_reversals"] == 1
     assert report["train"]["missed_true_reversals"] == 1
     assert report["train"]["reversal_recall_pct"] == 0.0
 
