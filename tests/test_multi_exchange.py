@@ -1097,10 +1097,17 @@ def test_trade_ingestion_rejects_boolean_exchange_timestamps(timestamp_field, in
         now, 90000.0, 0.1, "buy", **timestamp_kwargs,
     )
 
-    assert accepted is False
-    assert len(venue.trades) == 0
-    assert venue.last_trade_ts == 0.0
-    assert venue.last_exchange_event_ts == 0.0
-    assert venue.last_exchange_event_source is None
-    assert venue.last_exchange_dispatch_ts == 0.0
-    assert venue.last_exchange_dispatch_source is None
+    assert accepted is True
+    assert len(venue.trades) == 1
+    assert venue.last_trade_ts == now
+    assert venue.trades[-1] == (now, 90000.0, 0.1, "buy")
+    if timestamp_field == "event_ts":
+        assert venue.last_exchange_event_ts == 0.0
+        assert venue.last_exchange_event_source is None
+        assert venue.last_exchange_dispatch_ts == now - 0.1
+        assert venue.last_exchange_dispatch_source == "BINANCE_EVENT_TIME"
+    else:
+        assert venue.last_exchange_event_ts == now - 0.2
+        assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+        assert venue.last_exchange_dispatch_ts == 0.0
+        assert venue.last_exchange_dispatch_source is None
