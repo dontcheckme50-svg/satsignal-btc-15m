@@ -44,7 +44,7 @@ def test_brti_gate_confirms_only_persistent_official_brti_aligned_reversal():
         _row("KXBTC15M-C", 2410.0, 3000.0, 590.0, outcome="UP"),
         _row("KXBTC15M-C", 2440.0, 3000.0, 560.0, outcome="UP"),
     ]
-    report = evaluate_brti_reversal_gate(rows, holdout_fraction=0.34)
+    report = evaluate_brti_reversal_gate(rows, holdout_fraction=0.20)
 
     by_ticker = {event["contract_ticker"]: event for event in report["events"]}
     assert by_ticker["KXBTC15M-A"]["classification"] == "REVERSAL_CONFIRMED"
