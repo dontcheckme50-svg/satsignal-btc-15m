@@ -1038,3 +1038,23 @@ async def test_binance_worker_does_not_invent_dispatch_timestamp_when_E_is_missi
     assert snapshot["last_exchange_dispatch_source"] is None
     assert snapshot["last_exchange_dispatch_age_seconds"] is None
     assert snapshot["trade_flow"]["windows"]["15"]["sell_volume_btc"] == 0.2
+
+
+def test_multi_exchange_snapshot_preserves_per_venue_timestamp_provenance():
+    reference = MultiExchangeReference()
+    now = time.time()
+    _book(reference.binance, 90000.0, 90010.0, 2.0)
+    reference.binance.ingest_trade(
+        now, 90005.0, 0.1, "buy",
+        event_ts=now - 0.30, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=now - 0.20, dispatch_source="BINANCE_EVENT_TIME",
+    )
+
+    snapshot = reference.get_snapshot(now)
+    binance = next(v for v in snapshot["venues"] if v["venue"] == "BINANCE")
+
+    assert binance["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert binance["last_exchange_dispatch_source"] == "BINANCE_EVENT_TIME"
+    assert binance["last_exchange_event_age_seconds"] == 0.3
+    assert binance["last_exchange_dispatch_age_seconds"] == 0.2
+    assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] >= 0.1
