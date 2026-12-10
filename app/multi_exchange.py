@@ -298,6 +298,8 @@ class VenueBook:
             "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
             "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
             "last_exchange_event_source": last_exchange_event_source,
+            "last_book_event_age_seconds": round(now - last_book_event_ts, 3) if last_book_event_ts and now >= last_book_event_ts else None,
+            "last_book_event_source": last_book_event_source,
             "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
             "connected": connected,
             "bid": bid, "ask": ask, "mid": mid, "spread": ask - bid,
@@ -626,7 +628,11 @@ class MultiExchangeReference:
                                     current_bids = [p for p, q in bids.items() if q > 0]
                                     current_asks = [p for p, q in asks.items() if q > 0]
                                     if current_bids and current_asks and max(current_bids) < min(current_asks):
-                                        self.kraken.update_book(bids, asks, now, health_ts=now)
+                                        event_ts = self.kraken.parse_exchange_timestamp(row.get("timestamp"))
+                                        self.kraken.update_book(
+                                            bids, asks, now, health_ts=now,
+                                            event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
+                                        )
                                     else:
                                         detail = "Kraken book update produced an invalid/crossed book"
                                         self.kraken.clear_book(error=detail, connected=False)
