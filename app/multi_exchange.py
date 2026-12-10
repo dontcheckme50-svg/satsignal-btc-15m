@@ -19,6 +19,8 @@ class VenueBook:
         self.asks: Dict[float, float] = {}
         self.last_book_ts: float = 0.0
         self.last_book_health_ts: float = 0.0
+        self.last_book_event_ts: float = 0.0
+        self.last_book_event_source: Optional[str] = None
         self.last_message_ts: float = 0.0
         self.book_snapshot_ready: bool = False
         self.last_trade_ts: float = 0.0
@@ -39,7 +41,7 @@ class VenueBook:
     def update_state(self, **values) -> None:
         """Apply a group of venue metadata changes atomically."""
         allowed = {
-            "last_book_ts", "last_book_health_ts", "last_message_ts",
+            "last_book_ts", "last_book_health_ts", "last_book_event_ts", "last_book_event_source", "last_message_ts",
             "book_snapshot_ready", "last_trade_ts", "last_ticker_ts",
             "last_trade_price", "last_exchange_event_ts", "last_exchange_event_source",
             "connected", "last_error", "reconnects",
@@ -55,6 +57,7 @@ class VenueBook:
         self, bids: Dict[float, float], asks: Dict[float, float], ts: float,
         *, health_ts: Optional[float] = None,
         snapshot_ready: bool = True, connected: bool = True,
+        event_ts: Optional[float] = None, event_source: Optional[str] = None,
     ) -> None:
         """Replace both book sides and freshness metadata atomically."""
         with self._state_lock:
@@ -62,6 +65,9 @@ class VenueBook:
             self.asks = dict(asks)
             self.last_book_ts = float(ts)
             self.last_book_health_ts = float(health_ts if health_ts is not None else ts)
+            if event_ts is not None and math.isfinite(float(event_ts)) and 0 < float(event_ts) <= time.time() + 0.5:
+                self.last_book_event_ts = float(event_ts)
+                self.last_book_event_source = str(event_source or 'EXCHANGE_BOOK_EVENT')
             self.book_snapshot_ready = bool(snapshot_ready)
             self.connected = bool(connected)
 
@@ -231,6 +237,8 @@ class VenueBook:
             last_trade_ts = self.last_trade_ts
             last_exchange_event_ts = self.last_exchange_event_ts
             last_exchange_event_source = self.last_exchange_event_source
+            last_book_event_ts = self.last_book_event_ts
+            last_book_event_source = self.last_book_event_source
             last_ticker_ts = self.last_ticker_ts
             last_error = self.last_error
             reconnects = self.reconnects
@@ -264,6 +272,8 @@ class VenueBook:
                 "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
                 "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
                 "last_exchange_event_source": last_exchange_event_source,
+                "last_book_event_age_seconds": round(now - last_book_event_ts, 3) if last_book_event_ts and now >= last_book_event_ts else None,
+                "last_book_event_source": last_book_event_source,
                 "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
                 "connected": connected,
                 "bid": None, "ask": None, "mid": None, "spread": None, "spread_bps": None,
@@ -485,7 +495,11 @@ class MultiExchangeReference:
                                 valid_changes += 1
                             if valid_changes:
                                 if next_bids and next_asks and max(next_bids) < min(next_asks):
-                                    self.coinbase.update_book(next_bids, next_asks, now, health_ts=now)
+                                    event_ts = self.coinbase.parse_exchange_timestamp(msg.get("time"))
+                                    self.coinbase.update_book(
+                                        next_bids, next_asks, now, health_ts=now,
+                                        event_ts=event_ts, event_source="COINBASE_LEVEL2_BATCH_TIME",
+                                    )
                                 else:
                                     detail = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
                                     self.coinbase.update_state(last_error=detail)
@@ -599,7 +613,11 @@ class MultiExchangeReference:
                                             valid_updates += 1
                                 if is_snapshot:
                                     if book_subscribed and bids and asks and max(bids) < min(asks):
-                                        self.kraken.update_book(bids, asks, now, health_ts=now)
+                                        event_ts = self.kraken.parse_exchange_timestamp(row.get("timestamp"))
+                                        self.kraken.update_book(
+                                            bids, asks, now, health_ts=now,
+                                            event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
+                                        )
                                     else:
                                         detail = "Kraken returned an invalid/crossed BTC/USD book snapshot"
                                         self.kraken.clear_book(error=detail, connected=False)
