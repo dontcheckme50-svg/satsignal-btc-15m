@@ -20,10 +20,12 @@ def _row(ticker, epoch, close, remaining, *, outcome="UP", primary="UP",
                 "ticker": ticker,
                 "close_timestamp": float(close),
             },
-            "input_eligibility": {"official_brti_fresh": fresh},
+            "input_eligibility": {
+                "official_brti_fresh": fresh,
+                "evaluated_at_ts": float(epoch),
+            },
             "settlement_win_radar": {
                 "status": "READY",
-                "evaluated_at": float(epoch),
                 "brti_price": brti_price,
                 "strike_price": 100000.0,
             },
@@ -90,6 +92,28 @@ def test_candidate_must_be_after_exact_primary_checkpoint_and_verified():
     assert report["contracts_with_reversal_candidate"] == 0
     assert report["rejected_rows"] == 1
 
+
+
+def test_replay_uses_exact_payload_timestamp_not_rounded_database_epoch():
+    row = _row("KXBTC15M-A", 410.0, 1000.0, 590.0, outcome="DOWN")
+    # Simulate historical float32 rounding in prediction_observations.epoch_ts.
+    row["epoch_ts"] = 448.0
+
+    report = evaluate_brti_reversal_gate([row])
+    event = report["events"][0]
+
+    assert event["epoch_ts"] == 410.0
+    assert event["classification"] == "REVERSAL_UNCONFIRMED"
+
+
+def test_rows_without_exact_payload_evaluation_timestamp_are_rejected():
+    row = _row("KXBTC15M-A", 410.0, 1000.0, 590.0)
+    row["payload"]["input_eligibility"].pop("evaluated_at_ts")
+
+    report = evaluate_brti_reversal_gate([row])
+
+    assert report["rejected_rows"] == 1
+    assert report["eligible_contracts_for_split"] == 0
 
 def test_invalid_replay_configuration_is_rejected():
     with pytest.raises(ValueError):
