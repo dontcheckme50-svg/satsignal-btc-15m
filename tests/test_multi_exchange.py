@@ -744,3 +744,30 @@ async def test_bitstamp_order_book_recovers_after_transient_poll_failure(monkeyp
     assert snapshot["status"] == "LIVE"
     assert snapshot["mid"] == 90005.0
     assert reference.bitstamp.last_error is None
+
+
+
+def test_venue_reliability_diagnostics_are_observational_and_exclude_usdt_from_reference():
+    reference = MultiExchangeReference()
+    _book(reference.coinbase, 90000, 90010, 4.0)
+    _book(reference.kraken, 90002, 90012, 3.0)
+    _book(reference.bitstamp, 92000, 92010, 8.0)
+    _book(reference.binance, 90001, 90011, 5.0)
+
+    snapshot = reference.get_snapshot()
+    diagnostics = {item["venue"]: item for item in snapshot["venue_reliability"]}
+
+    assert diagnostics["COINBASE"]["status"] == "LIVE"
+    assert diagnostics["COINBASE"]["reference_eligible"] is True
+    assert diagnostics["KRAKEN"]["reference_eligible"] is True
+    assert diagnostics["BITSTAMP"]["reference_eligible"] is False
+    assert diagnostics["BINANCE"]["quote"] == "USDT"
+    assert diagnostics["BINANCE"]["reference_eligible"] is False
+    assert diagnostics["COINBASE"]["spread_bps"] > 0
+    assert diagnostics["COINBASE"]["top_bid_depth_share"] is not None
+    assert diagnostics["COINBASE"]["reconnects"] == 0
+
+    # Reliability diagnostics must not alter the existing composite or eligibility.
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["included_venues"] == ["COINBASE", "KRAKEN"]
+    assert snapshot["reference_price"] is not None
