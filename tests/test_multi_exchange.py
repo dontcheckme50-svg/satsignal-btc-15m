@@ -1144,3 +1144,26 @@ def test_trade_ingestion_ignores_malformed_optional_exchange_timestamps(timestam
         assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
         assert venue.last_exchange_dispatch_ts == 0.0
         assert venue.last_exchange_dispatch_source is None
+
+
+def test_order_book_update_clears_previous_event_provenance_when_timestamp_missing_or_invalid():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=now - 0.2,
+        event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+    assert venue.last_book_event_source == "COINBASE_LEVEL2_BATCH_TIME"
+
+    venue.update_book(
+        {90001.0: 1.0}, {90011.0: 1.2}, now + 0.01,
+        health_ts=now + 0.01, event_ts="malformed",
+        event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now + 0.01)
+    assert snapshot["status"] == "LIVE"
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
