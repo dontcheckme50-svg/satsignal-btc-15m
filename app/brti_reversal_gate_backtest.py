@@ -182,31 +182,21 @@ def evaluate_brti_reversal_gate(
     if not _finite(max_gap_seconds) or float(max_gap_seconds) <= 0:
         raise ValueError("max_gap_seconds must be positive")
 
-    by_contract: dict[str, list[dict]] = defaultdict(list)
+    all_by_contract: dict[str, list[dict]] = defaultdict(list)
     rejected = 0
     for row in rows:
         try:
             ticker = str(row.get("contract_ticker") or "")
             outcome = str(row.get("actual_outcome") or "").upper()
             payload = row.get("payload")
-            if not isinstance(payload, dict):
-                rejected += 1
-                continue
-            eligibility = payload.get("input_eligibility")
-            if not isinstance(eligibility, dict) or not _finite(eligibility.get("evaluated_at_ts")):
-                # prediction_observations.epoch_ts was historically stored at
-                # reduced precision for some rows. The payload timestamp is
-                # the original evaluation epoch and is required for replay.
-                rejected += 1
-                continue
-            epoch = float(eligibility["evaluated_at_ts"])
             remaining = float(row.get("seconds_remaining"))
             checkpoint_epoch = float(row.get("primary_checkpoint_epoch_ts"))
             checkpoint_signal = _direction(row.get("primary_checkpoint_signal"))
             if (
                 not ticker.startswith("KXBTC15M") or outcome not in DIRECTIONAL
-                or not all(math.isfinite(x) for x in (epoch, remaining, checkpoint_epoch))
-                or checkpoint_epoch <= 0 or epoch <= 0 or remaining < 0
+                or not isinstance(payload, dict)
+                or not _finite(remaining) or not _finite(checkpoint_epoch)
+                or checkpoint_epoch <= 0 or remaining < 0
                 or checkpoint_signal is None
             ):
                 rejected += 1
@@ -214,11 +204,16 @@ def evaluate_brti_reversal_gate(
             if row.get("settlement_source") != "KALSHI_VERIFIED" or row.get("settled") not in (1, True, "1", "true", "TRUE"):
                 rejected += 1
                 continue
-            if epoch <= checkpoint_epoch:
-                continue
-            by_contract[ticker].append({
+
+            eligibility = payload.get("input_eligibility")
+            exact_epoch = (
+                float(eligibility["evaluated_at_ts"])
+                if isinstance(eligibility, dict) and _finite(eligibility.get("evaluated_at_ts"))
+                else None
+            )
+            all_by_contract[ticker].append({
                 **row,
-                "epoch_ts": epoch,
+                "epoch_ts": exact_epoch,
                 "seconds_remaining": remaining,
                 "primary_checkpoint_epoch_ts": checkpoint_epoch,
                 "primary_checkpoint_signal": checkpoint_signal,
@@ -229,31 +224,45 @@ def evaluate_brti_reversal_gate(
     events = []
     contract_close = {}
     contract_truth = {}
-    for ticker, contract_rows in by_contract.items():
-        contract_rows.sort(key=lambda item: item["epoch_ts"])
+    by_contract: dict[str, list[dict]] = {}
+    for ticker, all_rows in all_by_contract.items():
         checkpoint_pairs = {
             (item["primary_checkpoint_epoch_ts"], item["primary_checkpoint_signal"])
-            for item in contract_rows
+            for item in all_rows
         }
         if len(checkpoint_pairs) != 1:
-            rejected += len(contract_rows)
+            rejected += len(all_rows)
             continue
+
         close_times = [
             float((item.get("payload") or {}).get("contract", {}).get("close_timestamp", 0) or 0)
-            for item in contract_rows
+            for item in all_rows
         ]
         valid_close_times = [value for value in close_times if _finite(value) and value > 0]
         if not valid_close_times:
-            rejected += len(contract_rows)
+            rejected += len(all_rows)
             continue
+
+        checkpoint_epoch, checkpoint_signal = next(iter(checkpoint_pairs))
         contract_close[ticker] = max(valid_close_times)
         contract_truth[ticker] = {
-            "primary_checkpoint_signal": contract_rows[0]["primary_checkpoint_signal"],
-            "actual_outcome": contract_rows[0]["actual_outcome"],
+            "primary_checkpoint_signal": checkpoint_signal,
+            "actual_outcome": str(all_rows[0]["actual_outcome"]).upper(),
         }
-        event = _first_candidate(contract_rows, min_persistence, float(max_gap_seconds))
-        if event is not None:
-            events.append(event)
+
+        # Keep contract truth even when historical observations lack the exact
+        # payload timestamp. Such rows cannot create candidates, but the
+        # contract still belongs in the recall denominator as a missed event.
+        rejected += sum(item["epoch_ts"] is None for item in all_rows)
+        contract_rows = [
+            item for item in all_rows
+            if item["epoch_ts"] is not None and item["epoch_ts"] > checkpoint_epoch
+        ]
+        if contract_rows:
+            by_contract[ticker] = contract_rows
+            event = _first_candidate(contract_rows, min_persistence, float(max_gap_seconds))
+            if event is not None:
+                events.append(event)
 
     # Split the complete eligible contract population before scoring candidates.
     # Contracts without a reversal candidate remain in the split denominator.
