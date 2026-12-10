@@ -793,6 +793,41 @@ def test_trade_event_timestamp_is_diagnostic_and_does_not_replace_receive_time()
     assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] == 0.1
 
 
+def test_binance_trade_and_event_timestamps_keep_distinct_provenance():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    trade_ts = now - 0.30
+    event_ts = now - 0.25
+
+    accepted = venue.ingest_trade(
+        now, 90000.0, 0.1, "buy",
+        event_ts=trade_ts, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=event_ts, dispatch_source="BINANCE_EVENT_TIME",
+    )
+    snapshot = venue.snapshot(now)
+
+    assert accepted is True
+    assert venue.last_trade_ts == now
+    assert snapshot["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] == 0.3
+    assert snapshot["last_exchange_dispatch_source"] == "BINANCE_EVENT_TIME"
+    assert snapshot["last_exchange_dispatch_age_seconds"] == 0.25
+
+
+def test_invalid_binance_dispatch_timestamp_does_not_create_dispatch_provenance():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+
+    assert venue.ingest_trade(
+        now, 90000.0, 0.1, "sell",
+        event_ts=now - 0.1, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=now + 10.0, dispatch_source="BINANCE_EVENT_TIME",
+    ) is True
+    assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+    assert venue.last_exchange_dispatch_ts == 0.0
+    assert venue.last_exchange_dispatch_source is None
+
+
 def test_invalid_exchange_event_timestamp_does_not_create_provenance():
     venue = VenueBook("BINANCE", "USDT")
     now = time.time()
