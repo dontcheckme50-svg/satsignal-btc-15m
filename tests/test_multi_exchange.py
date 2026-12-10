@@ -803,3 +803,43 @@ def test_invalid_exchange_event_timestamp_does_not_create_provenance():
     ) is True
     assert venue.last_exchange_event_ts == 0.0
     assert venue.last_exchange_event_source is None
+
+
+def test_order_book_event_timestamp_is_diagnostic_and_keeps_receive_freshness():
+    venue = VenueBook("KRAKEN", "USD")
+    now = time.time()
+    event_ts = now - 0.125
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
+    )
+
+    snapshot = venue.snapshot(now)
+
+    assert venue.last_book_ts == now
+    assert venue.last_book_health_ts == now
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["book_update_age_seconds"] == 0.0
+    assert snapshot["last_book_event_age_seconds"] == 0.125
+    assert snapshot["last_book_event_source"] == "KRAKEN_BOOK_TIMESTAMP"
+
+
+def test_order_book_event_timestamp_rejects_future_and_missing_values():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=now + 5.0, event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now)
+
+    assert venue.last_book_ts == now
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
+
+    venue.update_book({90000.0: 1.0}, {90010.0: 1.2}, now, health_ts=now)
+    snapshot = venue.snapshot(now)
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
