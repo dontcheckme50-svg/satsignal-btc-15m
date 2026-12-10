@@ -1167,3 +1167,29 @@ def test_order_book_update_clears_previous_event_provenance_when_timestamp_missi
     assert venue.last_book_event_ts == 0.0
     assert snapshot["last_book_event_age_seconds"] is None
     assert snapshot["last_book_event_source"] is None
+
+
+def test_trade_ingestion_clears_previous_event_provenance_when_new_trade_timestamps_missing_or_invalid():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    assert venue.ingest_trade(
+        now, 90000.0, 0.1, "buy",
+        event_ts=now - 0.2, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=now - 0.1, dispatch_source="BINANCE_EVENT_TIME",
+    )
+    assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+    assert venue.last_exchange_dispatch_source == "BINANCE_EVENT_TIME"
+
+    assert venue.ingest_trade(
+        now + 0.01, 90001.0, 0.2, "sell",
+        event_ts="malformed", event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=None, dispatch_source="BINANCE_EVENT_TIME",
+    )
+
+    snapshot = venue.snapshot(now + 0.01)
+    assert snapshot["last_trade_price"] == 90001.0
+    assert snapshot["last_exchange_event_age_seconds"] is None
+    assert snapshot["last_exchange_event_source"] is None
+    assert snapshot["last_exchange_dispatch_age_seconds"] is None
+    assert snapshot["last_exchange_dispatch_source"] is None
+    assert snapshot["trade_flow"]["windows"]["15"]["sell_volume_btc"] == 0.2
