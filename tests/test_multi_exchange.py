@@ -796,6 +796,7 @@ def test_trade_event_timestamp_is_diagnostic_and_does_not_replace_receive_time()
 def test_binance_trade_and_event_timestamps_keep_distinct_provenance():
     venue = VenueBook("BINANCE", "USDT")
     now = time.time()
+    _book(venue, 90000.0, 90010.0, 2.0)
     trade_ts = now - 0.30
     event_ts = now - 0.25
 
@@ -812,6 +813,7 @@ def test_binance_trade_and_event_timestamps_keep_distinct_provenance():
     assert snapshot["last_exchange_event_age_seconds"] == 0.3
     assert snapshot["last_exchange_dispatch_source"] == "BINANCE_EVENT_TIME"
     assert snapshot["last_exchange_dispatch_age_seconds"] == 0.25
+    assert snapshot["status"] == "LIVE"
 
 
 def test_invalid_binance_dispatch_timestamp_does_not_create_dispatch_provenance():
