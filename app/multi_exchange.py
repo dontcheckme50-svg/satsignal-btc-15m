@@ -126,7 +126,10 @@ class VenueBook:
                     if numeric_unit == "milliseconds":
                         parsed /= 1000.0
                 except ValueError:
-                    parsed = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+                    parsed_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                    if parsed_dt.tzinfo is None:
+                        return None
+                    parsed = parsed_dt.timestamp()
             else:
                 return None
         except (TypeError, ValueError, OverflowError, OSError):
@@ -283,6 +286,8 @@ class VenueBook:
             "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
             "last_trade_price": last_trade_price,
             "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+            "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
+            "last_exchange_event_source": last_exchange_event_source,
             "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
             "connected": connected,
             "bid": bid, "ask": ask, "mid": mid, "spread": ask - bid,
