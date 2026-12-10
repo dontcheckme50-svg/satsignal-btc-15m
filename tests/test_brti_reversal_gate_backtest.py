@@ -98,3 +98,35 @@ def test_invalid_replay_configuration_is_rejected():
         evaluate_brti_reversal_gate([], min_persistence=0)
     with pytest.raises(ValueError):
         evaluate_brti_reversal_gate([], max_gap_seconds=0)
+
+def test_chronological_holdout_includes_contracts_without_reversal_candidates():
+    rows = [
+        _row("KXBTC15M-A", 410.0, 1000.0, 590.0, outcome="DOWN"),
+        _row("KXBTC15M-A", 440.0, 1000.0, 560.0, outcome="DOWN"),
+        _row("KXBTC15M-B", 1410.0, 2000.0, 590.0, outcome="UP",
+             control="UP", brti="UP", confirmed=False),
+        _row("KXBTC15M-C", 2410.0, 3000.0, 590.0, outcome="UP",
+             control="UP", brti="UP", confirmed=False),
+        _row("KXBTC15M-D", 3410.0, 4000.0, 590.0, outcome="DOWN"),
+        _row("KXBTC15M-D", 3440.0, 4000.0, 560.0, outcome="DOWN"),
+    ]
+    report = evaluate_brti_reversal_gate(rows, holdout_fraction=0.25)
+
+    assert report["eligible_contracts_for_split"] == 4
+    assert report["train_contracts"] == 3
+    assert report["holdout_contracts"] == 1
+    assert report["contracts_with_reversal_candidate"] == 2
+    assert report["holdout"]["contracts_with_candidate"] == 1
+    assert report["holdout"]["reversal_precision_pct"] == 100.0
+
+
+def test_contract_rows_with_conflicting_primary_checkpoint_metadata_are_rejected():
+    first = _row("KXBTC15M-A", 410.0, 1000.0, 590.0)
+    second = _row("KXBTC15M-A", 440.0, 1000.0, 560.0)
+    second["primary_checkpoint_signal"] = "DOWN"
+
+    report = evaluate_brti_reversal_gate([first, second])
+
+    assert report["eligible_contracts_for_split"] == 0
+    assert report["contracts_with_reversal_candidate"] == 0
+    assert report["rejected_rows"] == 2
