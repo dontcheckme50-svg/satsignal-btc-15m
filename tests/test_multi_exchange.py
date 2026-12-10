@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import datetime, timezone
 import pytest
 
 import app.multi_exchange as multi_exchange_module
@@ -405,6 +406,16 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
             "bids": [["90000", "1.2"], ["89999", "2.0"]],
             "asks": [["90010", "1.4"], ["90011", "2.0"]],
         },
+        {
+            "type": "l2update", "product_id": "BTC-USD",
+            "time": datetime.fromtimestamp(time.time() - 0.20, tz=timezone.utc).isoformat(),
+            "changes": [["buy", "90000", "1.3"]],
+        },
+        {
+            "type": "match", "product_id": "BTC-USD", "price": "90005",
+            "size": "0.1", "side": "sell",
+            "time": datetime.fromtimestamp(time.time() - 0.15, tz=timezone.utc).isoformat(),
+        },
         {"type": "heartbeat", "product_id": "BTC-USD", "sequence": 10, "last_trade_id": 100},
     ]
 
@@ -435,6 +446,10 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
     assert snapshot["status"] == "LIVE"
     assert snapshot["freshness_source"] == "HEARTBEAT"
     assert snapshot["mid"] == 90005.0
+    assert snapshot["last_book_event_source"] == "COINBASE_LEVEL2_BATCH_TIME"
+    assert 0 <= snapshot["last_book_event_age_seconds"] < 2
+    assert snapshot["last_exchange_event_source"] == "COINBASE_MATCH_TIME"
+    assert 0 <= snapshot["last_exchange_event_age_seconds"] < 2
 
 
 @pytest.mark.asyncio
@@ -460,8 +475,16 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
             "type": "snapshot",
             "data": [{
                 "symbol": "BTC/USD",
+                "timestamp": datetime.fromtimestamp(time.time() - 0.20, tz=timezone.utc).isoformat(),
                 "bids": [{"price": 90000.0, "qty": 2.0}],
                 "asks": [{"price": 90010.0, "qty": 3.0}],
+            }],
+        },
+        {
+            "channel": "trade",
+            "data": [{
+                "symbol": "BTC/USD", "price": 90005.0, "qty": 0.1, "side": "buy",
+                "timestamp": datetime.fromtimestamp(time.time() - 0.15, tz=timezone.utc).isoformat(),
             }],
         },
         {"channel": "heartbeat"},
@@ -494,6 +517,10 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
     assert snap["status"] == "LIVE"
     assert snap["freshness_source"] == "HEARTBEAT"
     assert snap["mid"] == 90005.0
+    assert snap["last_book_event_source"] == "KRAKEN_BOOK_TIMESTAMP"
+    assert 0 <= snap["last_book_event_age_seconds"] < 2
+    assert snap["last_exchange_event_source"] == "KRAKEN_TRADE_TIMESTAMP"
+    assert 0 <= snap["last_exchange_event_age_seconds"] < 2
 
 
 @pytest.mark.asyncio
@@ -744,3 +771,447 @@ async def test_bitstamp_order_book_recovers_after_transient_poll_failure(monkeyp
     assert snapshot["status"] == "LIVE"
     assert snapshot["mid"] == 90005.0
     assert reference.bitstamp.last_error is None
+
+
+def test_exchange_event_timestamp_parser_accepts_iso8601_and_milliseconds():
+    now = time.time()
+    iso_value = __import__("datetime").datetime.fromtimestamp(
+        now - 0.25, tz=__import__("datetime").timezone.utc
+    ).isoformat().replace("+00:00", "Z")
+
+    parsed_iso = VenueBook.parse_exchange_timestamp(iso_value)
+    parsed_ms = VenueBook.parse_exchange_timestamp(
+        int((now - 0.5) * 1000), numeric_unit="milliseconds"
+    )
+
+    assert parsed_iso is not None
+    assert abs(parsed_iso - (now - 0.25)) < 0.01
+    assert parsed_ms is not None
+    assert abs(parsed_ms - (now - 0.5)) < 0.01
+
+
+def test_exchange_event_timestamp_parser_rejects_missing_naive_future_and_nonfinite_values():
+    now = time.time()
+
+    assert VenueBook.parse_exchange_timestamp(None) is None
+    assert VenueBook.parse_exchange_timestamp("2026-12-10T12:00:00") is None
+    assert VenueBook.parse_exchange_timestamp(now + 5.0) is None
+    assert VenueBook.parse_exchange_timestamp(float("nan")) is None
+    assert VenueBook.parse_exchange_timestamp("not-a-timestamp") is None
+
+
+def test_trade_event_timestamp_is_diagnostic_and_does_not_replace_receive_time():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    event_ts = now - 0.2
+    _book(venue, 90000, 90010, 2.0)
+
+    accepted = venue.ingest_trade(
+        now, 90005.0, 0.1, "buy",
+        event_ts=event_ts, event_source="COINBASE_MATCH_TIME",
+    )
+    snapshot = venue.snapshot(now)
+
+    assert accepted is True
+    assert venue.trades[-1][0] == now
+    assert venue.last_trade_ts == now
+    assert snapshot["last_exchange_event_source"] == "COINBASE_MATCH_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] == 0.2
+    assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] == 0.1
+
+
+def test_binance_trade_and_event_timestamps_keep_distinct_provenance():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    _book(venue, 90000.0, 90010.0, 2.0)
+    trade_ts = now - 0.30
+    event_ts = now - 0.25
+
+    accepted = venue.ingest_trade(
+        now, 90000.0, 0.1, "buy",
+        event_ts=trade_ts, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=event_ts, dispatch_source="BINANCE_EVENT_TIME",
+    )
+    snapshot = venue.snapshot(now)
+
+    assert accepted is True
+    assert venue.last_trade_ts == now
+    assert snapshot["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] == 0.3
+    assert snapshot["last_exchange_dispatch_source"] == "BINANCE_EVENT_TIME"
+    assert snapshot["last_exchange_dispatch_age_seconds"] == 0.25
+    assert snapshot["status"] == "LIVE"
+
+
+def test_invalid_binance_dispatch_timestamp_does_not_create_dispatch_provenance():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+
+    assert venue.ingest_trade(
+        now, 90000.0, 0.1, "sell",
+        event_ts=now - 0.1, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=now + 10.0, dispatch_source="BINANCE_EVENT_TIME",
+    ) is True
+    assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+    assert venue.last_exchange_dispatch_ts == 0.0
+    assert venue.last_exchange_dispatch_source is None
+
+
+def test_invalid_exchange_event_timestamp_does_not_create_provenance():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+
+    assert venue.ingest_trade(
+        now, 90000.0, 0.1, "sell",
+        event_ts=now + 10.0, event_source="BINANCE_TRADE_TIME",
+    ) is True
+    assert venue.last_exchange_event_ts == 0.0
+    assert venue.last_exchange_event_source is None
+
+
+def test_order_book_event_timestamp_is_diagnostic_and_keeps_receive_freshness():
+    venue = VenueBook("KRAKEN", "USD")
+    now = time.time()
+    event_ts = now - 0.125
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
+    )
+
+    snapshot = venue.snapshot(now)
+
+    assert venue.last_book_ts == now
+    assert venue.last_book_health_ts == now
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["book_update_age_seconds"] == 0.0
+    assert snapshot["last_book_event_age_seconds"] == 0.125
+    assert snapshot["last_book_event_source"] == "KRAKEN_BOOK_TIMESTAMP"
+
+
+def test_order_book_event_timestamp_rejects_future_and_missing_values():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=now + 5.0, event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now)
+
+    assert venue.last_book_ts == now
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
+
+    venue.update_book({90000.0: 1.0}, {90010.0: 1.2}, now, health_ts=now)
+    snapshot = venue.snapshot(now)
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
+
+
+def test_order_book_event_timestamp_rejects_malformed_direct_input():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts="not-a-timestamp", event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now)
+
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
+
+
+@pytest.mark.asyncio
+async def test_binance_worker_uses_aggregate_trade_T_and_E_as_distinct_timestamps(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    now = time.time()
+    trade_time_ms = int((now - 0.30) * 1000)
+    event_time_ms = int((now - 0.20) * 1000)
+    messages = [
+        {
+            "stream": "btcusdt@depth20@100ms",
+            "data": {
+                "lastUpdateId": 123,
+                "bids": [["90000.0", "1.0"]],
+                "asks": [["90010.0", "1.5"]],
+            },
+        },
+        {
+            "stream": "btcusdt@aggTrade",
+            "data": {
+                "e": "aggTrade",
+                "E": event_time_ms,
+                "T": trade_time_ms,
+                "s": "BTCUSDT",
+                "p": "90005.0",
+                "q": "0.1",
+                "m": False,
+            },
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def __aiter__(self):
+            async def messages_iter():
+                for message in messages:
+                    yield json.dumps(message)
+                reference._running = False
+            return messages_iter()
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await reference._binance_loop()
+
+    snapshot = reference.binance.snapshot(time.time())
+    assert reference.binance.connected is True
+    assert snapshot["status"] == "LIVE"
+    assert reference.binance.last_trade_price == 90005.0
+    assert reference.binance.last_trade_ts >= now
+    assert snapshot["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert snapshot["last_exchange_dispatch_source"] == "BINANCE_EVENT_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] is not None
+    assert snapshot["last_exchange_dispatch_age_seconds"] is not None
+    assert snapshot["last_exchange_event_age_seconds"] > snapshot["last_exchange_dispatch_age_seconds"]
+    assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] == 0.1
+
+
+@pytest.mark.asyncio
+async def test_binance_worker_does_not_invent_dispatch_timestamp_when_E_is_missing(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    now = time.time()
+    messages = [
+        {
+            "stream": "btcusdt@aggTrade",
+            "data": {
+                "e": "aggTrade",
+                "T": int((now - 0.25) * 1000),
+                "s": "BTCUSDT",
+                "p": "90005.0",
+                "q": "0.2",
+                "m": True,
+            },
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def __aiter__(self):
+            async def messages_iter():
+                for message in messages:
+                    yield json.dumps(message)
+                reference._running = False
+            return messages_iter()
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await reference._binance_loop()
+
+    snapshot = reference.binance.snapshot(time.time())
+    assert reference.binance.last_trade_price == 90005.0
+    assert snapshot["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] is not None
+    assert reference.binance.last_exchange_dispatch_ts == 0.0
+    assert snapshot["last_exchange_dispatch_source"] is None
+    assert snapshot["last_exchange_dispatch_age_seconds"] is None
+    assert snapshot["trade_flow"]["windows"]["15"]["sell_volume_btc"] == 0.2
+
+
+def test_multi_exchange_snapshot_preserves_per_venue_timestamp_provenance():
+    reference = MultiExchangeReference()
+    now = time.time()
+    _book(reference.binance, 90000.0, 90010.0, 2.0)
+    reference.binance.ingest_trade(
+        now, 90005.0, 0.1, "buy",
+        event_ts=now - 0.30, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=now - 0.20, dispatch_source="BINANCE_EVENT_TIME",
+    )
+
+    snapshot = reference.get_snapshot(now)
+    binance = next(v for v in snapshot["venues"] if v["venue"] == "BINANCE")
+
+    assert binance["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert binance["last_exchange_dispatch_source"] == "BINANCE_EVENT_TIME"
+    assert binance["last_exchange_event_age_seconds"] == 0.3
+    assert binance["last_exchange_dispatch_age_seconds"] == 0.2
+    assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] >= 0.1
+
+
+
+@pytest.mark.parametrize("invalid_timestamp", [True, False])
+def test_order_book_event_timestamp_rejects_boolean_values(invalid_timestamp):
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=invalid_timestamp,
+        event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now)
+    assert snapshot["status"] == "LIVE"
+    assert venue.last_book_ts == now
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
+
+
+@pytest.mark.parametrize("timestamp_field", ["event_ts", "dispatch_ts"])
+@pytest.mark.parametrize("invalid_timestamp", [True, False])
+def test_trade_ingestion_rejects_boolean_exchange_timestamps(timestamp_field, invalid_timestamp):
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    timestamp_kwargs = {
+        "event_ts": now - 0.2,
+        "event_source": "BINANCE_TRADE_TIME",
+        "dispatch_ts": now - 0.1,
+        "dispatch_source": "BINANCE_EVENT_TIME",
+    }
+    timestamp_kwargs[timestamp_field] = invalid_timestamp
+
+    accepted = venue.ingest_trade(
+        now, 90000.0, 0.1, "buy", **timestamp_kwargs,
+    )
+
+    assert accepted is True
+    assert len(venue.trades) == 1
+    assert venue.last_trade_ts == now
+    assert venue.trades[-1] == (now, 90000.0, 0.1, "buy")
+    if timestamp_field == "event_ts":
+        assert venue.last_exchange_event_ts == 0.0
+        assert venue.last_exchange_event_source is None
+        assert venue.last_exchange_dispatch_ts == now - 0.1
+        assert venue.last_exchange_dispatch_source == "BINANCE_EVENT_TIME"
+    else:
+        assert venue.last_exchange_event_ts == now - 0.2
+        assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+        assert venue.last_exchange_dispatch_ts == 0.0
+        assert venue.last_exchange_dispatch_source is None
+
+
+@pytest.mark.parametrize("timestamp_field", ["event_ts", "dispatch_ts"])
+@pytest.mark.parametrize("invalid_timestamp", ["bad-timestamp", object(), float("nan"), float("inf")])
+def test_trade_ingestion_ignores_malformed_optional_exchange_timestamps(timestamp_field, invalid_timestamp):
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    timestamp_kwargs = {
+        "event_ts": now - 0.2,
+        "event_source": "BINANCE_TRADE_TIME",
+        "dispatch_ts": now - 0.1,
+        "dispatch_source": "BINANCE_EVENT_TIME",
+    }
+    timestamp_kwargs[timestamp_field] = invalid_timestamp
+
+    accepted = venue.ingest_trade(
+        now, 90000.0, 0.1, "buy", **timestamp_kwargs,
+    )
+
+    assert accepted is True
+    assert len(venue.trades) == 1
+    assert venue.last_trade_ts == now
+    assert venue.trades[-1] == (now, 90000.0, 0.1, "buy")
+    if timestamp_field == "event_ts":
+        assert venue.last_exchange_event_ts == 0.0
+        assert venue.last_exchange_event_source is None
+        assert venue.last_exchange_dispatch_ts == now - 0.1
+        assert venue.last_exchange_dispatch_source == "BINANCE_EVENT_TIME"
+    else:
+        assert venue.last_exchange_event_ts == now - 0.2
+        assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+        assert venue.last_exchange_dispatch_ts == 0.0
+        assert venue.last_exchange_dispatch_source is None
+
+
+def test_order_book_update_clears_previous_event_provenance_when_timestamp_missing_or_invalid():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=now - 0.2,
+        event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+    assert venue.last_book_event_source == "COINBASE_LEVEL2_BATCH_TIME"
+
+    venue.update_book(
+        {90001.0: 1.0}, {90011.0: 1.2}, now + 0.01,
+        health_ts=now + 0.01, event_ts="malformed",
+        event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now + 0.01)
+    assert snapshot["status"] == "LIVE"
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
+
+
+def test_trade_ingestion_clears_previous_event_provenance_when_new_trade_timestamps_missing_or_invalid():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    assert venue.ingest_trade(
+        now, 90000.0, 0.1, "buy",
+        event_ts=now - 0.2, event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=now - 0.1, dispatch_source="BINANCE_EVENT_TIME",
+    )
+    assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+    assert venue.last_exchange_dispatch_source == "BINANCE_EVENT_TIME"
+
+    assert venue.ingest_trade(
+        now + 0.01, 90001.0, 0.2, "sell",
+        event_ts="malformed", event_source="BINANCE_TRADE_TIME",
+        dispatch_ts=None, dispatch_source="BINANCE_EVENT_TIME",
+    )
+
+    snapshot = venue.snapshot(now + 0.01)
+    assert snapshot["last_trade_price"] == 90001.0
+    assert snapshot["last_exchange_event_age_seconds"] is None
+    assert snapshot["last_exchange_event_source"] is None
+    assert snapshot["last_exchange_dispatch_age_seconds"] is None
+    assert snapshot["last_exchange_dispatch_source"] is None
+    assert snapshot["trade_flow"]["windows"]["15"]["sell_volume_btc"] == 0.2
+
+
+@pytest.mark.parametrize("clear_method", ["clear_book", "record_failure"])
+def test_clearing_order_book_clears_event_timestamp_provenance(clear_method):
+    venue = VenueBook("KRAKEN", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=now - 0.2,
+        event_source="KRAKEN_BOOK_TIMESTAMP",
+    )
+    assert venue.last_book_event_source == "KRAKEN_BOOK_TIMESTAMP"
+
+    if clear_method == "clear_book":
+        venue.clear_book(error="test clear")
+    else:
+        venue.record_failure("test failure", clear_book=True)
+
+    snapshot = venue.snapshot(now + 0.1)
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None

@@ -3,6 +3,7 @@ import aiohttp
 import json
 import math
 import time
+from datetime import datetime
 from collections import deque
 from threading import RLock
 from typing import Dict, List, Optional, Tuple
@@ -18,11 +19,17 @@ class VenueBook:
         self.asks: Dict[float, float] = {}
         self.last_book_ts: float = 0.0
         self.last_book_health_ts: float = 0.0
+        self.last_book_event_ts: float = 0.0
+        self.last_book_event_source: Optional[str] = None
         self.last_message_ts: float = 0.0
         self.book_snapshot_ready: bool = False
         self.last_trade_ts: float = 0.0
         self.last_ticker_ts: float = 0.0
         self.last_trade_price: Optional[float] = None
+        self.last_exchange_event_ts: float = 0.0
+        self.last_exchange_event_source: Optional[str] = None
+        self.last_exchange_dispatch_ts: float = 0.0
+        self.last_exchange_dispatch_source: Optional[str] = None
         self.trades = deque(maxlen=50000)
         # Multi-exchange WebSocket workers append while the orchestrator reads
         # cross-venue flow in a worker thread. Protect the deque and its
@@ -36,9 +43,11 @@ class VenueBook:
     def update_state(self, **values) -> None:
         """Apply a group of venue metadata changes atomically."""
         allowed = {
-            "last_book_ts", "last_book_health_ts", "last_message_ts",
+            "last_book_ts", "last_book_health_ts", "last_book_event_ts", "last_book_event_source", "last_message_ts",
             "book_snapshot_ready", "last_trade_ts", "last_ticker_ts",
-            "last_trade_price", "connected", "last_error", "reconnects",
+            "last_trade_price", "last_exchange_event_ts", "last_exchange_event_source",
+            "last_exchange_dispatch_ts", "last_exchange_dispatch_source",
+            "connected", "last_error", "reconnects",
         }
         unknown = set(values) - allowed
         if unknown:
@@ -51,13 +60,35 @@ class VenueBook:
         self, bids: Dict[float, float], asks: Dict[float, float], ts: float,
         *, health_ts: Optional[float] = None,
         snapshot_ready: bool = True, connected: bool = True,
+        event_ts: Optional[float] = None, event_source: Optional[str] = None,
     ) -> None:
         """Replace both book sides and freshness metadata atomically."""
+        try:
+            parsed_event_ts = (
+                None if isinstance(event_ts, bool)
+                else float(event_ts) if event_ts is not None
+                else None
+            )
+        except (TypeError, ValueError, OverflowError):
+            parsed_event_ts = None
+        if parsed_event_ts is not None and (
+            not math.isfinite(parsed_event_ts)
+            or parsed_event_ts <= 0
+            or parsed_event_ts > time.time() + 0.5
+        ):
+            parsed_event_ts = None
         with self._state_lock:
             self.bids = dict(bids)
             self.asks = dict(asks)
             self.last_book_ts = float(ts)
             self.last_book_health_ts = float(health_ts if health_ts is not None else ts)
+            # Provenance belongs to this exact book update; never carry an
+            # older event timestamp forward when the current update lacks one.
+            self.last_book_event_ts = parsed_event_ts or 0.0
+            self.last_book_event_source = (
+                str(event_source or "EXCHANGE_BOOK_EVENT")
+                if parsed_event_ts is not None else None
+            )
             self.book_snapshot_ready = bool(snapshot_ready)
             self.connected = bool(connected)
 
@@ -67,6 +98,8 @@ class VenueBook:
             self.asks.clear()
             self.book_snapshot_ready = False
             self.last_book_health_ts = 0.0
+            self.last_book_event_ts = 0.0
+            self.last_book_event_source = None
             self.connected = bool(connected)
             if error is not None:
                 self.last_error = error
@@ -81,6 +114,8 @@ class VenueBook:
                 self.asks.clear()
                 self.book_snapshot_ready = False
                 self.last_book_health_ts = 0.0
+                self.last_book_event_ts = 0.0
+                self.last_book_event_source = None
 
     def copy_book(self):
         with self._state_lock:
@@ -103,20 +138,88 @@ class VenueBook:
             else:
                 book[price] = qty
 
-    def ingest_trade(self, ts: float, price: float, qty: float, side: str) -> bool:
+    @staticmethod
+    def parse_exchange_timestamp(value, *, numeric_unit: str = "seconds") -> Optional[float]:
+        """Parse a source-provided event timestamp without substituting local receive time."""
+        try:
+            if isinstance(value, bool) or value is None:
+                return None
+            if isinstance(value, (int, float)):
+                parsed = float(value)
+                if numeric_unit == "milliseconds":
+                    parsed /= 1000.0
+            elif isinstance(value, str):
+                raw = value.strip()
+                if not raw:
+                    return None
+                try:
+                    parsed = float(raw)
+                    if numeric_unit == "milliseconds":
+                        parsed /= 1000.0
+                except ValueError:
+                    parsed_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                    if parsed_dt.tzinfo is None:
+                        return None
+                    parsed = parsed_dt.timestamp()
+            else:
+                return None
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
+        now = time.time()
+        if not math.isfinite(parsed) or parsed <= 0 or parsed > now + 0.5:
+            return None
+        return parsed
+
+    def ingest_trade(
+        self, ts: float, price: float, qty: float, side: str,
+        *, event_ts: Optional[float] = None, event_source: Optional[str] = None,
+        dispatch_ts: Optional[float] = None, dispatch_source: Optional[str] = None,
+    ) -> bool:
         try:
             ts, price, qty = float(ts), float(price), float(qty)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False
+
+        def optional_timestamp(value):
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return parsed if math.isfinite(parsed) and parsed > 0 else None
+
+        event_ts = optional_timestamp(event_ts)
+        dispatch_ts = optional_timestamp(dispatch_ts)
         side = str(side or "unknown").lower()
         now = time.time()
         if not all(math.isfinite(v) for v in (ts, price, qty)) or ts <= 0 or price <= 0 or qty <= 0 or ts > now + 0.5:
             return False
+        if event_ts is not None and (
+            not math.isfinite(event_ts) or event_ts <= 0 or event_ts > now + 0.5
+        ):
+            event_ts = None
+            event_source = None
+        if dispatch_ts is not None and (
+            not math.isfinite(dispatch_ts) or dispatch_ts <= 0 or dispatch_ts > now + 0.5
+        ):
+            dispatch_ts = None
+            dispatch_source = None
         if side not in ("buy", "sell", "unknown"):
             side = "unknown"
         with self._trades_lock:
             self.trades.append((ts, price, qty, side))
             self.last_trade_price, self.last_trade_ts = price, ts
+            # Timestamp provenance describes this latest trade only.
+            self.last_exchange_event_ts = event_ts or 0.0
+            self.last_exchange_event_source = (
+                str(event_source or "EXCHANGE_EVENT") if event_ts is not None else None
+            )
+            self.last_exchange_dispatch_ts = dispatch_ts or 0.0
+            self.last_exchange_dispatch_source = (
+                str(dispatch_source or "EXCHANGE_DISPATCH_EVENT")
+                if dispatch_ts is not None else None
+            )
         return True
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
@@ -179,9 +282,18 @@ class VenueBook:
             book_snapshot_ready = self.book_snapshot_ready
             connected = self.connected
             last_message_ts = self.last_message_ts
+            last_ticker_ts = self.last_ticker_ts
+            last_book_event_ts = self.last_book_event_ts
+            last_book_event_source = self.last_book_event_source
+        # Trade-flow and trade timestamp provenance are mutated together
+        # under _trades_lock by ingest_trade; capture them under that lock.
+        with self._trades_lock:
             last_trade_price = self.last_trade_price
             last_trade_ts = self.last_trade_ts
-            last_ticker_ts = self.last_ticker_ts
+            last_exchange_event_ts = self.last_exchange_event_ts
+            last_exchange_event_source = self.last_exchange_event_source
+            last_exchange_dispatch_ts = self.last_exchange_dispatch_ts
+            last_exchange_dispatch_source = self.last_exchange_dispatch_source
             last_error = self.last_error
             reconnects = self.reconnects
         bids = sorted(
@@ -212,6 +324,12 @@ class VenueBook:
                 "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
                 "last_trade_price": last_trade_price,
                 "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+                "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
+                "last_exchange_event_source": last_exchange_event_source,
+                "last_exchange_dispatch_age_seconds": round(now - last_exchange_dispatch_ts, 3) if last_exchange_dispatch_ts and now >= last_exchange_dispatch_ts else None,
+                "last_exchange_dispatch_source": last_exchange_dispatch_source,
+                "last_book_event_age_seconds": round(now - last_book_event_ts, 3) if last_book_event_ts and now >= last_book_event_ts else None,
+                "last_book_event_source": last_book_event_source,
                 "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
                 "connected": connected,
                 "bid": None, "ask": None, "mid": None, "spread": None, "spread_bps": None,
@@ -234,6 +352,12 @@ class VenueBook:
             "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
             "last_trade_price": last_trade_price,
             "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+            "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
+            "last_exchange_event_source": last_exchange_event_source,
+            "last_exchange_dispatch_age_seconds": round(now - last_exchange_dispatch_ts, 3) if last_exchange_dispatch_ts and now >= last_exchange_dispatch_ts else None,
+            "last_exchange_dispatch_source": last_exchange_dispatch_source,
+            "last_book_event_age_seconds": round(now - last_book_event_ts, 3) if last_book_event_ts and now >= last_book_event_ts else None,
+            "last_book_event_source": last_book_event_source,
             "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
             "connected": connected,
             "bid": bid, "ask": ask, "mid": mid, "spread": ask - bid,
@@ -339,7 +463,13 @@ class MultiExchangeReference:
                             price, qty = float(msg["p"]), float(msg["q"])
                             if price > 0 and qty > 0:
                                 side = self._binance_aggressor_side(msg.get("m"))
-                                self.binance.ingest_trade(now, price, qty, side)
+                                event_ts = self.binance.parse_exchange_timestamp(msg.get("T"), numeric_unit="milliseconds")
+                                dispatch_ts = self.binance.parse_exchange_timestamp(msg.get("E"), numeric_unit="milliseconds")
+                                self.binance.ingest_trade(
+                                    now, price, qty, side,
+                                    event_ts=event_ts, event_source="BINANCE_TRADE_TIME",
+                                    dispatch_ts=dispatch_ts, dispatch_source="BINANCE_EVENT_TIME",
+                                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -430,7 +560,11 @@ class MultiExchangeReference:
                                 valid_changes += 1
                             if valid_changes:
                                 if next_bids and next_asks and max(next_bids) < min(next_asks):
-                                    self.coinbase.update_book(next_bids, next_asks, now, health_ts=now)
+                                    event_ts = self.coinbase.parse_exchange_timestamp(msg.get("time"))
+                                    self.coinbase.update_book(
+                                        next_bids, next_asks, now, health_ts=now,
+                                        event_ts=event_ts, event_source="COINBASE_LEVEL2_BATCH_TIME",
+                                    )
                                 else:
                                     detail = "Coinbase level2 update produced an invalid/crossed book; awaiting a new snapshot"
                                     self.coinbase.update_state(last_error=detail)
@@ -442,7 +576,8 @@ class MultiExchangeReference:
                                 continue
                             # Coinbase match side is maker-side; invert to aggressor side.
                             aggressor_side = self._coinbase_aggressor_side(msg.get("side"))
-                            self.coinbase.ingest_trade(now, p, q, aggressor_side)
+                            event_ts = self.coinbase.parse_exchange_timestamp(msg.get("time"))
+                            self.coinbase.ingest_trade(now, p, q, aggressor_side, event_ts=event_ts, event_source="COINBASE_MATCH_TIME")
                         if (
                             subscription_confirmed_at is not None
                             and not self.coinbase.book_snapshot_ready
@@ -543,7 +678,11 @@ class MultiExchangeReference:
                                             valid_updates += 1
                                 if is_snapshot:
                                     if book_subscribed and bids and asks and max(bids) < min(asks):
-                                        self.kraken.update_book(bids, asks, now, health_ts=now)
+                                        event_ts = self.kraken.parse_exchange_timestamp(row.get("timestamp"))
+                                        self.kraken.update_book(
+                                            bids, asks, now, health_ts=now,
+                                            event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
+                                        )
                                     else:
                                         detail = "Kraken returned an invalid/crossed BTC/USD book snapshot"
                                         self.kraken.clear_book(error=detail, connected=False)
@@ -552,7 +691,11 @@ class MultiExchangeReference:
                                     current_bids = [p for p, q in bids.items() if q > 0]
                                     current_asks = [p for p, q in asks.items() if q > 0]
                                     if current_bids and current_asks and max(current_bids) < min(current_asks):
-                                        self.kraken.update_book(bids, asks, now, health_ts=now)
+                                        event_ts = self.kraken.parse_exchange_timestamp(row.get("timestamp"))
+                                        self.kraken.update_book(
+                                            bids, asks, now, health_ts=now,
+                                            event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
+                                        )
                                     else:
                                         detail = "Kraken book update produced an invalid/crossed book"
                                         self.kraken.clear_book(error=detail, connected=False)
@@ -565,7 +708,8 @@ class MultiExchangeReference:
                                     price, qty = float(trade["price"]), float(trade["qty"])
                                 except (KeyError, TypeError, ValueError, OverflowError):
                                     continue
-                                self.kraken.ingest_trade(now, price, qty, str(trade.get("side", "")).lower())
+                                event_ts = self.kraken.parse_exchange_timestamp(trade.get("timestamp"))
+                                self.kraken.ingest_trade(now, price, qty, str(trade.get("side", "")).lower(), event_ts=event_ts, event_source="KRAKEN_TRADE_TIMESTAMP")
                         if (
                             book_subscription_confirmed_at is not None
                             and not self.kraken.book_snapshot_ready
