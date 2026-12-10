@@ -199,10 +199,17 @@ async def get_engine_observation_backtest():
     return evaluate_engine_observations(rows)
 
 @app.get("/api/brti-reversal-gate/backtest")
-async def get_brti_reversal_gate_backtest():
-    """Research-only replay using exact PRIMARY_10M checkpoints and verified outcomes."""
+async def get_brti_reversal_gate_backtest(
+    min_persistence: int = Query(2, ge=1, le=10),
+    max_gap_seconds: float = Query(60.0, gt=0, le=300),
+):
+    """Research-only replay; thresholds are adjustable for offline sensitivity analysis."""
     rows = await asyncio.to_thread(ledger.get_brti_reversal_gate_backtest_rows)
-    return evaluate_brti_reversal_gate(rows)
+    return evaluate_brti_reversal_gate(
+        rows,
+        min_persistence=min_persistence,
+        max_gap_seconds=max_gap_seconds,
+    )
 
 
 @app.get("/api/early-direction-persistence/backtest")
