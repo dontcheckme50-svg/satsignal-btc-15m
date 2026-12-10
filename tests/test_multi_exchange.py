@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import datetime, timezone
 import pytest
 
 import app.multi_exchange as multi_exchange_module
@@ -405,6 +406,16 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
             "bids": [["90000", "1.2"], ["89999", "2.0"]],
             "asks": [["90010", "1.4"], ["90011", "2.0"]],
         },
+        {
+            "type": "l2update", "product_id": "BTC-USD",
+            "time": datetime.fromtimestamp(time.time() - 0.20, tz=timezone.utc).isoformat(),
+            "changes": [["buy", "90000", "1.3"]],
+        },
+        {
+            "type": "match", "product_id": "BTC-USD", "price": "90005",
+            "size": "0.1", "side": "sell",
+            "time": datetime.fromtimestamp(time.time() - 0.15, tz=timezone.utc).isoformat(),
+        },
         {"type": "heartbeat", "product_id": "BTC-USD", "sequence": 10, "last_trade_id": 100},
     ]
 
@@ -435,6 +446,10 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
     assert snapshot["status"] == "LIVE"
     assert snapshot["freshness_source"] == "HEARTBEAT"
     assert snapshot["mid"] == 90005.0
+    assert snapshot["last_book_event_source"] == "COINBASE_LEVEL2_BATCH_TIME"
+    assert 0 <= snapshot["last_book_event_age_seconds"] < 2
+    assert snapshot["last_exchange_event_source"] == "COINBASE_MATCH_TIME"
+    assert 0 <= snapshot["last_exchange_event_age_seconds"] < 2
 
 
 @pytest.mark.asyncio
@@ -460,8 +475,16 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
             "type": "snapshot",
             "data": [{
                 "symbol": "BTC/USD",
+                "timestamp": datetime.fromtimestamp(time.time() - 0.20, tz=timezone.utc).isoformat(),
                 "bids": [{"price": 90000.0, "qty": 2.0}],
                 "asks": [{"price": 90010.0, "qty": 3.0}],
+            }],
+        },
+        {
+            "channel": "trade",
+            "data": [{
+                "symbol": "BTC/USD", "price": 90005.0, "qty": 0.1, "side": "buy",
+                "timestamp": datetime.fromtimestamp(time.time() - 0.15, tz=timezone.utc).isoformat(),
             }],
         },
         {"channel": "heartbeat"},
@@ -494,6 +517,10 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
     assert snap["status"] == "LIVE"
     assert snap["freshness_source"] == "HEARTBEAT"
     assert snap["mid"] == 90005.0
+    assert snap["last_book_event_source"] == "KRAKEN_BOOK_TIMESTAMP"
+    assert 0 <= snap["last_book_event_age_seconds"] < 2
+    assert snap["last_exchange_event_source"] == "KRAKEN_TRADE_TIMESTAMP"
+    assert 0 <= snap["last_exchange_event_age_seconds"] < 2
 
 
 @pytest.mark.asyncio
