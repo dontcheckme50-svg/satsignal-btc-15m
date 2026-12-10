@@ -843,3 +843,18 @@ def test_order_book_event_timestamp_rejects_future_and_missing_values():
     snapshot = venue.snapshot(now)
     assert snapshot["last_book_event_age_seconds"] is None
     assert snapshot["last_book_event_source"] is None
+
+
+def test_order_book_event_timestamp_rejects_malformed_direct_input():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts="not-a-timestamp", event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now)
+
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
