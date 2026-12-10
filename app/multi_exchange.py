@@ -60,13 +60,23 @@ class VenueBook:
         event_ts: Optional[float] = None, event_source: Optional[str] = None,
     ) -> None:
         """Replace both book sides and freshness metadata atomically."""
+        try:
+            parsed_event_ts = float(event_ts) if event_ts is not None else None
+        except (TypeError, ValueError, OverflowError):
+            parsed_event_ts = None
+        if parsed_event_ts is not None and (
+            not math.isfinite(parsed_event_ts)
+            or parsed_event_ts <= 0
+            or parsed_event_ts > time.time() + 0.5
+        ):
+            parsed_event_ts = None
         with self._state_lock:
             self.bids = dict(bids)
             self.asks = dict(asks)
             self.last_book_ts = float(ts)
             self.last_book_health_ts = float(health_ts if health_ts is not None else ts)
-            if event_ts is not None and math.isfinite(float(event_ts)) and 0 < float(event_ts) <= time.time() + 0.5:
-                self.last_book_event_ts = float(event_ts)
+            if parsed_event_ts is not None:
+                self.last_book_event_ts = parsed_event_ts
                 self.last_book_event_source = str(event_source or 'EXCHANGE_BOOK_EVENT')
             self.book_snapshot_ready = bool(snapshot_ready)
             self.connected = bool(connected)
