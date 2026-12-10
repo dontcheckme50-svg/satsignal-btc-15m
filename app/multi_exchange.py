@@ -706,12 +706,13 @@ class MultiExchangeReference:
         composite = None
         excluded = []
         accepted = []
+        median = None
+        weights = []
         if prices:
             sorted_prices = sorted(prices)
             median = sorted_prices[len(sorted_prices) // 2] if len(sorted_prices) % 2 else sum(sorted_prices[len(sorted_prices)//2-1:len(sorted_prices)//2+1]) / 2
             accepted = [v for v in usd_live if abs(v["mid"] - median) / median <= 0.0035]
-            # Prevent two venues from both passing a median filter while still
-            # disagreeing with each other beyond the intended consensus tolerance.
+            # A pairwise guard prevents a multi-venue median from hiding disagreement.
             if len(accepted) >= 2:
                 accepted_prices = [v["mid"] for v in accepted]
                 pairwise_spread = (max(accepted_prices) - min(accepted_prices)) / median
@@ -721,6 +722,24 @@ class MultiExchangeReference:
             weights = [max(1.0, min(v["bid_depth_25bps"] + v["ask_depth_25bps"], 2_000_000.0)) for v in accepted]
             if len(accepted) >= 2:
                 composite = sum(v["mid"] * w for v, w in zip(accepted, weights)) / sum(weights)
+        total_weight = sum(weights)
+        max_weight_share = max(weights) / total_weight if total_weight else None
+        accepted_prices = [v["mid"] for v in accepted]
+        spread_bps = (
+            (max(accepted_prices) - min(accepted_prices)) / median * 10000.0
+            if len(accepted_prices) >= 2 and median and median > 0 else None
+        )
+        median_weighted_divergence_bps = (
+            abs(composite - median) / median * 10000.0
+            if composite is not None and median and median > 0 else None
+        )
+        accepted_count = len(accepted)
+        reference_tier = (
+            "STRONG_REFERENCE" if accepted_count >= 3 and composite is not None
+            else "ACCEPTABLE_REFERENCE" if accepted_count == 2 and composite is not None
+            else "CONFLICTED_REFERENCE" if usd_live and accepted_count == 0
+            else "INSUFFICIENT_VENUES"
+        )
         total_bid_depth = sum(v["bid_depth_25bps"] for v in accepted)
         total_ask_depth = sum(v["ask_depth_25bps"] for v in accepted)
         imbalance = (total_bid_depth - total_ask_depth) / (total_bid_depth + total_ask_depth) if total_bid_depth + total_ask_depth else None
@@ -728,7 +747,7 @@ class MultiExchangeReference:
             "timestamp": now,
             "reference_age_seconds": max((v["age_seconds"] for v in accepted), default=None),
             "reference_timestamp": now - max((v["age_seconds"] for v in accepted), default=0.0) if accepted else None,
-            "status": "LIVE" if len(accepted) >= 2 and composite is not None else ("PARTIAL" if usd_live else "UNAVAILABLE"),
+            "status": "LIVE" if accepted_count >= 2 and composite is not None else ("PARTIAL" if usd_live else "UNAVAILABLE"),
             "reference_price": composite,
             "venue_count_live": len(live),
             "usd_venue_count_live": len(usd_live),
@@ -741,14 +760,19 @@ class MultiExchangeReference:
             "consolidated_ask_depth_usd_within_25bps": total_ask_depth,
             "consolidated_imbalance": imbalance,
             "quality": {
-                "eligible": len(accepted) >= 2 and composite is not None,
-                "minimum_venues_met": len(accepted) >= 2,
+                "eligible": accepted_count >= 2 and composite is not None,
+                "minimum_venues_met": accepted_count >= 2,
+                "preferred_venue_count_met": accepted_count >= 3,
+                "reference_tier": reference_tier,
+                "prediction_input_enabled": False,
                 "freshness_max_seconds": 5.0,
                 "agreement_tolerance_pct": 0.35,
-                "accepted_venue_count": len(accepted),
-                "accepted_venue_spread_bps": round((max(v["mid"] for v in accepted) - min(v["mid"] for v in accepted)) / median * 10000.0, 4) if len(accepted) >= 2 and median > 0 else None,
-                "reason": "PASS" if len(accepted) >= 2 and composite is not None else ("INSUFFICIENT_AGREEMENT" if usd_live else "NO_FRESH_USD_VENUES"),
+                "accepted_venue_count": accepted_count,
+                "accepted_venue_spread_bps": round(spread_bps, 4) if spread_bps is not None else None,
+                "depth_concentration_max_share": round(max_weight_share, 4) if max_weight_share is not None else None,
+                "median_weighted_divergence_bps": round(median_weighted_divergence_bps, 4) if median_weighted_divergence_bps is not None else None,
+                "reason": "PASS" if accepted_count >= 2 and composite is not None else ("INSUFFICIENT_AGREEMENT" if usd_live else "NO_FRESH_USD_VENUES"),
             },
             "benchmark_type": "SYNTHETIC_MULTI_EXCHANGE",
-            "method": "Synthetic USD-venue reference: median outlier filter (0.35%), then capped depth-weighted mid-price; not CF Benchmarks BRTI. Cross-venue trade-flow volumes are summed observations and may duplicate activity across venues; they are not unique global volume.",
+            "method": "Synthetic USD-venue reference: 0.35% median outlier filter, pairwise agreement guard, capped depth-weighted mid-price; not CF Benchmarks BRTI. Three agreeing USD venues are preferred for STRONG_REFERENCE; two yield ACCEPTABLE_REFERENCE. Cross-venue trade-flow volumes are summed observations and may duplicate activity across venues; they are not unique global volume.",
         }
