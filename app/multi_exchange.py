@@ -28,6 +28,8 @@ class VenueBook:
         self.last_trade_price: Optional[float] = None
         self.last_exchange_event_ts: float = 0.0
         self.last_exchange_event_source: Optional[str] = None
+        self.last_exchange_dispatch_ts: float = 0.0
+        self.last_exchange_dispatch_source: Optional[str] = None
         self.trades = deque(maxlen=50000)
         # Multi-exchange WebSocket workers append while the orchestrator reads
         # cross-venue flow in a worker thread. Protect the deque and its
@@ -44,6 +46,7 @@ class VenueBook:
             "last_book_ts", "last_book_health_ts", "last_book_event_ts", "last_book_event_source", "last_message_ts",
             "book_snapshot_ready", "last_trade_ts", "last_ticker_ts",
             "last_trade_price", "last_exchange_event_ts", "last_exchange_event_source",
+            "last_exchange_dispatch_ts", "last_exchange_dispatch_source",
             "connected", "last_error", "reconnects",
         }
         unknown = set(values) - allowed
@@ -158,10 +161,12 @@ class VenueBook:
     def ingest_trade(
         self, ts: float, price: float, qty: float, side: str,
         *, event_ts: Optional[float] = None, event_source: Optional[str] = None,
+        dispatch_ts: Optional[float] = None, dispatch_source: Optional[str] = None,
     ) -> bool:
         try:
             ts, price, qty = float(ts), float(price), float(qty)
             event_ts = float(event_ts) if event_ts is not None else None
+            dispatch_ts = float(dispatch_ts) if dispatch_ts is not None else None
         except (TypeError, ValueError, OverflowError):
             return False
         side = str(side or "unknown").lower()
@@ -173,6 +178,11 @@ class VenueBook:
         ):
             event_ts = None
             event_source = None
+        if dispatch_ts is not None and (
+            not math.isfinite(dispatch_ts) or dispatch_ts <= 0 or dispatch_ts > now + 0.5
+        ):
+            dispatch_ts = None
+            dispatch_source = None
         if side not in ("buy", "sell", "unknown"):
             side = "unknown"
         with self._trades_lock:
@@ -181,6 +191,9 @@ class VenueBook:
             if event_ts is not None:
                 self.last_exchange_event_ts = event_ts
                 self.last_exchange_event_source = str(event_source or "EXCHANGE_EVENT")
+            if dispatch_ts is not None:
+                self.last_exchange_dispatch_ts = dispatch_ts
+                self.last_exchange_dispatch_source = str(dispatch_source or "EXCHANGE_DISPATCH_EVENT")
         return True
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
@@ -247,6 +260,8 @@ class VenueBook:
             last_trade_ts = self.last_trade_ts
             last_exchange_event_ts = self.last_exchange_event_ts
             last_exchange_event_source = self.last_exchange_event_source
+            last_exchange_dispatch_ts = self.last_exchange_dispatch_ts
+            last_exchange_dispatch_source = self.last_exchange_dispatch_source
             last_book_event_ts = self.last_book_event_ts
             last_book_event_source = self.last_book_event_source
             last_ticker_ts = self.last_ticker_ts
@@ -282,6 +297,10 @@ class VenueBook:
                 "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
                 "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
                 "last_exchange_event_source": last_exchange_event_source,
+            "last_exchange_dispatch_age_seconds": round(now - last_exchange_dispatch_ts, 3) if last_exchange_dispatch_ts and now >= last_exchange_dispatch_ts else None,
+            "last_exchange_dispatch_source": last_exchange_dispatch_source,
+                "last_exchange_dispatch_age_seconds": round(now - last_exchange_dispatch_ts, 3) if last_exchange_dispatch_ts and now >= last_exchange_dispatch_ts else None,
+                "last_exchange_dispatch_source": last_exchange_dispatch_source,
                 "last_book_event_age_seconds": round(now - last_book_event_ts, 3) if last_book_event_ts and now >= last_book_event_ts else None,
                 "last_book_event_source": last_book_event_source,
                 "last_ticker_age_seconds": round(now - last_ticker_ts, 3) if last_ticker_ts and now >= last_ticker_ts else None,
@@ -416,7 +435,12 @@ class MultiExchangeReference:
                             if price > 0 and qty > 0:
                                 side = self._binance_aggressor_side(msg.get("m"))
                                 event_ts = self.binance.parse_exchange_timestamp(msg.get("T"), numeric_unit="milliseconds")
-                                self.binance.ingest_trade(now, price, qty, side, event_ts=event_ts, event_source="BINANCE_TRADE_TIME")
+                                dispatch_ts = self.binance.parse_exchange_timestamp(msg.get("E"), numeric_unit="milliseconds")
+                                self.binance.ingest_trade(
+                                    now, price, qty, side,
+                                    event_ts=event_ts, event_source="BINANCE_TRADE_TIME",
+                                    dispatch_ts=dispatch_ts, dispatch_source="BINANCE_EVENT_TIME",
+                                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
