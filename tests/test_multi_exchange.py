@@ -744,3 +744,62 @@ async def test_bitstamp_order_book_recovers_after_transient_poll_failure(monkeyp
     assert snapshot["status"] == "LIVE"
     assert snapshot["mid"] == 90005.0
     assert reference.bitstamp.last_error is None
+
+
+def test_exchange_event_timestamp_parser_accepts_iso8601_and_milliseconds():
+    now = time.time()
+    iso_value = __import__("datetime").datetime.fromtimestamp(
+        now - 0.25, tz=__import__("datetime").timezone.utc
+    ).isoformat().replace("+00:00", "Z")
+
+    parsed_iso = VenueBook.parse_exchange_timestamp(iso_value)
+    parsed_ms = VenueBook.parse_exchange_timestamp(
+        int((now - 0.5) * 1000), numeric_unit="milliseconds"
+    )
+
+    assert parsed_iso is not None
+    assert abs(parsed_iso - (now - 0.25)) < 0.01
+    assert parsed_ms is not None
+    assert abs(parsed_ms - (now - 0.5)) < 0.01
+
+
+def test_exchange_event_timestamp_parser_rejects_missing_naive_future_and_nonfinite_values():
+    now = time.time()
+
+    assert VenueBook.parse_exchange_timestamp(None) is None
+    assert VenueBook.parse_exchange_timestamp("2026-12-10T12:00:00") is None
+    assert VenueBook.parse_exchange_timestamp(now + 5.0) is None
+    assert VenueBook.parse_exchange_timestamp(float("nan")) is None
+    assert VenueBook.parse_exchange_timestamp("not-a-timestamp") is None
+
+
+def test_trade_event_timestamp_is_diagnostic_and_does_not_replace_receive_time():
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+    event_ts = now - 0.2
+    _book(venue, 90000, 90010, 2.0)
+
+    accepted = venue.ingest_trade(
+        now, 90005.0, 0.1, "buy",
+        event_ts=event_ts, event_source="COINBASE_MATCH_TIME",
+    )
+    snapshot = venue.snapshot(now)
+
+    assert accepted is True
+    assert venue.trades[-1][0] == now
+    assert venue.last_trade_ts == now
+    assert snapshot["last_exchange_event_source"] == "COINBASE_MATCH_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] == 0.2
+    assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] == 0.1
+
+
+def test_invalid_exchange_event_timestamp_does_not_create_provenance():
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+
+    assert venue.ingest_trade(
+        now, 90000.0, 0.1, "sell",
+        event_ts=now + 10.0, event_source="BINANCE_TRADE_TIME",
+    ) is True
+    assert venue.last_exchange_event_ts == 0.0
+    assert venue.last_exchange_event_source is None
