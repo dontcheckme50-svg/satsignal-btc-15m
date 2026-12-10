@@ -64,7 +64,11 @@ class VenueBook:
     ) -> None:
         """Replace both book sides and freshness metadata atomically."""
         try:
-            parsed_event_ts = float(event_ts) if event_ts is not None else None
+            parsed_event_ts = (
+                None if isinstance(event_ts, bool)
+                else float(event_ts) if event_ts is not None
+                else None
+            )
         except (TypeError, ValueError, OverflowError):
             parsed_event_ts = None
         if parsed_event_ts is not None and (
@@ -165,6 +169,8 @@ class VenueBook:
     ) -> bool:
         try:
             ts, price, qty = float(ts), float(price), float(qty)
+            if isinstance(event_ts, bool) or isinstance(dispatch_ts, bool):
+                return False
             event_ts = float(event_ts) if event_ts is not None else None
             dispatch_ts = float(dispatch_ts) if dispatch_ts is not None else None
         except (TypeError, ValueError, OverflowError):
