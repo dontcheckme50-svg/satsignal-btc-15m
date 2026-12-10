@@ -1193,3 +1193,25 @@ def test_trade_ingestion_clears_previous_event_provenance_when_new_trade_timesta
     assert snapshot["last_exchange_dispatch_age_seconds"] is None
     assert snapshot["last_exchange_dispatch_source"] is None
     assert snapshot["trade_flow"]["windows"]["15"]["sell_volume_btc"] == 0.2
+
+
+@pytest.mark.parametrize("clear_method", ["clear_book", "record_failure"])
+def test_clearing_order_book_clears_event_timestamp_provenance(clear_method):
+    venue = VenueBook("KRAKEN", "USD")
+    now = time.time()
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=now - 0.2,
+        event_source="KRAKEN_BOOK_TIMESTAMP",
+    )
+    assert venue.last_book_event_source == "KRAKEN_BOOK_TIMESTAMP"
+
+    if clear_method == "clear_book":
+        venue.clear_book(error="test clear")
+    else:
+        venue.record_failure("test failure", clear_book=True)
+
+    snapshot = venue.snapshot(now + 0.1)
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
