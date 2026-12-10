@@ -169,7 +169,7 @@ def test_http_dashboard_and_health_endpoints():
     dashboard = client.get("/").text
     assert "SATSIGNAL BTC 15M" in dashboard
     assert "Evidence quality</span><span id=\"win-radar-quality\"" not in dashboard
-    assert \"win-radar-quality\" not in dashboard
+    assert 'id="win-radar-quality"' not in dashboard
     assert 'id="system-health"' in dashboard
     assert 'id="market-health"' in dashboard
     assert 'fetchOrchestratorHealth' in dashboard
