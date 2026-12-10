@@ -721,6 +721,30 @@ class MultiExchangeReference:
             weights = [max(1.0, min(v["bid_depth_25bps"] + v["ask_depth_25bps"], 2_000_000.0)) for v in accepted]
             if len(accepted) >= 2:
                 composite = sum(v["mid"] * w for v, w in zip(accepted, weights)) / sum(weights)
+        accepted_names = {v["venue"] for v in accepted}
+        venue_reliability = []
+        for venue in venues:
+            mid = venue.get("mid")
+            bid_depth = venue.get("bid_depth_25bps") or 0.0
+            ask_depth = venue.get("ask_depth_25bps") or 0.0
+            top_bid_usd = (venue.get("bid") or 0.0) * (venue.get("top_bid_qty") or 0.0)
+            top_ask_usd = (venue.get("ask") or 0.0) * (venue.get("top_ask_qty") or 0.0)
+            venue_reliability.append({
+                "venue": venue["venue"],
+                "quote": venue["quote"],
+                "status": venue["status"],
+                "reference_eligible": venue["venue"] in accepted_names,
+                "book_health_age_seconds": venue.get("age_seconds"),
+                "book_update_age_seconds": venue.get("book_update_age_seconds"),
+                "freshness_source": venue.get("freshness_source"),
+                "spread_bps": venue.get("spread_bps"),
+                "bid_depth_usd_within_25bps": bid_depth,
+                "ask_depth_usd_within_25bps": ask_depth,
+                "top_bid_depth_share": round(top_bid_usd / bid_depth, 6) if bid_depth > 0 else None,
+                "top_ask_depth_share": round(top_ask_usd / ask_depth, 6) if ask_depth > 0 else None,
+                "reconnects": venue.get("reconnects", 0),
+                "last_error": venue.get("last_error"),
+            })
         total_bid_depth = sum(v["bid_depth_25bps"] for v in accepted)
         total_ask_depth = sum(v["ask_depth_25bps"] for v in accepted)
         imbalance = (total_bid_depth - total_ask_depth) / (total_bid_depth + total_ask_depth) if total_bid_depth + total_ask_depth else None
@@ -736,6 +760,7 @@ class MultiExchangeReference:
             "included_venues": [v["venue"] for v in accepted],
             "outlier_venues": excluded,
             "venues": venues,
+            "venue_reliability": venue_reliability,
             "trade_flow": self._aggregate_trade_flow(venues),
             "consolidated_bid_depth_usd_within_25bps": total_bid_depth,
             "consolidated_ask_depth_usd_within_25bps": total_ask_depth,
