@@ -278,15 +278,18 @@ class VenueBook:
             book_snapshot_ready = self.book_snapshot_ready
             connected = self.connected
             last_message_ts = self.last_message_ts
+            last_ticker_ts = self.last_ticker_ts
+        # Trade-flow and trade timestamp provenance are mutated together
+        # under _trades_lock by ingest_trade; capture them under that lock.
+        with self._trades_lock:
             last_trade_price = self.last_trade_price
             last_trade_ts = self.last_trade_ts
             last_exchange_event_ts = self.last_exchange_event_ts
             last_exchange_event_source = self.last_exchange_event_source
             last_exchange_dispatch_ts = self.last_exchange_dispatch_ts
             last_exchange_dispatch_source = self.last_exchange_dispatch_source
-            last_book_event_ts = self.last_book_event_ts
-            last_book_event_source = self.last_book_event_source
-            last_ticker_ts = self.last_ticker_ts
+        last_book_event_ts = self.last_book_event_ts
+        last_book_event_source = self.last_book_event_source
             last_error = self.last_error
             reconnects = self.reconnects
         bids = sorted(
