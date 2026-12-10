@@ -987,3 +987,54 @@ async def test_binance_worker_uses_aggregate_trade_T_and_E_as_distinct_timestamp
     assert snapshot["last_exchange_dispatch_age_seconds"] is not None
     assert snapshot["last_exchange_event_age_seconds"] > snapshot["last_exchange_dispatch_age_seconds"]
     assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] == 0.1
+
+
+@pytest.mark.asyncio
+async def test_binance_worker_does_not_invent_dispatch_timestamp_when_E_is_missing(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    now = time.time()
+    messages = [
+        {
+            "stream": "btcusdt@aggTrade",
+            "data": {
+                "e": "aggTrade",
+                "T": int((now - 0.25) * 1000),
+                "s": "BTCUSDT",
+                "p": "90005.0",
+                "q": "0.2",
+                "m": True,
+            },
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def __aiter__(self):
+            async def messages_iter():
+                for message in messages:
+                    yield json.dumps(message)
+                reference._running = False
+            return messages_iter()
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await reference._binance_loop()
+
+    snapshot = reference.binance.snapshot(time.time())
+    assert reference.binance.last_trade_price == 90005.0
+    assert snapshot["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] is not None
+    assert reference.binance.last_exchange_dispatch_ts == 0.0
+    assert snapshot["last_exchange_dispatch_source"] is None
+    assert snapshot["last_exchange_dispatch_age_seconds"] is None
+    assert snapshot["trade_flow"]["windows"]["15"]["sell_volume_btc"] == 0.2
