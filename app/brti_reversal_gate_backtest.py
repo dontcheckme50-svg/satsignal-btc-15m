@@ -116,26 +116,36 @@ def _first_candidate(rows: list[dict], min_persistence: int, max_gap_seconds: fl
     return None
 
 
-def _metrics(events: list[dict]) -> dict:
+def _metrics(events: list[dict], contract_truth: dict[str, dict]) -> dict:
+    """Score candidate quality and total checkpoint-to-settlement reversal recall."""
     confirmed = [event for event in events if event["classification"] == "REVERSAL_CONFIRMED"]
-    true_reversals = [event for event in events if event["reversal_correct"]]
+    candidate_true_reversals = [event for event in events if event["reversal_correct"]]
     false_reversals = [event for event in events if not event["reversal_correct"]]
+    actual_reversals = {
+        ticker for ticker, truth in contract_truth.items()
+        if truth["primary_checkpoint_signal"] != truth["actual_outcome"]
+    }
+    detected_true_reversals = {
+        event["contract_ticker"] for event in confirmed if event["reversal_correct"]
+    }
+    candidate_tickers = {event["contract_ticker"] for event in events}
+    missed_true_reversals = actual_reversals - detected_true_reversals
     return {
+        "eligible_contracts": len(contract_truth),
+        "actual_checkpoint_to_settlement_reversals": len(actual_reversals),
         "contracts_with_candidate": len(events),
+        "candidate_true_reversals": len(candidate_true_reversals),
+        "true_reversals_without_radar_candidate": len(actual_reversals - candidate_tickers),
         "confirmed_reversal_warnings": len(confirmed),
-        "confirmed_reversal_true_positives": sum(event["reversal_correct"] for event in confirmed),
+        "confirmed_reversal_true_positives": len(detected_true_reversals),
         "confirmed_reversal_false_positives": sum(not event["reversal_correct"] for event in confirmed),
         "reversal_precision_pct": round(
-            sum(event["reversal_correct"] for event in confirmed) / len(confirmed) * 100.0, 2
+            len(detected_true_reversals) / len(confirmed) * 100.0, 2
         ) if confirmed else None,
-        "observed_true_reversals": len(true_reversals),
-        "missed_true_reversals": sum(
-            event["classification"] != "REVERSAL_CONFIRMED" for event in true_reversals
-        ),
+        "missed_true_reversals": len(missed_true_reversals),
         "reversal_recall_pct": round(
-            sum(event["classification"] == "REVERSAL_CONFIRMED" for event in true_reversals)
-            / len(true_reversals) * 100.0, 2
-        ) if true_reversals else None,
+            len(detected_true_reversals) / len(actual_reversals) * 100.0, 2
+        ) if actual_reversals else None,
         "false_alarm_reduction_pct": round(
             (1.0 - sum(
                 event["classification"] == "REVERSAL_CONFIRMED" and not event["reversal_correct"]
@@ -206,6 +216,7 @@ def evaluate_brti_reversal_gate(
 
     events = []
     contract_close = {}
+    contract_truth = {}
     for ticker, contract_rows in by_contract.items():
         contract_rows.sort(key=lambda item: item["epoch_ts"])
         checkpoint_pairs = {
@@ -224,6 +235,10 @@ def evaluate_brti_reversal_gate(
             rejected += len(contract_rows)
             continue
         contract_close[ticker] = max(valid_close_times)
+        contract_truth[ticker] = {
+            "primary_checkpoint_signal": contract_rows[0]["primary_checkpoint_signal"],
+            "actual_outcome": contract_rows[0]["actual_outcome"],
+        }
         event = _first_candidate(contract_rows, min_persistence, float(max_gap_seconds))
         if event is not None:
             events.append(event)
@@ -238,6 +253,8 @@ def evaluate_brti_reversal_gate(
     train_tickers = set(ordered_tickers) - holdout_tickers
     train = [event for event in events if event["contract_ticker"] in train_tickers]
     holdout = [event for event in events if event["contract_ticker"] in holdout_tickers]
+    train_truth = {ticker: contract_truth[ticker] for ticker in train_tickers}
+    holdout_truth = {ticker: contract_truth[ticker] for ticker in holdout_tickers}
 
     return {
         "evaluation_type": "PERSISTED_VERIFIED_REVERSAL_GATE_REPLAY",
@@ -254,8 +271,8 @@ def evaluate_brti_reversal_gate(
         "holdout_fraction": float(holdout_fraction),
         "min_consecutive_brti_aligned_observations": min_persistence,
         "max_observation_gap_seconds": float(max_gap_seconds),
-        "train": _metrics(train),
-        "holdout": _metrics(holdout),
+        "train": _metrics(train, train_truth),
+        "holdout": _metrics(holdout, holdout_truth),
         "events": sorted(events, key=lambda event: (event["epoch_ts"], event["contract_ticker"])),
         "limitations": [
             "One first opposing-control event is scored per contract; repeated snapshots are not independent samples.",
