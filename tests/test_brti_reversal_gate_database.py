@@ -1,0 +1,65 @@
+from uuid import uuid4
+
+from app.database import PredictionLedger
+
+
+def test_reversal_replay_loader_joins_exact_primary_checkpoint_and_verified_settlement():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-REVERSAL-DB-" + uuid4().hex[:12]
+    checkpoint_epoch = 1_800_000_000.125
+    common = dict(
+        contract_ticker=ticker,
+        timestamp_iso="2027-01-15 08:00:00 UTC",
+        epoch_ts=checkpoint_epoch,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        seconds_remaining=600.0,
+        signal="UP",
+        confidence=72.0,
+        up_prob=0.72,
+        down_prob=0.28,
+        status="LOCKED",
+        rationale="immutable primary checkpoint",
+        payload={"checkpoint_source": "test"},
+    )
+    ledger.record_checkpoint_prediction(
+        checkpoint_type="PRIMARY_10M", **common
+    )
+    ledger.settle_contract(
+        contract_ticker=ticker,
+        settlement_price=None,
+        official_result="DOWN",
+        settlement_source="KALSHI_VERIFIED",
+    )
+
+    payload = {
+        "input_eligibility": {"official_brti_fresh": True},
+        "settlement_win_radar": {
+            "status": "READY",
+            "brti_price": 89900.0,
+            "strike_price": 90000.0,
+        },
+        "radar_leadership": {
+            "reversal_confirmed": True,
+            "effective_control": "DOWN",
+        },
+    }
+    ledger.record_prediction_observation(
+        ticker, checkpoint_epoch - 1.0, 601.0, payload
+    )
+    ledger.record_prediction_observation(
+        ticker, checkpoint_epoch + 30.0, 570.0, payload
+    )
+
+    rows = [
+        row for row in ledger.get_brti_reversal_gate_backtest_rows()
+        if row["contract_ticker"] == ticker
+    ]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["primary_checkpoint_epoch_ts"] == checkpoint_epoch
+    assert row["primary_checkpoint_signal"] == "UP"
+    assert row["epoch_ts"] == checkpoint_epoch + 30.0
+    assert row["settlement_source"] == "KALSHI_VERIFIED"
+    assert row["actual_outcome"] == "DOWN"
+    assert row["payload"]["radar_leadership"]["effective_control"] == "DOWN"
