@@ -169,18 +169,20 @@ class VenueBook:
     ) -> bool:
         try:
             ts, price, qty = float(ts), float(price), float(qty)
-            event_ts = (
-                None if isinstance(event_ts, bool)
-                else float(event_ts) if event_ts is not None
-                else None
-            )
-            dispatch_ts = (
-                None if isinstance(dispatch_ts, bool)
-                else float(dispatch_ts) if dispatch_ts is not None
-                else None
-            )
         except (TypeError, ValueError, OverflowError):
             return False
+
+        def optional_timestamp(value):
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return parsed if math.isfinite(parsed) and parsed > 0 else None
+
+        event_ts = optional_timestamp(event_ts)
+        dispatch_ts = optional_timestamp(dispatch_ts)
         side = str(side or "unknown").lower()
         now = time.time()
         if not all(math.isfinite(v) for v in (ts, price, qty)) or ts <= 0 or price <= 0 or qty <= 0 or ts > now + 0.5:
