@@ -206,12 +206,16 @@ class VenueBook:
         with self._trades_lock:
             self.trades.append((ts, price, qty, side))
             self.last_trade_price, self.last_trade_ts = price, ts
-            if event_ts is not None:
-                self.last_exchange_event_ts = event_ts
-                self.last_exchange_event_source = str(event_source or "EXCHANGE_EVENT")
-            if dispatch_ts is not None:
-                self.last_exchange_dispatch_ts = dispatch_ts
-                self.last_exchange_dispatch_source = str(dispatch_source or "EXCHANGE_DISPATCH_EVENT")
+            # Timestamp provenance describes this latest trade only.
+            self.last_exchange_event_ts = event_ts or 0.0
+            self.last_exchange_event_source = (
+                str(event_source or "EXCHANGE_EVENT") if event_ts is not None else None
+            )
+            self.last_exchange_dispatch_ts = dispatch_ts or 0.0
+            self.last_exchange_dispatch_source = (
+                str(dispatch_source or "EXCHANGE_DISPATCH_EVENT")
+                if dispatch_ts is not None else None
+            )
         return True
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
