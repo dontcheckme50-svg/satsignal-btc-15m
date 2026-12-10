@@ -1111,3 +1111,36 @@ def test_trade_ingestion_rejects_boolean_exchange_timestamps(timestamp_field, in
         assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
         assert venue.last_exchange_dispatch_ts == 0.0
         assert venue.last_exchange_dispatch_source is None
+
+
+@pytest.mark.parametrize("timestamp_field", ["event_ts", "dispatch_ts"])
+@pytest.mark.parametrize("invalid_timestamp", ["bad-timestamp", object(), float("nan"), float("inf")])
+def test_trade_ingestion_ignores_malformed_optional_exchange_timestamps(timestamp_field, invalid_timestamp):
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    timestamp_kwargs = {
+        "event_ts": now - 0.2,
+        "event_source": "BINANCE_TRADE_TIME",
+        "dispatch_ts": now - 0.1,
+        "dispatch_source": "BINANCE_EVENT_TIME",
+    }
+    timestamp_kwargs[timestamp_field] = invalid_timestamp
+
+    accepted = venue.ingest_trade(
+        now, 90000.0, 0.1, "buy", **timestamp_kwargs,
+    )
+
+    assert accepted is True
+    assert len(venue.trades) == 1
+    assert venue.last_trade_ts == now
+    assert venue.trades[-1] == (now, 90000.0, 0.1, "buy")
+    if timestamp_field == "event_ts":
+        assert venue.last_exchange_event_ts == 0.0
+        assert venue.last_exchange_event_source is None
+        assert venue.last_exchange_dispatch_ts == now - 0.1
+        assert venue.last_exchange_dispatch_source == "BINANCE_EVENT_TIME"
+    else:
+        assert venue.last_exchange_event_ts == now - 0.2
+        assert venue.last_exchange_event_source == "BINANCE_TRADE_TIME"
+        assert venue.last_exchange_dispatch_ts == 0.0
+        assert venue.last_exchange_dispatch_source is None
