@@ -32,31 +32,40 @@ def test_reversal_replay_loader_joins_exact_primary_checkpoint_and_verified_sett
         settlement_source="KALSHI_VERIFIED",
     )
 
-    payload = {
-        "input_eligibility": {"official_brti_fresh": True},
-        "settlement_win_radar": {
-            "status": "READY",
-            "brti_price": 89900.0,
-            "strike_price": 90000.0,
-        },
-        "radar_leadership": {
-            "reversal_confirmed": True,
-            "effective_control": "DOWN",
-        },
-    }
+    def observation_payload(evaluated_at_ts):
+        return {
+            "input_eligibility": {
+                "official_brti_fresh": True,
+                "evaluated_at_ts": evaluated_at_ts,
+            },
+            "settlement_win_radar": {
+                "status": "READY",
+                "brti_price": 89900.0,
+                "strike_price": 90000.0,
+            },
+            "radar_leadership": {
+                "reversal_confirmed": True,
+                "effective_control": "DOWN",
+            },
+        }
+
     ledger.record_prediction_observation(
-        ticker, checkpoint_epoch - 1.0, 601.0, payload
+        ticker, checkpoint_epoch - 1.0, 601.0,
+        observation_payload(checkpoint_epoch - 1.0),
     )
     ledger.record_prediction_observation(
-        ticker, checkpoint_epoch + 30.0, 570.0, payload
+        ticker, checkpoint_epoch + 30.0, 570.0,
+        observation_payload(checkpoint_epoch + 30.0),
     )
 
     rows = [
         row for row in ledger.get_brti_reversal_gate_backtest_rows()
         if row["contract_ticker"] == ticker
     ]
-    assert len(rows) == 1
-    row = rows[0]
+    # The loader retains pre-checkpoint rows because the historical database
+    # epoch may be rounded; the evaluator filters using the exact payload epoch.
+    assert len(rows) == 2
+    row = max(rows, key=lambda item: item["payload"]["input_eligibility"]["evaluated_at_ts"])
     assert row["primary_checkpoint_epoch_ts"] == checkpoint_epoch
     assert row["primary_checkpoint_signal"] == "UP"
     assert row["epoch_ts"] == checkpoint_epoch + 30.0
