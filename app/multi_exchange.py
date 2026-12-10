@@ -82,9 +82,13 @@ class VenueBook:
             self.asks = dict(asks)
             self.last_book_ts = float(ts)
             self.last_book_health_ts = float(health_ts if health_ts is not None else ts)
-            if parsed_event_ts is not None:
-                self.last_book_event_ts = parsed_event_ts
-                self.last_book_event_source = str(event_source or 'EXCHANGE_BOOK_EVENT')
+            # Provenance belongs to this exact book update; never carry an
+            # older event timestamp forward when the current update lacks one.
+            self.last_book_event_ts = parsed_event_ts or 0.0
+            self.last_book_event_source = (
+                str(event_source or "EXCHANGE_BOOK_EVENT")
+                if parsed_event_ts is not None else None
+            )
             self.book_snapshot_ready = bool(snapshot_ready)
             self.connected = bool(connected)
 
