@@ -113,7 +113,8 @@ def test_rows_without_exact_payload_evaluation_timestamp_are_rejected():
     report = evaluate_brti_reversal_gate([row])
 
     assert report["rejected_rows"] == 1
-    assert report["eligible_contracts_for_split"] == 0
+    assert report["eligible_contracts_for_split"] == 1
+    assert report["train"]["eligible_contracts"] == 1
 
 def test_invalid_replay_configuration_is_rejected():
     with pytest.raises(ValueError):
