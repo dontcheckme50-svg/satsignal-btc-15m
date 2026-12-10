@@ -109,6 +109,10 @@ def test_multi_exchange_reference_aggregates_and_filters_outlier():
     assert "BINANCE" not in snapshot["included_venues" ]
     assert snapshot["consolidated_imbalance"] is not None
     assert "not CF Benchmarks BRTI" in snapshot["method"]
+    assert snapshot["quality"]["reference_tier"] == "ACCEPTABLE_REFERENCE"
+    assert snapshot["quality"]["preferred_venue_count_met"] is False
+    assert snapshot["quality"]["prediction_input_enabled"] is False
+    assert snapshot["quality"]["depth_concentration_max_share"] is not None
 
 
 def test_stale_book_is_not_counted_as_live():
