@@ -130,3 +130,21 @@ def test_contract_rows_with_conflicting_primary_checkpoint_metadata_are_rejected
     assert report["eligible_contracts_for_split"] == 0
     assert report["contracts_with_reversal_candidate"] == 0
     assert report["rejected_rows"] == 2
+
+
+def test_recall_counts_true_reversals_with_no_radar_candidate():
+    rows = [
+        _row("KXBTC15M-A", 410.0, 1000.0, 590.0, outcome="DOWN"),
+        _row("KXBTC15M-A", 440.0, 1000.0, 560.0, outcome="DOWN"),
+        _row("KXBTC15M-B", 1410.0, 2000.0, 590.0, outcome="DOWN",
+             control="UP", brti="UP", confirmed=False),
+    ]
+    report = evaluate_brti_reversal_gate(rows, holdout_fraction=0.5)
+
+    assert report["train"]["actual_checkpoint_to_settlement_reversals"] == 1
+    assert report["train"]["confirmed_reversal_true_positives"] == 1
+    assert report["train"]["reversal_recall_pct"] == 100.0
+    assert report["holdout"]["actual_checkpoint_to_settlement_reversals"] == 1
+    assert report["holdout"]["true_reversals_without_radar_candidate"] == 1
+    assert report["holdout"]["missed_true_reversals"] == 1
+    assert report["holdout"]["reversal_recall_pct"] == 0.0
