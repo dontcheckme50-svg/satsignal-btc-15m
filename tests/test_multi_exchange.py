@@ -922,3 +922,68 @@ def test_order_book_event_timestamp_rejects_malformed_direct_input():
     assert snapshot["status"] == "LIVE"
     assert snapshot["last_book_event_age_seconds"] is None
     assert snapshot["last_book_event_source"] is None
+
+
+@pytest.mark.asyncio
+async def test_binance_worker_uses_aggregate_trade_T_and_E_as_distinct_timestamps(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    now = time.time()
+    trade_time_ms = int((now - 0.30) * 1000)
+    event_time_ms = int((now - 0.20) * 1000)
+    messages = [
+        {
+            "stream": "btcusdt@depth20@100ms",
+            "data": {
+                "lastUpdateId": 123,
+                "bids": [["90000.0", "1.0"]],
+                "asks": [["90010.0", "1.5"]],
+            },
+        },
+        {
+            "stream": "btcusdt@aggTrade",
+            "data": {
+                "e": "aggTrade",
+                "E": event_time_ms,
+                "T": trade_time_ms,
+                "s": "BTCUSDT",
+                "p": "90005.0",
+                "q": "0.1",
+                "m": False,
+            },
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def __aiter__(self):
+            async def messages_iter():
+                for message in messages:
+                    yield json.dumps(message)
+                reference._running = False
+            return messages_iter()
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await reference._binance_loop()
+
+    snapshot = reference.binance.snapshot(time.time())
+    assert reference.binance.connected is True
+    assert snapshot["status"] == "LIVE"
+    assert reference.binance.last_trade_price == 90005.0
+    assert reference.binance.last_trade_ts >= now
+    assert snapshot["last_exchange_event_source"] == "BINANCE_TRADE_TIME"
+    assert snapshot["last_exchange_dispatch_source"] == "BINANCE_EVENT_TIME"
+    assert snapshot["last_exchange_event_age_seconds"] is not None
+    assert snapshot["last_exchange_dispatch_age_seconds"] is not None
+    assert snapshot["last_exchange_event_age_seconds"] > snapshot["last_exchange_dispatch_age_seconds"]
+    assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] == 0.1
