@@ -1058,3 +1058,49 @@ def test_multi_exchange_snapshot_preserves_per_venue_timestamp_provenance():
     assert binance["last_exchange_event_age_seconds"] == 0.3
     assert binance["last_exchange_dispatch_age_seconds"] == 0.2
     assert snapshot["trade_flow"]["windows"]["15"]["buy_volume_btc"] >= 0.1
+
+
+
+@pytest.mark.parametrize("invalid_timestamp", [True, False])
+def test_order_book_event_timestamp_rejects_boolean_values(invalid_timestamp):
+    venue = VenueBook("COINBASE", "USD")
+    now = time.time()
+
+    venue.update_book(
+        {90000.0: 1.0}, {90010.0: 1.2}, now,
+        health_ts=now, event_ts=invalid_timestamp,
+        event_source="COINBASE_LEVEL2_BATCH_TIME",
+    )
+
+    snapshot = venue.snapshot(now)
+    assert snapshot["status"] == "LIVE"
+    assert venue.last_book_ts == now
+    assert venue.last_book_event_ts == 0.0
+    assert snapshot["last_book_event_age_seconds"] is None
+    assert snapshot["last_book_event_source"] is None
+
+
+@pytest.mark.parametrize("timestamp_field", ["event_ts", "dispatch_ts"])
+@pytest.mark.parametrize("invalid_timestamp", [True, False])
+def test_trade_ingestion_rejects_boolean_exchange_timestamps(timestamp_field, invalid_timestamp):
+    venue = VenueBook("BINANCE", "USDT")
+    now = time.time()
+    timestamp_kwargs = {
+        "event_ts": now - 0.2,
+        "event_source": "BINANCE_TRADE_TIME",
+        "dispatch_ts": now - 0.1,
+        "dispatch_source": "BINANCE_EVENT_TIME",
+    }
+    timestamp_kwargs[timestamp_field] = invalid_timestamp
+
+    accepted = venue.ingest_trade(
+        now, 90000.0, 0.1, "buy", **timestamp_kwargs,
+    )
+
+    assert accepted is False
+    assert len(venue.trades) == 0
+    assert venue.last_trade_ts == 0.0
+    assert venue.last_exchange_event_ts == 0.0
+    assert venue.last_exchange_event_source is None
+    assert venue.last_exchange_dispatch_ts == 0.0
+    assert venue.last_exchange_dispatch_source is None
