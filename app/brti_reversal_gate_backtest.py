@@ -208,14 +208,28 @@ def evaluate_brti_reversal_gate(
     contract_close = {}
     for ticker, contract_rows in by_contract.items():
         contract_rows.sort(key=lambda item: item["epoch_ts"])
+        checkpoint_pairs = {
+            (item["primary_checkpoint_epoch_ts"], item["primary_checkpoint_signal"])
+            for item in contract_rows
+        }
+        if len(checkpoint_pairs) != 1:
+            rejected += len(contract_rows)
+            continue
+        close_times = [
+            float((item.get("payload") or {}).get("contract", {}).get("close_timestamp", 0) or 0)
+            for item in contract_rows
+        ]
+        valid_close_times = [value for value in close_times if _finite(value) and value > 0]
+        if not valid_close_times:
+            rejected += len(contract_rows)
+            continue
+        contract_close[ticker] = max(valid_close_times)
         event = _first_candidate(contract_rows, min_persistence, float(max_gap_seconds))
         if event is not None:
             events.append(event)
-            contract_close[ticker] = max(
-                float((item.get("payload") or {}).get("contract", {}).get("close_timestamp", 0) or 0)
-                for item in contract_rows
-            )
 
+    # Split the complete eligible contract population before scoring candidates.
+    # Contracts without a reversal candidate remain in the split denominator.
     ordered_tickers = sorted(
         contract_close, key=lambda ticker: (contract_close[ticker], ticker)
     )
@@ -231,7 +245,10 @@ def evaluate_brti_reversal_gate(
         "diagnostic_only": True,
         "live_prediction_or_lock_effect": False,
         "accepted_contracts_with_observations": len(by_contract),
+        "eligible_contracts_for_split": len(ordered_tickers),
         "contracts_with_reversal_candidate": len(events),
+        "train_contracts": len(train_tickers),
+        "holdout_contracts": len(holdout_tickers),
         "rejected_rows": rejected,
         "split_status": "CHRONOLOGICAL_CONTRACT_HOLDOUT" if holdout_tickers else "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT",
         "holdout_fraction": float(holdout_fraction),
@@ -242,7 +259,8 @@ def evaluate_brti_reversal_gate(
         "events": sorted(events, key=lambda event: (event["epoch_ts"], event["contract_ticker"])),
         "limitations": [
             "One first opposing-control event is scored per contract; repeated snapshots are not independent samples.",
-            "The holdout is chronological by contract close time and is not used to choose thresholds.",
+            "The chronological holdout is split across all eligible contracts, including contracts with no reversal candidate.",
+            "The holdout is not used to choose thresholds.",
             "This evaluates persisted snapshots, not raw ticks or unrecorded events.",
             "A suppressed event is a missed reversal when its proposed direction matches verified settlement.",
             "Only verified official Kalshi settlements and the exact persisted PRIMARY_10M checkpoint are eligible.",
