@@ -35,8 +35,11 @@ def _brti_direction(payload: dict, epoch_ts: float) -> tuple[str | None, str]:
         return None, "REVERSAL_UNCONFIRMED"
     if radar.get("status") != "READY":
         return None, "REVERSAL_UNCONFIRMED"
-    evaluated_at = radar.get("evaluated_at")
-    if _finite(evaluated_at) and abs(float(evaluated_at) - epoch_ts) > 1.0:
+    # The persisted evaluation timestamp lives in input_eligibility, not
+    # in the SettlementWinRadar model. Require it so stale/misaligned snapshots
+    # cannot be treated as contemporaneous official-BRTI evidence.
+    evaluated_at = eligibility.get("evaluated_at_ts")
+    if not _finite(evaluated_at) or abs(float(evaluated_at) - epoch_ts) > 1.0:
         return None, "REVERSAL_UNCONFIRMED"
     brti = radar.get("brti_price")
     strike = radar.get("strike_price")
@@ -186,15 +189,24 @@ def evaluate_brti_reversal_gate(
             ticker = str(row.get("contract_ticker") or "")
             outcome = str(row.get("actual_outcome") or "").upper()
             payload = row.get("payload")
-            epoch = float(row.get("epoch_ts"))
+            if not isinstance(payload, dict):
+                rejected += 1
+                continue
+            eligibility = payload.get("input_eligibility")
+            if not isinstance(eligibility, dict) or not _finite(eligibility.get("evaluated_at_ts")):
+                # prediction_observations.epoch_ts was historically stored at
+                # reduced precision for some rows. The payload timestamp is
+                # the original evaluation epoch and is required for replay.
+                rejected += 1
+                continue
+            epoch = float(eligibility["evaluated_at_ts"])
             remaining = float(row.get("seconds_remaining"))
             checkpoint_epoch = float(row.get("primary_checkpoint_epoch_ts"))
             checkpoint_signal = _direction(row.get("primary_checkpoint_signal"))
             if (
                 not ticker.startswith("KXBTC15M") or outcome not in DIRECTIONAL
-                or not isinstance(payload, dict) or not all(math.isfinite(x) for x in (
-                    epoch, remaining, checkpoint_epoch,
-                )) or checkpoint_epoch <= 0 or epoch <= 0 or remaining < 0
+                or not all(math.isfinite(x) for x in (epoch, remaining, checkpoint_epoch))
+                or checkpoint_epoch <= 0 or epoch <= 0 or remaining < 0
                 or checkpoint_signal is None
             ):
                 rejected += 1
