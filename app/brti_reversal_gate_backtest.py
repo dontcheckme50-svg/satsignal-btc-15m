@@ -286,8 +286,45 @@ def _research_feature_profile(payload: dict, reference: str, proposed: str) -> d
     }
 
 
-def _feature_breakdown(warnings: dict[str, dict], contract_truth: dict[str, dict]) -> dict:
-    """Count true/false outcomes by each captured feature and alignment cohort."""
+def _first_brti_opportunity(rows: list[dict]) -> dict | None:
+    """Return the first fresh official-BRTI observation opposing PRIMARY_10M.
+
+    This opportunity population includes contracts that never satisfy either
+    warning rule, so feature comparisons have non-warning controls.
+    """
+    ordered = sorted(rows, key=lambda row: float(row["epoch_ts"]))
+    if not ordered:
+        return None
+    checkpoint_epoch = float(ordered[0]["primary_checkpoint_epoch_ts"])
+    reference = _direction(ordered[0].get("primary_checkpoint_signal"))
+    if reference is None:
+        return None
+    for row in ordered:
+        epoch = float(row["epoch_ts"])
+        if epoch <= checkpoint_epoch:
+            continue
+        payload = row.get("payload") or {}
+        if not isinstance(payload, dict):
+            continue
+        proposed, status = _brti_direction(payload, epoch)
+        if status != "READY" or proposed == reference:
+            continue
+        return {
+            "contract_ticker": row["contract_ticker"],
+            "proposed_reversal": proposed,
+            "actual_outcome": row["actual_outcome"],
+            "epoch_ts": epoch,
+            "feature_profile": _research_feature_profile(payload, reference, proposed),
+        }
+    return None
+
+
+def _feature_breakdown(
+    opportunities: dict[str, dict],
+    warnings: dict[str, dict],
+    contract_truth: dict[str, dict],
+) -> dict:
+    """Compare warning and no-warning outcomes at each contract's first BRTI opportunity."""
     dimensions = (
         "radar_control_aligned", "aggressive_flow_aligned", "price_response_aligned",
         "cross_venue_status", "cross_venue_signal", "kalshi_market_signal",
@@ -297,35 +334,50 @@ def _feature_breakdown(warnings: dict[str, dict], contract_truth: dict[str, dict
     breakdown: dict[str, dict] = {name: {} for name in dimensions}
     alignment_cohorts: dict[str, dict] = {}
 
-    for ticker, warning in warnings.items():
-        correct = warning["proposed_reversal"] == contract_truth[ticker]["actual_outcome"]
-        profile = warning.get("feature_profile") or {}
+    def update(groups: dict, key: str, warned: bool, correct: bool) -> None:
+        bucket = groups.setdefault(key, {
+            "opportunities": 0, "warnings": 0, "no_warning_opportunities": 0,
+            "true_positives": 0, "false_positives": 0,
+            "no_warning_true_reversals": 0, "no_warning_false_reversals": 0,
+        })
+        bucket["opportunities"] += 1
+        if warned:
+            bucket["warnings"] += 1
+            bucket["true_positives" if correct else "false_positives"] += 1
+        else:
+            bucket["no_warning_opportunities"] += 1
+            bucket["no_warning_true_reversals" if correct else "no_warning_false_reversals"] += 1
+
+    for ticker, opportunity in opportunities.items():
+        profile = opportunity.get("feature_profile") or {}
+        warned = ticker in warnings
+        # Score the first BRTI opportunity consistently for both warned and
+        # unwarned contracts; later warning snapshots do not replace controls.
+        correct = opportunity["proposed_reversal"] == contract_truth[ticker]["actual_outcome"]
         for dimension in dimensions:
             value = profile.get(dimension)
             key = "UNKNOWN" if value is None else str(value)
-            bucket = breakdown[dimension].setdefault(
-                key, {"warnings": 0, "true_positives": 0, "false_positives": 0}
-            )
-            bucket["warnings"] += 1
-            bucket["true_positives" if correct else "false_positives"] += 1
-
+            update(breakdown[dimension], key, warned, correct)
         alignment_key = "/".join(
             "Y" if profile.get(name) is True else "N" if profile.get(name) is False else "?"
             for name in ("radar_control_aligned", "aggressive_flow_aligned", "price_response_aligned")
         )
-        bucket = alignment_cohorts.setdefault(
-            alignment_key, {"warnings": 0, "true_positives": 0, "false_positives": 0}
-        )
-        bucket["warnings"] += 1
-        bucket["true_positives" if correct else "false_positives"] += 1
+        update(alignment_cohorts, alignment_key, warned, correct)
 
     for groups in (*breakdown.values(), alignment_cohorts):
         for bucket in groups.values():
+            bucket["warning_rate_pct"] = round(
+                bucket["warnings"] / bucket["opportunities"] * 100.0, 2
+            ) if bucket["opportunities"] else None
             bucket["precision_pct"] = round(
-                bucket["true_positives"] / bucket["warnings"] * 100.0, 2
+                bucket["true_positives"] / bucket["warnings"] * 100.0
             ) if bucket["warnings"] else None
 
-    return {"by_feature": breakdown, "alignment_cohorts": alignment_cohorts}
+    return {
+        "opportunity_population": len(opportunities),
+        "by_feature": breakdown,
+        "alignment_cohorts": alignment_cohorts,
+    }
 
 
 def _research_reversal_warning_candidates(
@@ -423,7 +475,7 @@ def _research_reversal_warning_candidates(
     }
 
 
-def _research_warning_metrics(warnings: dict[str, dict], contract_truth: dict[str, dict]) -> dict:
+def _research_warning_metrics(\n    warnings: dict[str, dict],\n    contract_truth: dict[str, dict],\n    opportunities: dict[str, dict],\n) -> dict:
     """Score hypothetical checkpoint reversals without changing any live decision."""
     actual_reversals = {
         ticker for ticker, truth in contract_truth.items()
@@ -463,7 +515,7 @@ def _research_warning_metrics(warnings: dict[str, dict], contract_truth: dict[st
         "hypothetical_adjusted_accuracy_pct": round(
             adjusted_correct / len(contract_truth) * 100.0, 2
         ) if contract_truth else None,
-        "feature_breakdown": _feature_breakdown(warnings, contract_truth),
+        "feature_breakdown": _feature_breakdown(opportunities, warnings, contract_truth),
     }
 
 
@@ -531,7 +583,7 @@ def evaluate_brti_reversal_gate(
     contract_close = {}
     contract_truth = {}
     by_contract: dict[str, list[dict]] = {}
-    research_candidates: dict[str, dict[str, dict]] = {}
+    research_candidates: dict[str, dict[str, dict]] = {}\n    feature_opportunities: dict[str, dict] = {}
     for ticker, all_rows in all_by_contract.items():
         checkpoint_pairs = {
             (item["primary_checkpoint_epoch_ts"], item["primary_checkpoint_signal"])
@@ -641,7 +693,7 @@ def evaluate_brti_reversal_gate(
         "holdout_fraction": float(holdout_fraction),
         "min_consecutive_brti_aligned_observations": min_persistence,
         "max_observation_gap_seconds": float(max_gap_seconds),
-        "research_warning_liquidity_opposition_threshold": 0.0,
+        "research_warning_liquidity_opposition_threshold": 0.0,\n        "contracts_with_first_opposing_brti_opportunity": len(feature_opportunities),
         "research_warning_comparison": research_comparison,
         "persistence_variant_comparison": {
             "rule": (
@@ -666,7 +718,7 @@ def evaluate_brti_reversal_gate(
             "This evaluates persisted snapshots, not raw ticks or unrecorded events.",
             "A suppressed event is a missed reversal when its proposed direction matches verified settlement.",
             "Only verified official Kalshi settlements and the exact persisted PRIMARY_10M checkpoint are eligible.",
-            "The combined research warning is the earliest of strict radar/BRTI confirmation and persistence-risk/BRTI-opposing/passive-liquidity evidence.",
+            "Feature comparisons use the first fresh opposing-BRTI opportunity per contract, including opportunities with no generated warning.",\n            "Feature comparisons are descriptive and do not establish causal or out-of-sample predictive value.",\n            "The combined research warning is the earliest of strict radar/BRTI confirmation and persistence-risk/BRTI-opposing/passive-liquidity evidence.",
             "The persistence/liquidity research warning requires passive-liquidity evidence not to support the PRIMARY_10M direction (aligned score <= 0).",
             "Research warning accuracy is a hypothetical checkpoint reversal, not a live system result or trading return.",
             "This research evaluator does not alter live warnings, forecasts, locks, or execution.",
