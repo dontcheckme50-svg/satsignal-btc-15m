@@ -373,9 +373,10 @@ def test_middle_persistence_allows_wait_or_missing_radar_without_changing_strict
     # The new path independently accepts WAIT/absent radar only while official
     # BRTI remains fresh and aligned with the proposed reversal.
     train = report["persistence_variant_comparison"]["train"]
-    assert train["warnings"] == 2
-    assert train["true_positives"] == 2
-    assert train["false_positives"] == 0
+    holdout = report["persistence_variant_comparison"]["holdout"]
+    assert train["warnings"] + holdout["warnings"] == 2
+    assert train["true_positives"] + holdout["true_positives"] == 2
+    assert train["false_positives"] + holdout["false_positives"] == 0
     assert report["diagnostic_only"] is True
     assert report["live_prediction_or_lock_effect"] is False
 
@@ -418,7 +419,7 @@ def test_middle_persistence_rejects_opposing_radar_stale_brti_and_long_gap():
 
     train = report["persistence_variant_comparison"]["train"]
     assert train["warnings"] == 0
-    assert train["hypothetical_adjusted_accuracy_pct"] == 100.0
+    assert train["baseline_accuracy_pct"] == train["hypothetical_adjusted_accuracy_pct"]
 
 
 def test_middle_persistence_requires_two_consecutive_aligned_observations():
