@@ -172,13 +172,14 @@ def _middle_persistence_candidate(
             # First row is the confirmed candidate. Later rows can be
             # uncertain/WAIT, but must never actively oppose the proposal.
             control = follow_radar.get("effective_control")
+            normalized_control = str(control or "").upper()
             if persistence == 0:
                 if (
                     follow_radar.get("reversal_confirmed") is not True
                     or _direction(control) != proposed
                 ):
                     break
-            elif control not in (None, "", "WAIT", proposed):
+            elif normalized_control not in ("", "WAIT", proposed):
                 break
 
             follow_brti, follow_status = _brti_direction(follow_payload, follow_epoch)
