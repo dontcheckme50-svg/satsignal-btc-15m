@@ -163,6 +163,83 @@ def _metrics(events: list[dict], contract_truth: dict[str, dict]) -> dict:
 
 
 
+
+def _research_feature_profile(payload: dict, reference: str, proposed: str) -> dict:
+    """Capture contemporaneous evidence disagreements for research-only breakdowns."""
+    radar = payload.get("radar_leadership") or {}
+    evidence = payload.get("evidence") or {}
+    families = evidence.get("evidence_families") if isinstance(evidence, dict) else {}
+    families = families if isinstance(families, dict) else {}
+
+    def family_signal(name: str) -> str:
+        family = families.get(name) or {}
+        return _direction(family.get("signal")) or "UNKNOWN" if isinstance(family, dict) else "UNKNOWN"
+
+    def text_value(value: Any) -> str:
+        return str(value).upper() if value not in (None, "") else "UNKNOWN"
+
+    return {
+        "radar_control_aligned": _direction(radar.get("effective_control")) == proposed,
+        "aggressive_flow_aligned": family_signal("aggressive_flow") == proposed,
+        "price_response_aligned": family_signal("price_response") == proposed,
+        "cross_venue_status": text_value(radar.get("cross_venue_status")),
+        "cross_venue_signal": _direction(radar.get("cross_venue_signal")) or "WAIT",
+        "kalshi_market_signal": _direction(radar.get("kalshi_market_signal")) or "WAIT",
+        "leadership_state": text_value(radar.get("leadership_state")),
+        "absorption_state": text_value(radar.get("absorption_state")),
+        "regime": text_value((payload.get("regime") or {}).get("regime")
+                             if isinstance(payload.get("regime"), dict) else None),
+        "absorption_detected": bool((payload.get("weakness") or {}).get("absorption_detected", False))
+                              if isinstance(payload.get("weakness") or {}, dict) else False,
+        "momentum_fading": bool((payload.get("weakness") or {}).get("momentum_fading", False))
+                          if isinstance(payload.get("weakness") or {}, dict) else False,
+        "volume_divergence": bool((payload.get("weakness") or {}).get("volume_divergence", False))
+                             if isinstance(payload.get("weakness") or {}, dict) else False,
+    }
+
+
+def _feature_breakdown(warnings: dict[str, dict], contract_truth: dict[str, dict]) -> dict:
+    """Count true/false outcomes by each captured feature and alignment cohort."""
+    dimensions = (
+        "radar_control_aligned", "aggressive_flow_aligned", "price_response_aligned",
+        "cross_venue_status", "cross_venue_signal", "kalshi_market_signal",
+        "leadership_state", "absorption_state", "regime", "absorption_detected",
+        "momentum_fading", "volume_divergence",
+    )
+    breakdown: dict[str, dict] = {name: {} for name in dimensions}
+    alignment_cohorts: dict[str, dict] = {}
+
+    for ticker, warning in warnings.items():
+        correct = warning["proposed_reversal"] == contract_truth[ticker]["actual_outcome"]
+        profile = warning.get("feature_profile") or {}
+        for dimension in dimensions:
+            value = profile.get(dimension, "UNKNOWN")
+            key = str(value)
+            bucket = breakdown[dimension].setdefault(
+                key, {"warnings": 0, "true_positives": 0, "false_positives": 0}
+            )
+            bucket["warnings"] += 1
+            bucket["true_positives" if correct else "false_positives"] += 1
+
+        alignment_key = "/".join(
+            "Y" if profile.get(name) is True else "N" if profile.get(name) is False else "?"
+            for name in ("radar_control_aligned", "aggressive_flow_aligned", "price_response_aligned")
+        )
+        bucket = alignment_cohorts.setdefault(
+            alignment_key, {"warnings": 0, "true_positives": 0, "false_positives": 0}
+        )
+        bucket["warnings"] += 1
+        bucket["true_positives" if correct else "false_positives"] += 1
+
+    for groups in (*breakdown.values(), alignment_cohorts):
+        for bucket in groups.values():
+            bucket["precision_pct"] = round(
+                bucket["true_positives"] / bucket["warnings"] * 100.0, 2
+            ) if bucket["warnings"] else None
+
+    return {"by_feature": breakdown, "alignment_cohorts": alignment_cohorts}
+
+
 def _research_reversal_warning_candidates(
     rows: list[dict],
     *,
@@ -207,6 +284,7 @@ def _research_reversal_warning_candidates(
                 "seconds_remaining": float(row["seconds_remaining"]),
                 "epoch_ts": epoch,
                 "warning_type": "STRICT_RADAR_BRTI",
+                "feature_profile": _research_feature_profile(payload, reference, brti_direction),
             }
 
         persistence = payload.get("early_direction_persistence") or {}
@@ -231,6 +309,7 @@ def _research_reversal_warning_candidates(
                 "epoch_ts": epoch,
                 "warning_type": "PERSISTENCE_BRTI_LIQUIDITY",
                 "liquidity_score_aligned_to_checkpoint": reference_sign * float(liquidity_score),
+                "feature_profile": _research_feature_profile(payload, reference, brti_direction),
             }
 
         if "strict_radar" in strict and "persistence_liquidity" in persistence_liquidity:
@@ -296,6 +375,7 @@ def _research_warning_metrics(warnings: dict[str, dict], contract_truth: dict[st
         "hypothetical_adjusted_accuracy_pct": round(
             adjusted_correct / len(contract_truth) * 100.0, 2
         ) if contract_truth else None,
+        "feature_breakdown": _feature_breakdown(warnings, contract_truth),
     }
 
 
