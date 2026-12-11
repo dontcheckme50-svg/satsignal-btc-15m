@@ -230,3 +230,22 @@ def test_research_warning_comparison_combines_strict_radar_and_persistence_liqui
     assert holdout["strict_radar_brti"]["warnings"] == 1
     assert holdout["combined"]["true_positives"] == 1
     assert holdout["combined"]["hypothetical_adjusted_accuracy_pct"] == 100.0
+
+
+
+def test_research_warning_uses_exact_payload_timestamp_not_rounded_database_epoch():
+    row = _row(
+        "KXBTC15M-A", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    # The evaluator must use the exact payload evaluation time, not the
+    # separately persisted database epoch that may have float32 rounding.
+    row["epoch_ts"] = 448.0
+
+    report = evaluate_brti_reversal_gate([row])
+
+    train = report["research_warning_comparison"]["train"]
+    assert train["strict_radar_brti"]["warnings"] == 1
+    assert train["strict_radar_brti"]["true_positives"] == 1
+    assert train["combined"]["warnings"] == 1
+    assert train["combined"]["hypothetical_adjusted_accuracy_pct"] == 100.0
