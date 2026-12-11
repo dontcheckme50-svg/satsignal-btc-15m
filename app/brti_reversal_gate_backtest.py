@@ -431,10 +431,10 @@ def evaluate_brti_reversal_gate(
         ("holdout", holdout_tickers, holdout_truth),
     ):
         research_comparison[split_name] = {
-            "strict_radar_b rti".replace(" ", ""): _research_warning_metrics(
+            "strict_radar_brti": _research_warning_metrics(
                 warnings_for(split_tickers, "strict_radar"), split_truth
             ),
-            "persistence_b rti_liquidity".replace(" ", ""): _research_warning_metrics(
+            "persistence_brti_liquidity": _research_warning_metrics(
                 warnings_for(split_tickers, "persistence_liquidity"), split_truth
             ),
             "combined": _research_warning_metrics(
