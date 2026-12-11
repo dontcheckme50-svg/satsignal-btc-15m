@@ -475,7 +475,11 @@ def _research_reversal_warning_candidates(
     }
 
 
-def _research_warning_metrics(\n    warnings: dict[str, dict],\n    contract_truth: dict[str, dict],\n    opportunities: dict[str, dict],\n) -> dict:
+def _research_warning_metrics(
+    warnings: dict[str, dict],
+    contract_truth: dict[str, dict],
+    opportunities: dict[str, dict],
+) -> dict:
     """Score hypothetical checkpoint reversals without changing any live decision."""
     actual_reversals = {
         ticker for ticker, truth in contract_truth.items()
@@ -583,7 +587,8 @@ def evaluate_brti_reversal_gate(
     contract_close = {}
     contract_truth = {}
     by_contract: dict[str, list[dict]] = {}
-    research_candidates: dict[str, dict[str, dict]] = {}\n    feature_opportunities: dict[str, dict] = {}
+    research_candidates: dict[str, dict[str, dict]] = {}
+    feature_opportunities: dict[str, dict] = {}
     for ticker, all_rows in all_by_contract.items():
         checkpoint_pairs = {
             (item["primary_checkpoint_epoch_ts"], item["primary_checkpoint_signal"])
@@ -627,6 +632,9 @@ def evaluate_brti_reversal_gate(
             )
             if middle_event is not None:
                 middle_persistence_events.append(middle_event)
+            opportunity = _first_brti_opportunity(contract_rows)
+            if opportunity is not None:
+                feature_opportunities[ticker] = opportunity
             research_candidates[ticker] = _research_reversal_warning_candidates(
                 contract_rows, liquidity_opposition_threshold=0.0
             )
@@ -661,6 +669,12 @@ def evaluate_brti_reversal_gate(
             and candidate_type in candidate_map[candidate_type]
         }
 
+    def opportunities_for(tickers: set[str]) -> dict[str, dict]:
+        return {
+            ticker: event for ticker, event in feature_opportunities.items()
+            if ticker in tickers
+        }
+
     research_comparison = {}
     for split_name, split_tickers, split_truth in (
         ("train", train_tickers, train_truth),
@@ -668,13 +682,16 @@ def evaluate_brti_reversal_gate(
     ):
         research_comparison[split_name] = {
             "strict_radar_brti": _research_warning_metrics(
-                warnings_for(split_tickers, "strict_radar"), split_truth
+                warnings_for(split_tickers, "strict_radar"), split_truth,
+                opportunities_for(split_tickers),
             ),
             "persistence_brti_liquidity": _research_warning_metrics(
-                warnings_for(split_tickers, "persistence_liquidity"), split_truth
+                warnings_for(split_tickers, "persistence_liquidity"), split_truth,
+                opportunities_for(split_tickers),
             ),
             "combined": _research_warning_metrics(
-                warnings_for(split_tickers, "combined"), split_truth
+                warnings_for(split_tickers, "combined"), split_truth,
+                opportunities_for(split_tickers),
             ),
         }
 
@@ -693,7 +710,9 @@ def evaluate_brti_reversal_gate(
         "holdout_fraction": float(holdout_fraction),
         "min_consecutive_brti_aligned_observations": min_persistence,
         "max_observation_gap_seconds": float(max_gap_seconds),
-        "research_warning_liquidity_opposition_threshold": 0.0,\n        "contracts_with_first_opposing_brti_opportunity": len(feature_opportunities),
+        "research_warning_liquidity_opposition_threshold": 0.0,
+        "contracts_with_first_opposing_brti_opportunity": len(feature_opportunities),
+        "contracts_with_first_opposing_brti_opportunity": len(feature_opportunities),
         "research_warning_comparison": research_comparison,
         "persistence_variant_comparison": {
             "rule": (
@@ -718,7 +737,11 @@ def evaluate_brti_reversal_gate(
             "This evaluates persisted snapshots, not raw ticks or unrecorded events.",
             "A suppressed event is a missed reversal when its proposed direction matches verified settlement.",
             "Only verified official Kalshi settlements and the exact persisted PRIMARY_10M checkpoint are eligible.",
-            "Feature comparisons use the first fresh opposing-BRTI opportunity per contract, including opportunities with no generated warning.",\n            "Feature comparisons are descriptive and do not establish causal or out-of-sample predictive value.",\n            "The combined research warning is the earliest of strict radar/BRTI confirmation and persistence-risk/BRTI-opposing/passive-liquidity evidence.",
+            "Feature comparisons use the first fresh opposing-BRTI opportunity per contract, including opportunities with no generated warning.",
+            "Feature comparisons are descriptive and do not establish causal or out-of-sample predictive value.",
+            "Feature comparisons use the first fresh opposing-BRTI opportunity per contract, including opportunities with no generated warning.",
+            "Feature comparisons are descriptive and do not establish causal or out-of-sample predictive value.",
+            "The combined research warning is the earliest of strict radar/BRTI confirmation and persistence-risk/BRTI-opposing/passive-liquidity evidence.",
             "The persistence/liquidity research warning requires passive-liquidity evidence not to support the PRIMARY_10M direction (aligned score <= 0).",
             "Research warning accuracy is a hypothetical checkpoint reversal, not a live system result or trading return.",
             "This research evaluator does not alter live warnings, forecasts, locks, or execution.",
