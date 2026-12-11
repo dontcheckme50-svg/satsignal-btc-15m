@@ -284,14 +284,17 @@ def test_research_warning_metrics_break_down_feature_disagreements():
         "persistence_brti_liquidity"
     ]["feature_breakdown"]
 
-    assert breakdown["alignment_cohorts"]["Y/Y/Y"] == {
-        "warnings": 1, "true_positives": 1, "false_positives": 0,
-        "precision_pct": 100.0,
-    }
-    assert breakdown["alignment_cohorts"]["N/N/Y"] == {
-        "warnings": 1, "true_positives": 0, "false_positives": 1,
-        "precision_pct": 0.0,
-    }
+    assert breakdown["opportunity_population"] == 2
+    aligned_bucket = breakdown["alignment_cohorts"]["Y/Y/Y"]
+    assert aligned_bucket["opportunities"] == 1
+    assert aligned_bucket["warnings"] == 1
+    assert aligned_bucket["true_positives"] == 1
+    assert aligned_bucket["precision_pct"] == 100.0
+    mixed_bucket = breakdown["alignment_cohorts"]["N/N/Y"]
+    assert mixed_bucket["opportunities"] == 1
+    assert mixed_bucket["warnings"] == 1
+    assert mixed_bucket["false_positives"] == 1
+    assert mixed_bucket["precision_pct"] == 0.0
     assert breakdown["by_feature"]["cross_venue_status"]["READY"]["warnings"] == 2
     assert breakdown["by_feature"]["kalshi_market_signal"]["WAIT"]["warnings"] == 2
 
@@ -442,3 +445,42 @@ def test_middle_persistence_requires_two_consecutive_aligned_observations():
     assert report["train"]["confirmed_reversal_warnings"] == 0
     assert report["diagnostic_only"] is True
     assert report["live_prediction_or_lock_effect"] is False
+
+
+
+def test_feature_breakdown_includes_first_brti_opportunities_without_warnings():
+    warned_true = _row(
+        "KXBTC15M-WARNED", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    warned_true_follow = _row(
+        "KXBTC15M-WARNED", 440.0, 1000.0, 560.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    unwarned_true = _row(
+        "KXBTC15M-UNWARNED-TRUE", 1410.0, 2000.0, 590.0,
+        outcome="DOWN", primary="UP", control="WAIT", brti="DOWN", confirmed=False,
+    )
+    unwarned_false = _row(
+        "KXBTC15M-UNWARNED-FALSE", 2410.0, 3000.0, 590.0,
+        outcome="UP", primary="UP", control="WAIT", brti="DOWN", confirmed=False,
+    )
+
+    report = evaluate_brti_reversal_gate(
+        [warned_true, warned_true_follow, unwarned_true, unwarned_false],
+        holdout_fraction=0.25,
+    )
+    feature = report["research_warning_comparison"]["train"][
+        "strict_radar_brti"
+    ]["feature_breakdown"]
+
+    assert feature["opportunity_population"] == 2
+    # The first opposing-BRTI snapshot for the unwarned contracts is included
+    # as a control even though neither contract generated a strict warning.
+    radar = feature["by_feature"]["radar_control_aligned"]["UNKNOWN"]
+    assert radar["opportunities"] == 2
+    assert radar["warnings"] == 0
+    assert radar["no_warning_opportunities"] == 2
+    assert radar["no_warning_true_reversals"] == 1
+    assert radar["no_warning_false_reversals"] == 1
+    assert radar["warning_rate_pct"] == 0.0
