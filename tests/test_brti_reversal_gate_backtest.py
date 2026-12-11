@@ -222,11 +222,11 @@ def test_research_warning_comparison_combines_strict_radar_and_persistence_liqui
     train = report["research_warning_comparison"]["train"]
     holdout = report["research_warning_comparison"]["holdout"]
 
-    assert train["persistence_b rti_liquidity".replace(" ", "")]["warnings"] == 2
+    assert train["persistence_brti_liquidity"]["warnings"] == 2
     assert train["persistence_b rti_liquidity".replace(" ", "")]["true_positives"] == 1
     assert train["persistence_b rti_liquidity".replace(" ", "")]["false_positives"] == 1
     assert train["combined"]["warnings"] == 2
     assert train["combined"]["hypothetical_adjusted_accuracy_pct"] == 66.67
-    assert holdout["strict_radar_b rti".replace(" ", "")]["warnings"] == 1
+    assert holdout["strict_radar_brti"]["warnings"] == 1
     assert holdout["combined"]["true_positives"] == 1
     assert holdout["combined"]["hypothetical_adjusted_accuracy_pct"] == 100.0
