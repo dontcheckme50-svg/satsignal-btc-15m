@@ -338,3 +338,106 @@ def test_missing_research_features_are_unknown_not_misaligned():
     assert breakdown["by_feature"]["radar_control_aligned"]["UNKNOWN"]["warnings"] == 1
     assert breakdown["by_feature"]["aggressive_flow_aligned"]["UNKNOWN"]["warnings"] == 1
     assert breakdown["by_feature"]["price_response_aligned"]["UNKNOWN"]["warnings"] == 1
+
+
+
+def test_middle_persistence_allows_wait_or_missing_radar_without_changing_strict_gate():
+    wait_first = _row(
+        "KXBTC15M-WAIT", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    wait_follow = _row(
+        "KXBTC15M-WAIT", 440.0, 1000.0, 560.0,
+        outcome="DOWN", primary="UP", control="WAIT", brti="DOWN", confirmed=False,
+    )
+    missing_first = _row(
+        "KXBTC15M-MISSING", 1410.0, 2000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    missing_follow = _row(
+        "KXBTC15M-MISSING", 1440.0, 2000.0, 560.0,
+        outcome="DOWN", primary="UP", control=None, brti="DOWN", confirmed=False,
+    )
+
+    report = evaluate_brti_reversal_gate(
+        [wait_first, wait_follow, missing_first, missing_follow],
+        holdout_fraction=0.5,
+    )
+
+    # Existing strict evaluator remains strict: radar must stay confirmed and
+    # retain the proposed control on every observation.
+    strict_by_ticker = {event["contract_ticker"]: event for event in report["events"]}
+    assert strict_by_ticker["KXBTC15M-WAIT"]["classification"] == "REVERSAL_UNCONFIRMED"
+    assert strict_by_ticker["KXBTC15M-MISSING"]["classification"] == "REVERSAL_UNCONFIRMED"
+
+    # The new path independently accepts WAIT/absent radar only while official
+    # BRTI remains fresh and aligned with the proposed reversal.
+    train = report["persistence_variant_comparison"]["train"]
+    assert train["warnings"] == 2
+    assert train["true_positives"] == 2
+    assert train["false_positives"] == 0
+    assert report["diagnostic_only"] is True
+    assert report["live_prediction_or_lock_effect"] is False
+
+
+def test_middle_persistence_rejects_opposing_radar_stale_brti_and_long_gap():
+    opposing_first = _row(
+        "KXBTC15M-OPPOSE", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    opposing_follow = _row(
+        "KXBTC15M-OPPOSE", 440.0, 1000.0, 560.0,
+        outcome="DOWN", primary="UP", control="UP", brti="DOWN", confirmed=True,
+    )
+    stale_first = _row(
+        "KXBTC15M-STALE", 1410.0, 2000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    stale_follow = _row(
+        "KXBTC15M-STALE", 1440.0, 2000.0, 560.0,
+        outcome="DOWN", primary="UP", control="WAIT", brti="DOWN", confirmed=False,
+        fresh=False,
+    )
+    gap_first = _row(
+        "KXBTC15M-GAP", 2410.0, 3000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    gap_follow = _row(
+        "KXBTC15M-GAP", 2471.0, 3000.0, 529.0,
+        outcome="DOWN", primary="UP", control="WAIT", brti="DOWN", confirmed=False,
+    )
+
+    report = evaluate_brti_reversal_gate(
+        [
+            opposing_first, opposing_follow,
+            stale_first, stale_follow,
+            gap_first, gap_follow,
+        ],
+        holdout_fraction=0.5,
+    )
+
+    train = report["persistence_variant_comparison"]["train"]
+    assert train["warnings"] == 0
+    assert train["hypothetical_adjusted_accuracy_pct"] == 100.0
+
+
+def test_middle_persistence_requires_two_consecutive_aligned_observations():
+    first = _row(
+        "KXBTC15M-ONE", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+    second = _row(
+        "KXBTC15M-ONE", 440.0, 1000.0, 560.0,
+        outcome="DOWN", primary="UP", control="WAIT", brti="UP", confirmed=False,
+    )
+    third = _row(
+        "KXBTC15M-ONE", 470.0, 1000.0, 530.0,
+        outcome="DOWN", primary="UP", control="WAIT", brti="DOWN", confirmed=False,
+    )
+
+    report = evaluate_brti_reversal_gate([first, second, third])
+
+    assert report["persistence_variant_comparison"]["train"]["warnings"] == 0
+    assert report["train"]["confirmed_reversal_warnings"] == 0
+    assert report["diagnostic_only"] is True
+    assert report["live_prediction_or_lock_effect"] is False
