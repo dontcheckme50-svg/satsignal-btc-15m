@@ -465,16 +465,20 @@ def test_feature_breakdown_includes_first_brti_opportunities_without_warnings():
         "KXBTC15M-UNWARNED-FALSE", 2410.0, 3000.0, 590.0,
         outcome="UP", primary="UP", control="WAIT", brti="DOWN", confirmed=False,
     )
+    no_opposing_brti = _row(
+        "KXBTC15M-NO-OPPOSING-BRTI", 3410.0, 4000.0, 590.0,
+        outcome="UP", primary="UP", control="WAIT", brti="UP", confirmed=False,
+    )
 
     report = evaluate_brti_reversal_gate(
-        [warned_true, warned_true_follow, unwarned_true, unwarned_false],
+        [warned_true, warned_true_follow, unwarned_true, unwarned_false, no_opposing_brti],
         holdout_fraction=0.25,
     )
     feature = report["research_warning_comparison"]["train"][
         "strict_radar_brti"
     ]["feature_breakdown"]
 
-    assert feature["opportunity_population"] == 2
+    assert feature["opportunity_population"] == 3
     # The first opposing-BRTI snapshot for the unwarned contracts is included
     # as a control even though neither contract generated a strict warning.
     radar = feature["by_feature"]["radar_control_aligned"]["UNKNOWN"]
