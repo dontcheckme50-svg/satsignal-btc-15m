@@ -171,17 +171,21 @@ def _research_feature_profile(payload: dict, reference: str, proposed: str) -> d
     families = evidence.get("evidence_families") if isinstance(evidence, dict) else {}
     families = families if isinstance(families, dict) else {}
 
-    def family_signal(name: str) -> str:
+    def family_signal(name: str) -> str | None:
         family = families.get(name) or {}
-        return _direction(family.get("signal")) or "UNKNOWN" if isinstance(family, dict) else "UNKNOWN"
+        return _direction(family.get("signal")) if isinstance(family, dict) else None
+
+    def alignment(value: Any) -> bool | None:
+        direction = _direction(value)
+        return direction == proposed if direction is not None else None
 
     def text_value(value: Any) -> str:
         return str(value).upper() if value not in (None, "") else "UNKNOWN"
 
     return {
-        "radar_control_aligned": _direction(radar.get("effective_control")) == proposed,
-        "aggressive_flow_aligned": family_signal("aggressive_flow") == proposed,
-        "price_response_aligned": family_signal("price_response") == proposed,
+        "radar_control_aligned": alignment(radar.get("effective_control")),
+        "aggressive_flow_aligned": alignment(family_signal("aggressive_flow")),
+        "price_response_aligned": alignment(family_signal("price_response")),
         "cross_venue_status": text_value(radar.get("cross_venue_status")),
         "cross_venue_signal": _direction(radar.get("cross_venue_signal")) or "WAIT",
         "kalshi_market_signal": _direction(radar.get("kalshi_market_signal")) or "WAIT",
@@ -213,8 +217,8 @@ def _feature_breakdown(warnings: dict[str, dict], contract_truth: dict[str, dict
         correct = warning["proposed_reversal"] == contract_truth[ticker]["actual_outcome"]
         profile = warning.get("feature_profile") or {}
         for dimension in dimensions:
-            value = profile.get(dimension, "UNKNOWN")
-            key = str(value)
+            value = profile.get(dimension)
+            key = "UNKNOWN" if value is None else str(value)
             bucket = breakdown[dimension].setdefault(
                 key, {"warnings": 0, "true_positives": 0, "false_positives": 0}
             )
