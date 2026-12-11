@@ -119,6 +119,89 @@ def _first_candidate(rows: list[dict], min_persistence: int, max_gap_seconds: fl
     return None
 
 
+
+def _middle_persistence_candidate(
+    rows: list[dict],
+    min_persistence: int,
+    max_gap_seconds: float,
+) -> dict | None:
+    """Research-only BRTI persistence allowing radar WAIT, but never opposition.
+
+    The first candidate must be a confirmed opposing radar control. Each
+    subsequent observation must keep official BRTI fresh and aligned, while
+    radar control may remain proposed, WAIT, or absent. An explicit return to
+    the PRIMARY_10M direction (or any other non-WAIT directional state) breaks
+    the run. Observations are consecutive persisted rows; gaps are bounded.
+    """
+    ordered = sorted(rows, key=lambda row: float(row["epoch_ts"]))
+    if not ordered:
+        return None
+    checkpoint_epoch = float(ordered[0]["primary_checkpoint_epoch_ts"])
+    reference = _direction(ordered[0].get("primary_checkpoint_signal"))
+    if reference is None:
+        return None
+
+    for index, row in enumerate(ordered):
+        epoch = float(row["epoch_ts"])
+        if epoch <= checkpoint_epoch:
+            continue
+        payload = row.get("payload") or {}
+        radar = payload.get("radar_leadership") or {}
+        if (
+            not isinstance(radar, dict)
+            or radar.get("reversal_confirmed") is not True
+        ):
+            continue
+        proposed = _direction(radar.get("effective_control"))
+        if proposed is None or proposed == reference:
+            continue
+
+        persistence = 0
+        previous_epoch = None
+        for follow in ordered[index:]:
+            follow_epoch = float(follow["epoch_ts"])
+            if follow_epoch <= checkpoint_epoch:
+                continue
+            if previous_epoch is not None and follow_epoch - previous_epoch > max_gap_seconds:
+                break
+            follow_payload = follow.get("payload") or {}
+            follow_radar = follow_payload.get("radar_leadership") or {}
+            if not isinstance(follow_radar, dict):
+                break
+
+            # First row is the confirmed candidate. Later rows can be
+            # uncertain/WAIT, but must never actively oppose the proposal.
+            control = follow_radar.get("effective_control")
+            if persistence == 0:
+                if (
+                    follow_radar.get("reversal_confirmed") is not True
+                    or _direction(control) != proposed
+                ):
+                    break
+            elif control not in (None, "", "WAIT", proposed):
+                break
+
+            follow_brti, follow_status = _brti_direction(follow_payload, follow_epoch)
+            if follow_status != "READY" or follow_brti != proposed:
+                break
+            persistence += 1
+            previous_epoch = follow_epoch
+            if persistence >= min_persistence:
+                return {
+                    "contract_ticker": row["contract_ticker"],
+                    "reference_signal": reference,
+                    "proposed_reversal": proposed,
+                    "actual_outcome": row["actual_outcome"],
+                    "seconds_remaining": float(row["seconds_remaining"]),
+                    "epoch_ts": epoch,
+                    "warning_type": "BRTI_NO_OPPOSING_RADAR",
+                    "persistence_count": persistence,
+                }
+        # Preserve first-candidate semantics: do not skip a failed first
+        # candidate and promote a later candidate from the same contract.
+        return None
+    return None
+
 def _metrics(events: list[dict], contract_truth: dict[str, dict]) -> dict:
     """Score candidate quality and total checkpoint-to-settlement reversal recall."""
     confirmed = [event for event in events if event["classification"] == "REVERSAL_CONFIRMED"]
@@ -443,6 +526,7 @@ def evaluate_brti_reversal_gate(
             rejected += 1
 
     events = []
+    middle_persistence_events = []
     contract_close = {}
     contract_truth = {}
     by_contract: dict[str, list[dict]] = {}
@@ -485,6 +569,11 @@ def evaluate_brti_reversal_gate(
             event = _first_candidate(contract_rows, min_persistence, float(max_gap_seconds))
             if event is not None:
                 events.append(event)
+            middle_event = _middle_persistence_candidate(
+                contract_rows, min_persistence, float(max_gap_seconds)
+            )
+            if middle_event is not None:
+                middle_persistence_events.append(middle_event)
             research_candidates[ticker] = _research_reversal_warning_candidates(
                 contract_rows, liquidity_opposition_threshold=0.0
             )
@@ -499,6 +588,14 @@ def evaluate_brti_reversal_gate(
     train_tickers = set(ordered_tickers) - holdout_tickers
     train = [event for event in events if event["contract_ticker"] in train_tickers]
     holdout = [event for event in events if event["contract_ticker"] in holdout_tickers]
+    middle_train = [
+        event for event in middle_persistence_events
+        if event["contract_ticker"] in train_tickers
+    ]
+    middle_holdout = [
+        event for event in middle_persistence_events
+        if event["contract_ticker"] in holdout_tickers
+    ]
     train_truth = {ticker: contract_truth[ticker] for ticker in train_tickers}
     holdout_truth = {ticker: contract_truth[ticker] for ticker in holdout_tickers}
 
@@ -545,6 +642,19 @@ def evaluate_brti_reversal_gate(
         "max_observation_gap_seconds": float(max_gap_seconds),
         "research_warning_liquidity_opposition_threshold": 0.0,
         "research_warning_comparison": research_comparison,
+        "persistence_variant_comparison": {
+            "rule": (
+                "First confirmed opposing radar candidate plus consecutive fresh, "
+                "aligned official-BRTI observations; later radar may be proposed, "
+                "WAIT, or absent, but may not actively oppose the proposal."
+            ),
+            "train": _research_warning_metrics(
+                {event["contract_ticker"]: event for event in middle_train}, train_truth
+            ),
+            "holdout": _research_warning_metrics(
+                {event["contract_ticker"]: event for event in middle_holdout}, holdout_truth
+            ),
+        },
         "train": _metrics(train, train_truth),
         "holdout": _metrics(holdout, holdout_truth),
         "events": sorted(events, key=lambda event: (event["epoch_ts"], event["contract_ticker"])),
