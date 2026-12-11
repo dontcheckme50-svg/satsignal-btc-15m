@@ -422,7 +422,9 @@ def evaluate_brti_reversal_gate(
         return {
             ticker: candidate_map[candidate_type][candidate_type]
             for ticker, candidate_map in research_candidates.items()
-            if ticker in tickers and candidate_type in candidate_map
+            if ticker in tickers
+            and candidate_type in candidate_map
+            and candidate_type in candidate_map[candidate_type]
         }
 
     research_comparison = {}
