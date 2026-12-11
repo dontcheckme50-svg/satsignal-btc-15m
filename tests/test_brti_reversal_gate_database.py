@@ -6,7 +6,7 @@ from app.database import PredictionLedger
 def test_reversal_replay_loader_joins_exact_primary_checkpoint_and_verified_settlement():
     ledger = PredictionLedger()
     ticker = "KXBTC15M-REVERSAL-DB-" + uuid4().hex[:12]
-    checkpoint_epoch = 1_800_000_000.125
+    checkpoint_epoch = 1_796_106_900.8629084
     common = dict(
         contract_ticker=ticker,
         timestamp_iso="2027-01-15 08:00:00 UTC",
@@ -67,6 +67,8 @@ def test_reversal_replay_loader_joins_exact_primary_checkpoint_and_verified_sett
     assert len(rows) == 2
     row = max(rows, key=lambda item: item["payload"]["input_eligibility"]["evaluated_at_ts"])
     assert row["primary_checkpoint_epoch_ts"] == checkpoint_epoch
+    # Detect precision loss when PostgreSQL converts DOUBLE PRECISION to text.
+    assert row["primary_checkpoint_epoch_ts"].hex() == checkpoint_epoch.hex()
     assert row["primary_checkpoint_signal"] == "UP"
     assert row["epoch_ts"] == checkpoint_epoch + 30.0
     assert row["settlement_source"] == "KALSHI_VERIFIED"
