@@ -173,3 +173,60 @@ def test_recall_counts_true_reversals_with_no_radar_candidate():
     assert report["holdout"]["true_reversals_without_radar_candidate"] == 1
     assert report["holdout"]["missed_true_reversals"] == 1
     assert report["holdout"]["reversal_recall_pct"] == 0.0
+
+
+def test_research_warning_comparison_combines_strict_radar_and_persistence_liquidity():
+    persistence_true = _row(
+        "KXBTC15M-A", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=False,
+    )
+    persistence_true["payload"]["early_direction_persistence"] = {
+        "status": "REVERSAL_RISK", "original_signal": "UP",
+    }
+    persistence_true["payload"]["evidence"] = {
+        "evidence_families": {"passive_liquidity": {"score": -0.20}},
+    }
+
+    persistence_false = _row(
+        "KXBTC15M-B", 1410.0, 2000.0, 590.0,
+        outcome="UP", primary="UP", control="DOWN", brti="DOWN", confirmed=False,
+    )
+    persistence_false["payload"]["early_direction_persistence"] = {
+        "status": "REVERSAL_RISK", "original_signal": "UP",
+    }
+    persistence_false["payload"]["evidence"] = {
+        "evidence_families": {"passive_liquidity": {"score": -0.15}},
+    }
+
+    liquidity_supports_checkpoint = _row(
+        "KXBTC15M-C", 2410.0, 3000.0, 590.0,
+        outcome="UP", primary="UP", control="DOWN", brti="DOWN", confirmed=False,
+    )
+    liquidity_supports_checkpoint["payload"]["early_direction_persistence"] = {
+        "status": "REVERSAL_RISK", "original_signal": "UP",
+    }
+    liquidity_supports_checkpoint["payload"]["evidence"] = {
+        "evidence_families": {"passive_liquidity": {"score": 0.25}},
+    }
+
+    strict_true = _row(
+        "KXBTC15M-D", 3410.0, 4000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+
+    report = evaluate_brti_reversal_gate(
+        [persistence_true, persistence_false, liquidity_supports_checkpoint, strict_true],
+        holdout_fraction=0.25,
+    )
+
+    train = report["research_warning_comparison"]["train"]
+    holdout = report["research_warning_comparison"]["holdout"]
+
+    assert train["persistence_b rti_liquidity".replace(" ", "")]["warnings"] == 2
+    assert train["persistence_b rti_liquidity".replace(" ", "")]["true_positives"] == 1
+    assert train["persistence_b rti_liquidity".replace(" ", "")]["false_positives"] == 1
+    assert train["combined"]["warnings"] == 2
+    assert train["combined"]["hypothetical_adjusted_accuracy_pct"] == 66.67
+    assert holdout["strict_radar_b rti".replace(" ", "")]["warnings"] == 1
+    assert holdout["combined"]["true_positives"] == 1
+    assert holdout["combined"]["hypothetical_adjusted_accuracy_pct"] == 100.0
