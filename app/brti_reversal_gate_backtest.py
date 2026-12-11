@@ -712,7 +712,6 @@ def evaluate_brti_reversal_gate(
         "max_observation_gap_seconds": float(max_gap_seconds),
         "research_warning_liquidity_opposition_threshold": 0.0,
         "contracts_with_first_opposing_brti_opportunity": len(feature_opportunities),
-        "contracts_with_first_opposing_brti_opportunity": len(feature_opportunities),
         "research_warning_comparison": research_comparison,
         "persistence_variant_comparison": {
             "rule": (
@@ -721,10 +720,12 @@ def evaluate_brti_reversal_gate(
                 "WAIT, or absent, but may not actively oppose the proposal."
             ),
             "train": _research_warning_metrics(
-                {event["contract_ticker"]: event for event in middle_train}, train_truth
+                {event["contract_ticker"]: event for event in middle_train}, train_truth,
+                opportunities_for(train_tickers),
             ),
             "holdout": _research_warning_metrics(
-                {event["contract_ticker"]: event for event in middle_holdout}, holdout_truth
+                {event["contract_ticker"]: event for event in middle_holdout}, holdout_truth,
+                opportunities_for(holdout_tickers),
             ),
         },
         "train": _metrics(train, train_truth),
