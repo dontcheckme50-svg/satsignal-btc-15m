@@ -353,7 +353,11 @@ def _feature_breakdown(
         warned = ticker in warnings
         # Score the first BRTI opportunity consistently for both warned and
         # unwarned contracts; later warning snapshots do not replace controls.
-        correct = opportunity["proposed_reversal"] == contract_truth[ticker]["actual_outcome"]
+        scored_direction = (
+            warnings[ticker]["proposed_reversal"] if warned
+            else opportunity["proposed_reversal"]
+        )
+        correct = scored_direction == contract_truth[ticker]["actual_outcome"]
         for dimension in dimensions:
             value = profile.get(dimension)
             key = "UNKNOWN" if value is None else str(value)
