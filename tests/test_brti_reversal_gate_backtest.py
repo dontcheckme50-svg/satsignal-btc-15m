@@ -233,6 +233,70 @@ def test_research_warning_comparison_combines_strict_radar_and_persistence_liqui
 
 
 
+
+def test_research_warning_metrics_break_down_feature_disagreements():
+    aligned = _row(
+        "KXBTC15M-A", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=False,
+    )
+    mixed = _row(
+        "KXBTC15M-B", 1410.0, 2000.0, 590.0,
+        outcome="UP", primary="UP", control="DOWN", brti="DOWN", confirmed=False,
+    )
+    no_warning = _row(
+        "KXBTC15M-C", 2410.0, 3000.0, 590.0,
+        outcome="UP", primary="UP", control="UP", brti="UP", confirmed=False,
+    )
+
+    for row in (aligned, mixed):
+        row["payload"]["early_direction_persistence"] = {
+            "status": "REVERSAL_RISK", "original_signal": "UP",
+        }
+        row["payload"]["evidence"] = {
+            "evidence_families": {
+                "passive_liquidity": {"score": -0.20},
+                "aggressive_flow": {"signal": "DOWN"},
+                "price_response": {"signal": "DOWN"},
+            },
+        }
+        row["payload"]["radar_leadership"].update({
+            "cross_venue_status": "READY",
+            "cross_venue_signal": "DOWN",
+            "kalshi_market_signal": "WAIT",
+            "leadership_state": "CONFIRMED",
+            "absorption_state": "NONE",
+        })
+        row["payload"]["regime"] = {"regime": "SHAKY MARKET"}
+        row["payload"]["weakness"] = {
+            "absorption_detected": False,
+            "momentum_fading": False,
+            "volume_divergence": False,
+        }
+
+    # The second candidate has mixed leadership and aggressive-flow evidence.
+    mixed["payload"]["radar_leadership"]["effective_control"] = "UP"
+    mixed["payload"]["evidence"]["evidence_families"]["aggressive_flow"]["signal"] = "UP"
+
+    report = evaluate_brti_reversal_gate(
+        [aligned, mixed, no_warning], holdout_fraction=0.25,
+    )
+    breakdown = report["research_warning_comparison"]["train"][
+        "persistence_brti_liquidity"
+    ]["feature_breakdown"]
+
+    assert breakdown["alignment_cohorts"]["Y/Y/Y"] == {
+        "warnings": 1, "true_positives": 1, "false_positives": 0,
+        "precision_pct": 100.0,
+    }
+    assert breakdown["alignment_cohorts"]["N/N/Y"] == {
+        "warnings": 1, "true_positives": 0, "false_positives": 1,
+        "precision_pct": 0.0,
+    }
+    assert breakdown["by_feature"]["cross_venue_status"]["READY"]["warnings"] == 2
+    assert breakdown["by_feature"]["kalshi_market_signal"]["WAIT"]["warnings"] == 2
+
+
+
 def test_research_warning_uses_exact_payload_timestamp_not_rounded_database_epoch():
     row = _row(
         "KXBTC15M-A", 410.0, 1000.0, 590.0,
