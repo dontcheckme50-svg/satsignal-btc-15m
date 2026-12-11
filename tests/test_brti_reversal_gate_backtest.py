@@ -313,3 +313,28 @@ def test_research_warning_uses_exact_payload_timestamp_not_rounded_database_epoc
     assert train["strict_radar_brti"]["true_positives"] == 1
     assert train["combined"]["warnings"] == 1
     assert train["combined"]["hypothetical_adjusted_accuracy_pct"] == 100.0
+
+
+
+def test_missing_research_features_are_unknown_not_misaligned():
+    row = _row(
+        "KXBTC15M-A", 410.0, 1000.0, 590.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=False,
+    )
+    row["payload"]["radar_leadership"].pop("effective_control")
+    row["payload"]["early_direction_persistence"] = {
+        "status": "REVERSAL_RISK", "original_signal": "UP",
+    }
+    row["payload"]["evidence"] = {
+        "evidence_families": {"passive_liquidity": {"score": -0.20}},
+    }
+
+    report = evaluate_brti_reversal_gate([row], holdout_fraction=0.5)
+    breakdown = report["research_warning_comparison"]["train"][
+        "persistence_brti_liquidity"
+    ]["feature_breakdown"]
+
+    assert breakdown["alignment_cohorts"]["?/?/?"]["warnings"] == 1
+    assert breakdown["by_feature"]["radar_control_aligned"]["UNKNOWN"]["warnings"] == 1
+    assert breakdown["by_feature"]["aggressive_flow_aligned"]["UNKNOWN"]["warnings"] == 1
+    assert breakdown["by_feature"]["price_response_aligned"]["UNKNOWN"]["warnings"] == 1
