@@ -324,7 +324,7 @@ def _feature_breakdown(
     warnings: dict[str, dict],
     contract_truth: dict[str, dict],
 ) -> dict:
-    """Compare warning and no-warning outcomes at each contract's first BRTI opportunity."""
+    """Compare first-opportunity direction outcomes and later warning status separately."""
     dimensions = (
         "radar_control_aligned", "aggressive_flow_aligned", "price_response_aligned",
         "cross_venue_status", "cross_venue_signal", "kalshi_market_signal",
@@ -334,39 +334,73 @@ def _feature_breakdown(
     breakdown: dict[str, dict] = {name: {} for name in dimensions}
     alignment_cohorts: dict[str, dict] = {}
 
-    def update(groups: dict, key: str, warned: bool, correct: bool) -> None:
+    def update(
+        groups: dict,
+        key: str,
+        warned: bool,
+        opportunity_correct: bool,
+        warning_direction_matches: bool | None,
+    ) -> None:
         bucket = groups.setdefault(key, {
             "opportunities": 0, "warnings": 0, "no_warning_opportunities": 0,
             "true_positives": 0, "false_positives": 0,
             "no_warning_true_reversals": 0, "no_warning_false_reversals": 0,
+            "warning_direction_matches_opportunity": 0,
+            "warning_direction_mismatches_opportunity": 0,
         })
         bucket["opportunities"] += 1
         if warned:
             bucket["warnings"] += 1
-            bucket["true_positives" if correct else "false_positives"] += 1
+            bucket["true_positives" if opportunity_correct else "false_positives"] += 1
+            bucket[
+                "warning_direction_matches_opportunity"
+                if warning_direction_matches else "warning_direction_mismatches_opportunity"
+            ] += 1
         else:
             bucket["no_warning_opportunities"] += 1
-            bucket["no_warning_true_reversals" if correct else "no_warning_false_reversals"] += 1
+            bucket[
+                "no_warning_true_reversals" if opportunity_correct
+                else "no_warning_false_reversals"
+            ] += 1
 
+    warning_direction_matches = 0
+    warning_direction_mismatches = 0
     for ticker, opportunity in opportunities.items():
         profile = opportunity.get("feature_profile") or {}
-        warned = ticker in warnings
-        # Score the first BRTI opportunity consistently for both warned and
-        # unwarned contracts; later warning snapshots do not replace controls.
-        scored_direction = (
-            warnings[ticker]["proposed_reversal"] if warned
-            else opportunity["proposed_reversal"]
+        warning = warnings.get(ticker)
+        warned = warning is not None
+        # Feature outcomes always use the direction at the first fresh
+        # opposing-BRTI opportunity. Whether a warning later occurs, and
+        # whether its direction still matches, are separate diagnostics.
+        opportunity_direction = _direction(opportunity.get("proposed_reversal"))
+        opportunity_correct = (
+            opportunity_direction == contract_truth[ticker]["actual_outcome"]
         )
-        correct = scored_direction == contract_truth[ticker]["actual_outcome"]
+        warning_direction_matches_opportunity = None
+        if warned:
+            warning_direction_matches_opportunity = (
+                _direction(warning.get("proposed_reversal")) == opportunity_direction
+            )
+            if warning_direction_matches_opportunity:
+                warning_direction_matches += 1
+            else:
+                warning_direction_mismatches += 1
+
         for dimension in dimensions:
             value = profile.get(dimension)
             key = "UNKNOWN" if value is None else str(value)
-            update(breakdown[dimension], key, warned, correct)
+            update(
+                breakdown[dimension], key, warned, opportunity_correct,
+                warning_direction_matches_opportunity,
+            )
         alignment_key = "/".join(
             "Y" if profile.get(name) is True else "N" if profile.get(name) is False else "?"
             for name in ("radar_control_aligned", "aggressive_flow_aligned", "price_response_aligned")
         )
-        update(alignment_cohorts, alignment_key, warned, correct)
+        update(
+            alignment_cohorts, alignment_key, warned, opportunity_correct,
+            warning_direction_matches_opportunity,
+        )
 
     for groups in (*breakdown.values(), alignment_cohorts):
         for bucket in groups.values():
@@ -379,6 +413,12 @@ def _feature_breakdown(
 
     return {
         "opportunity_population": len(opportunities),
+        "opportunity_outcome_direction": "FIRST_OPPOSING_BRTI_OPPORTUNITY",
+        "warning_direction_consistency": {
+            "warnings_with_opportunity": warning_direction_matches + warning_direction_mismatches,
+            "warnings_matching_opportunity_direction": warning_direction_matches,
+            "warnings_mismatching_opportunity_direction": warning_direction_mismatches,
+        },
         "by_feature": breakdown,
         "alignment_cohorts": alignment_cohorts,
     }
