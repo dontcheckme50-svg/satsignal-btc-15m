@@ -1,6 +1,6 @@
 import pytest
 
-from app.brti_reversal_gate_backtest import evaluate_brti_reversal_gate
+from app.brti_reversal_gate_backtest import _feature_breakdown, evaluate_brti_reversal_gate
 
 
 def _row(ticker, epoch, close, remaining, *, outcome="UP", primary="UP",
@@ -488,3 +488,54 @@ def test_feature_breakdown_includes_first_brti_opportunities_without_warnings():
     assert radar["no_warning_true_reversals"] == 1
     assert radar["no_warning_false_reversals"] == 1
     assert radar["warning_rate_pct"] == 0.0
+
+
+
+def test_feature_breakdown_scores_first_opportunity_direction_and_tracks_warning_status_separately():
+    profile = {
+        "radar_control_aligned": True,
+        "aggressive_flow_aligned": True,
+        "price_response_aligned": True,
+    }
+    opportunities = {
+        "KXBTC15M-MATCH": {
+            "proposed_reversal": "DOWN",
+            "feature_profile": profile,
+        },
+        "KXBTC15M-DIVERGE": {
+            "proposed_reversal": "DOWN",
+            "feature_profile": profile,
+        },
+        "KXBTC15M-NO-WARNING": {
+            "proposed_reversal": "DOWN",
+            "feature_profile": profile,
+        },
+    }
+    warnings = {
+        "KXBTC15M-MATCH": {"proposed_reversal": "DOWN"},
+        # Defensive fixture: warning direction must not overwrite the
+        # first-opportunity direction used for the feature cohort outcome.
+        "KXBTC15M-DIVERGE": {"proposed_reversal": "UP"},
+    }
+    contract_truth = {
+        "KXBTC15M-MATCH": {"actual_outcome": "DOWN"},
+        "KXBTC15M-DIVERGE": {"actual_outcome": "DOWN"},
+        "KXBTC15M-NO-WARNING": {"actual_outcome": "UP"},
+    }
+
+    feature = _feature_breakdown(opportunities, warnings, contract_truth)
+    cohort = feature["alignment_cohorts"]["Y/Y/Y"]
+
+    assert cohort["opportunities"] == 3
+    assert cohort["warnings"] == 2
+    assert cohort["true_positives"] == 2
+    assert cohort["false_positives"] == 0
+    assert cohort["no_warning_false_reversals"] == 1
+    assert cohort["warning_direction_matches_opportunity"] == 1
+    assert cohort["warning_direction_mismatches_opportunity"] == 1
+    assert feature["opportunity_outcome_direction"] == "FIRST_OPPOSING_BRTI_OPPORTUNITY"
+    assert feature["warning_direction_consistency"] == {
+        "warnings_with_opportunity": 2,
+        "warnings_matching_opportunity_direction": 1,
+        "warnings_mismatching_opportunity_direction": 1,
+    }
