@@ -91,7 +91,7 @@ Official KXBTC15M contracts receive an immutable 10-minute primary checkpoint, a
 
 `GET /api/brti-reversal-gate/backtest` is an offline, read-only diagnostic. It evaluates persisted observations joined to an immutable `PRIMARY_10M` checkpoint and a `KALSHI_VERIFIED` settlement; it is not raw-tick replay and does not feed live predictions, warnings, locks, or execution.
 
-The feature breakdown uses each eligible contract's first fresh official-BRTI observation opposing its checkpoint. It includes both contracts that generated a research warning and contracts that did not, so warning rates and outcomes can be compared against non-warning opportunities. Feature cohorts are descriptive, not causal proof or a production-ready decision rule. The chronological holdout must remain untouched during rule selection.
+The feature breakdown uses each eligible contract's first fresh official-BRTI observation opposing its checkpoint. Feature-cohort correctness is always scored using the direction at that first opportunity; whether a research warning later occurs is recorded separately, along with whether its direction matches the opportunity direction. Both warning and non-warning opportunities remain in the cohort, so warning rates and outcomes can be compared without replacing the original opportunity direction with a later event. Feature cohorts are descriptive, not causal proof or a production-ready decision rule. The chronological holdout must remain untouched during rule selection.
 
 This endpoint is diagnostic only. Its results are not live accuracy, profitability, or authorization to change the production forecast engine.
 
