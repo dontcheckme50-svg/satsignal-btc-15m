@@ -162,6 +162,143 @@ def _metrics(events: list[dict], contract_truth: dict[str, dict]) -> dict:
     }
 
 
+
+def _research_reversal_warning_candidates(
+    rows: list[dict],
+    *,
+    liquidity_opposition_threshold: float = 0.0,
+) -> dict[str, dict[str, dict]]:
+    """Build independent strict-radar and persistence/liquidity research warnings."""
+    ordered = sorted(rows, key=lambda row: float(row["epoch_ts"]))
+    if not ordered:
+        return {"strict_radar": {}, "persistence_liquidity": {}, "combined": {}}
+
+    reference = _direction(ordered[0].get("primary_checkpoint_signal"))
+    if reference is None:
+        return {"strict_radar": {}, "persistence_liquidity": {}, "combined": {}}
+
+    strict: dict[str, dict] = {}
+    persistence_liquidity: dict[str, dict] = {}
+    reference_sign = 1.0 if reference == "UP" else -1.0
+
+    for row in ordered:
+        epoch = float(row["epoch_ts"])
+        if epoch <= float(row["primary_checkpoint_epoch_ts"]):
+            continue
+        payload = row.get("payload") or {}
+        if not isinstance(payload, dict):
+            continue
+        brti_direction, brti_status = _brti_direction(payload, epoch)
+        if brti_status != "READY" or brti_direction == reference:
+            continue
+
+        radar = payload.get("radar_leadership") or {}
+        if (
+            isinstance(radar, dict)
+            and radar.get("reversal_confirmed") is True
+            and _direction(radar.get("effective_control")) == brti_direction
+            and "strict_radar" not in strict
+        ):
+            strict["strict_radar"] = {
+                "contract_ticker": row["contract_ticker"],
+                "reference_signal": reference,
+                "proposed_reversal": brti_direction,
+                "actual_outcome": row["actual_outcome"],
+                "seconds_remaining": float(row["seconds_remaining"]),
+                "epoch_ts": epoch,
+                "warning_type": "STRICT_RADAR_BRTI",
+            }
+
+        persistence = payload.get("early_direction_persistence") or {}
+        evidence = payload.get("evidence") or {}
+        families = evidence.get("evidence_families") if isinstance(evidence, dict) else {}
+        passive = families.get("passive_liquidity") if isinstance(families, dict) else {}
+        liquidity_score = passive.get("score") if isinstance(passive, dict) else None
+        if (
+            isinstance(persistence, dict)
+            and persistence.get("status") == "REVERSAL_RISK"
+            and _direction(persistence.get("original_signal")) == reference
+            and _finite(liquidity_score)
+            and reference_sign * float(liquidity_score) <= liquidity_opposition_threshold
+            and "persistence_liquidity" not in persistence_liquidity
+        ):
+            persistence_liquidity["persistence_liquidity"] = {
+                "contract_ticker": row["contract_ticker"],
+                "reference_signal": reference,
+                "proposed_reversal": brti_direction,
+                "actual_outcome": row["actual_outcome"],
+                "seconds_remaining": float(row["seconds_remaining"]),
+                "epoch_ts": epoch,
+                "warning_type": "PERSISTENCE_BRTI_LIQUIDITY",
+                "liquidity_score_aligned_to_checkpoint": reference_sign * float(liquidity_score),
+            }
+
+        if "strict_radar" in strict and "persistence_liquidity" in persistence_liquidity:
+            break
+
+    strict_event = strict.get("strict_radar")
+    persistence_event = persistence_liquidity.get("persistence_liquidity")
+    candidates = [event for event in (strict_event, persistence_event) if event is not None]
+    combined = {}
+    if candidates:
+        # Keep the earliest actionable warning; strict radar wins exact-time ties.
+        combined["combined"] = min(
+            candidates,
+            key=lambda event: (
+                event["epoch_ts"],
+                0 if event["warning_type"] == "STRICT_RADAR_BRTI" else 1,
+            ),
+        )
+    return {
+        "strict_radar": strict,
+        "persistence_liquidity": persistence_liquidity,
+        "combined": combined,
+    }
+
+
+def _research_warning_metrics(warnings: dict[str, dict], contract_truth: dict[str, dict]) -> dict:
+    """Score hypothetical checkpoint reversals without changing any live decision."""
+    actual_reversals = {
+        ticker for ticker, truth in contract_truth.items()
+        if truth["primary_checkpoint_signal"] != truth["actual_outcome"]
+    }
+    true_positives = {
+        ticker for ticker, warning in warnings.items()
+        if warning["proposed_reversal"] == contract_truth[ticker]["actual_outcome"]
+    }
+    false_positives = set(warnings) - true_positives
+    adjusted_correct = sum(
+        (
+            warnings[ticker]["proposed_reversal"]
+            if ticker in warnings
+            else truth["primary_checkpoint_signal"]
+        ) == truth["actual_outcome"]
+        for ticker, truth in contract_truth.items()
+    )
+    baseline_correct = sum(
+        truth["primary_checkpoint_signal"] == truth["actual_outcome"]
+        for truth in contract_truth.values()
+    )
+    return {
+        "eligible_contracts": len(contract_truth),
+        "baseline_correct": baseline_correct,
+        "baseline_accuracy_pct": round(baseline_correct / len(contract_truth) * 100.0, 2)
+        if contract_truth else None,
+        "warnings": len(warnings),
+        "true_positives": len(true_positives),
+        "false_positives": len(false_positives),
+        "precision_pct": round(len(true_positives) / len(warnings) * 100.0, 2)
+        if warnings else None,
+        "actual_checkpoint_to_settlement_reversals": len(actual_reversals),
+        "recall_pct": round(len(true_positives) / len(actual_reversals) * 100.0, 2)
+        if actual_reversals else None,
+        "hypothetical_adjusted_correct": adjusted_correct,
+        "hypothetical_adjusted_accuracy_pct": round(
+            adjusted_correct / len(contract_truth) * 100.0, 2
+        ) if contract_truth else None,
+    }
+
+
 def evaluate_brti_reversal_gate(
     rows: Iterable[dict],
     *,
@@ -225,6 +362,7 @@ def evaluate_brti_reversal_gate(
     contract_close = {}
     contract_truth = {}
     by_contract: dict[str, list[dict]] = {}
+    research_candidates: dict[str, dict[str, dict]] = {}
     for ticker, all_rows in all_by_contract.items():
         checkpoint_pairs = {
             (item["primary_checkpoint_epoch_ts"], item["primary_checkpoint_signal"])
@@ -263,6 +401,9 @@ def evaluate_brti_reversal_gate(
             event = _first_candidate(contract_rows, min_persistence, float(max_gap_seconds))
             if event is not None:
                 events.append(event)
+            research_candidates[ticker] = _research_reversal_warning_candidates(
+                contract_rows, liquidity_opposition_threshold=0.0
+            )
 
     # Split the complete eligible contract population before scoring candidates.
     # Contracts without a reversal candidate remain in the split denominator.
@@ -276,6 +417,30 @@ def evaluate_brti_reversal_gate(
     holdout = [event for event in events if event["contract_ticker"] in holdout_tickers]
     train_truth = {ticker: contract_truth[ticker] for ticker in train_tickers}
     holdout_truth = {ticker: contract_truth[ticker] for ticker in holdout_tickers}
+
+    def warnings_for(tickers: set[str], candidate_type: str) -> dict[str, dict]:
+        return {
+            ticker: candidate_map[candidate_type][candidate_type]
+            for ticker, candidate_map in research_candidates.items()
+            if ticker in tickers and candidate_type in candidate_map
+        }
+
+    research_comparison = {}
+    for split_name, split_tickers, split_truth in (
+        ("train", train_tickers, train_truth),
+        ("holdout", holdout_tickers, holdout_truth),
+    ):
+        research_comparison[split_name] = {
+            "strict_radar_b rti".replace(" ", ""): _research_warning_metrics(
+                warnings_for(split_tickers, "strict_radar"), split_truth
+            ),
+            "persistence_b rti_liquidity".replace(" ", ""): _research_warning_metrics(
+                warnings_for(split_tickers, "persistence_liquidity"), split_truth
+            ),
+            "combined": _research_warning_metrics(
+                warnings_for(split_tickers, "combined"), split_truth
+            ),
+        }
 
     return {
         "evaluation_type": "PERSISTED_VERIFIED_REVERSAL_GATE_REPLAY",
@@ -292,6 +457,8 @@ def evaluate_brti_reversal_gate(
         "holdout_fraction": float(holdout_fraction),
         "min_consecutive_brti_aligned_observations": min_persistence,
         "max_observation_gap_seconds": float(max_gap_seconds),
+        "research_warning_liquidity_opposition_threshold": 0.0,
+        "research_warning_comparison": research_comparison,
         "train": _metrics(train, train_truth),
         "holdout": _metrics(holdout, holdout_truth),
         "events": sorted(events, key=lambda event: (event["epoch_ts"], event["contract_ticker"])),
@@ -302,6 +469,9 @@ def evaluate_brti_reversal_gate(
             "This evaluates persisted snapshots, not raw ticks or unrecorded events.",
             "A suppressed event is a missed reversal when its proposed direction matches verified settlement.",
             "Only verified official Kalshi settlements and the exact persisted PRIMARY_10M checkpoint are eligible.",
+            "The combined research warning is the earliest of strict radar/BRTI confirmation and persistence-risk/BRTI-opposing/passive-liquidity evidence.",
+            "The persistence/liquidity research warning requires passive-liquidity evidence not to support the PRIMARY_10M direction (aligned score <= 0).",
+            "Research warning accuracy is a hypothetical checkpoint reversal, not a live system result or trading return.",
             "This research evaluator does not alter live warnings, forecasts, locks, or execution.",
         ],
     }
