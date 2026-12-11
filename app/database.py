@@ -1872,6 +1872,9 @@ class PredictionLedger:
     def get_engine_observation_backtest_rows(self) -> List[dict]:
         """Load only observations attached to verified, settled official contracts."""
         with self._connection() as conn:
+            # PostgreSQL may default extra_float_digits to 0, rounding DOUBLE PRECISION
+            # values during text conversion. Preserve exact epochs for this research replay.
+            conn.execute("SET LOCAL extra_float_digits = 3")
             rows = conn.execute(
                 """WITH verified_settlements AS (
                        SELECT contract_ticker, actual_outcome, settlement_source,
