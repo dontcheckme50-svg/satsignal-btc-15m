@@ -2066,7 +2066,7 @@ class PredictionLedger:
             numeric["epoch_ts"] <= 0
             or numeric["seconds_remaining"] < 0
             or numeric["strike_price"] <= 0
-            or numeric["close_timestamp"] <= 0
+            or numeric["close_timestamp"] <= numeric["epoch_ts"]
             or not 0.0 <= numeric["provisional_quality"] <= 1.0
             or not 0.0 <= numeric["evidence_quality"] <= 1.0
         ):
