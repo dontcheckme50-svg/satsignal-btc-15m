@@ -77,9 +77,7 @@ def test_raw_radar_sample_rejects_fresh_brti_without_price():
     ledger = PredictionLedger()
     ticker = "KXBTC15M-RAW-RADAR-" + uuid4().hex[:12]
     try:
-        _record_raw_sample(ledger, ticker, 1_796_106_900.0)
-        # The helper supplies a price; call the storage method with a missing
-        # value to verify the official-feed integrity guard.
+        # A fresh official-feed marker without its observed price is invalid.
         ledger.record_radar_leadership_raw_observation(
             contract_ticker=ticker,
             epoch_ts=1_796_106_901.0,
