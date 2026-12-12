@@ -13,6 +13,7 @@ from app.win_radar_backtest import evaluate_settlement_win_radar, evaluate_settl
 from app.engine_observation_backtest import evaluate_engine_observations
 from app.early_direction_persistence_backtest import evaluate_early_direction_persistence
 from app.brti_reversal_gate_backtest import evaluate_brti_reversal_gate
+from app.checkpoint_comparison_backtest import evaluate_checkpoint_comparison
 
 hub = MarketDataHub()
 ledger = PredictionLedger()
@@ -197,6 +198,13 @@ async def get_engine_observation_backtest():
     """Read-only historical scoring of persisted engine observations."""
     rows = await asyncio.to_thread(ledger.get_engine_observation_backtest_rows)
     return evaluate_engine_observations(rows)
+
+@app.get("/api/checkpoints/backtest")
+async def get_checkpoint_comparison_backtest():
+    """Compare immutable checkpoint forecasts on matched KALSHI_VERIFIED cohorts only."""
+    rows = await asyncio.to_thread(ledger.get_checkpoint_comparison_rows)
+    return evaluate_checkpoint_comparison(rows)
+
 
 @app.get("/api/brti-reversal-gate/backtest")
 async def get_brti_reversal_gate_backtest(

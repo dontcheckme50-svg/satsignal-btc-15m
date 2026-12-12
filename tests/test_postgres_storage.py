@@ -284,6 +284,54 @@ def test_postgres_two_minute_settlement_checkpoint_is_immutable_and_kalshi_grade
     assert score["accuracy_pct"] == 0.0
 
 
+def test_postgres_checkpoint_comparison_query_returns_only_verified_official_rows():
+    ticker = f"KXBTC15M-20NOV261214-{uuid.uuid4().int % 100:02d}"
+    ledger = PredictionLedger()
+    common = dict(
+        contract_ticker=ticker,
+        timestamp_iso="2026-11-20 12:00:00 UTC",
+        epoch_ts=1795176000.0,
+        strike_price=90000.0,
+        btc_price_at_pred=90010.0,
+        confidence=75.0,
+        up_prob=0.75,
+        down_prob=0.25,
+        status="LOCKED",
+        rationale="verified checkpoint comparison query test",
+    )
+    for checkpoint_type, seconds, signal in (
+        ("PRIMARY_10M", 600.0, "UP"),
+        ("CONFIRM_7M", 420.0, "DOWN"),
+        ("BACKUP_5M", 300.0, "UP"),
+        ("SETTLEMENT_2M", 120.0, "UP"),
+    ):
+        ledger.record_checkpoint_prediction(
+            **{
+                **common,
+                "checkpoint_type": checkpoint_type,
+                "seconds_remaining": seconds,
+                "signal": signal,
+            }
+        )
+
+    ledger.settle_contract(
+        ticker,
+        settlement_price=90020.0,
+        official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    )
+
+    rows = [
+        row for row in ledger.get_checkpoint_comparison_rows()
+        if row["contract_ticker"] == ticker
+    ]
+    assert {row["checkpoint_type"] for row in rows} == {
+        "PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M", "SETTLEMENT_2M"
+    }
+    assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in rows)
+    assert all(row["actual_outcome"] == "UP" for row in rows)
+
+
 def test_postgres_contract_scoped_locks_are_first_write_wins_under_concurrency():
     from concurrent.futures import ThreadPoolExecutor
 

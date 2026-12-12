@@ -87,6 +87,14 @@ The synthetic price reference is a supplemental shadow observer only. It require
 
 Official KXBTC15M contracts receive an immutable 10-minute primary checkpoint, a separate 7-minute confirmation, and a conditional 5-minute backup when the primary was passed or not confirmed. A confirmed radar reversal is recorded as a separate warning; it does not rewrite the primary checkpoint or the official final lock. Checkpoint records are settled against the verified contract outcome and reported in the dashboard's per-checkpoint scoreboard. WAIT records remain passes/ungraded rather than losses. These records live in the dedicated PostgreSQL checkpoint ledger.
 
+## Verified checkpoint comparison
+
+`GET /api/checkpoints/backtest` compares the immutable 10-minute primary, 7-minute confirmation, conditional 5-minute backup, and 2-minute settlement-evidence checkpoint using only official KXBTC15M records joined to `KALSHI_VERIFIED` outcomes.
+
+The report includes per-checkpoint directional accuracy, WAIT/pass rate, directional coverage, probability Brier score, and sample counts. It also reports a matched core cohort requiring 10m, 7m, and 2m records on the same contracts; a separate four-checkpoint cohort for the conditional 5m backup; and paired 10m/7m/5m-to-2m direction changes showing whether flips corrected or harmed the forecast. WAIT is not counted as a directional loss. The 5m backup cohort is conditional by design and must not be presented as if it covered all contracts.
+
+Only one immutable record per contract/checkpoint is accepted. Proxy-settled records, malformed tickers, unsupported checkpoint types, invalid probabilities, and unverified outcomes are excluded. The report is descriptive historical scoring, not a live accuracy guarantee or authorization to change production logic. Small samples are explicitly labelled limited.
+
 ## Research-only BRTI reversal replay
 
 `GET /api/brti-reversal-gate/backtest` is an offline, read-only diagnostic. It evaluates persisted observations joined to an immutable `PRIMARY_10M` checkpoint and a `KALSHI_VERIFIED` settlement; it is not raw-tick replay and does not feed live predictions, warnings, locks, or execution.

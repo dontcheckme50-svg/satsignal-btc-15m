@@ -904,6 +904,29 @@ class PredictionLedger:
                 result.append(item)
             return result
 
+    def get_checkpoint_comparison_rows(self) -> List[dict]:
+        """Load checkpoint forecasts joined only to verified Kalshi contract outcomes."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT cp.contract_ticker, cp.checkpoint_type, cp.epoch_ts,
+                          cp.seconds_remaining, cp.signal, cp.confidence,
+                          cp.up_prob, cp.down_prob,
+                          s.actual_outcome, s.settlement_source
+                   FROM checkpoint_predictions cp
+                   INNER JOIN verified_contract_settlements s
+                     ON s.contract_ticker = cp.contract_ticker
+                    AND s.settlement_source = 'KALSHI_VERIFIED'
+                   WHERE cp.settled = 1
+                     AND cp.settlement_source = 'KALSHI_VERIFIED'
+                     AND cp.actual_outcome IN ('UP','DOWN')
+                     AND cp.checkpoint_type IN (
+                         'PRIMARY_10M','CONFIRM_7M','BACKUP_5M','SETTLEMENT_2M'
+                     )
+                     AND cp.contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                   ORDER BY cp.epoch_ts ASC, cp.contract_ticker ASC"""
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def record_settlement_win_radar_observation(self, contract_ticker: str, epoch_ts: float,
             seconds_remaining: float, strike_price: float, brti_price: float,
             up_probability: float, down_probability: float, signal: str,
