@@ -168,7 +168,7 @@ class PredictionLedger:
                     id BIGSERIAL PRIMARY KEY,
                     contract_ticker TEXT NOT NULL,
                     checkpoint_type TEXT NOT NULL CHECK (
-                        checkpoint_type IN ('PRIMARY_10M','CONFIRM_7M','BACKUP_5M','REVERSAL_WARNING')
+                        checkpoint_type IN ('PRIMARY_10M','CONFIRM_7M','BACKUP_5M','REVERSAL_WARNING','SETTLEMENT_2M')
                     ),
                     timestamp_iso TEXT NOT NULL,
                     epoch_ts DOUBLE PRECISION NOT NULL,

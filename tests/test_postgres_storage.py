@@ -207,6 +207,83 @@ def test_postgres_verified_settlement_includes_contract_without_directional_lock
     assert rows[0]["actual_outcome"] == "UP"
 
 
+def test_postgres_two_minute_settlement_checkpoint_is_immutable_and_kalshi_graded():
+    ticker = f"KXBTC15M-20NOV261213-{uuid.uuid4().int % 100:02d}"
+    ledger = PredictionLedger()
+    prediction = PredictionRecord(
+        contract_ticker=ticker,
+        timestamp_iso="2026-11-20 12:00:00 UTC",
+        epoch_ts=1795176000.0,
+        strike_price=90000.0,
+        btc_price_at_pred=89990.0,
+        seconds_remaining=120.0,
+        main_signal=Signal.DOWN,
+        early_signal=Signal.DOWN,
+        final_signal=Signal.DOWN,
+        confidence=74.0,
+        up_prob=0.26,
+        down_prob=0.74,
+        regime=MarketRegime.STABLE,
+    )
+    ledger.record_prediction(prediction)
+
+    initial = dict(
+        contract_ticker=ticker,
+        checkpoint_type="SETTLEMENT_2M",
+        timestamp_iso="2026-11-20 12:13:00 UTC",
+        epoch_ts=1795176780.0,
+        strike_price=90000.0,
+        btc_price_at_pred=89990.0,
+        seconds_remaining=120.0,
+        signal="DOWN",
+        confidence=74.0,
+        up_prob=0.26,
+        down_prob=0.74,
+        status="RESEARCH_CAPTURED",
+        rationale="Evidence-qualified two-minute settlement forecast.",
+        payload={
+            "settlement_2m_evidence_v1": {
+                "forecast_source": "FINAL_DECISION_DIRECTIONAL_SIGNAL",
+                "forecast_direction": "DOWN",
+                "kalshi_role": "COMPARISON_ONLY_NOT_A_DIRECTION_INPUT",
+            }
+        },
+    )
+    first = ledger.record_checkpoint_prediction(**initial)
+    second = ledger.record_checkpoint_prediction(**{
+        **initial,
+        "signal": "UP",
+        "confidence": 99.0,
+        "up_prob": 0.99,
+        "down_prob": 0.01,
+    })
+    assert first["signal"] == second["signal"] == "DOWN"
+    assert second["confidence"] == 74.0
+
+    assert ledger.settle_contract(
+        ticker,
+        settlement_price=90010.0,
+        official_result="UP",
+        settlement_source="KALSHI_VERIFIED",
+    ) == 1
+
+    settled = next(
+        row for row in ledger.get_checkpoint_predictions(ticker, limit=10)
+        if row["checkpoint_type"] == "SETTLEMENT_2M"
+    )
+    assert settled["settled"] is True
+    assert settled["actual_outcome"] == "UP"
+    assert settled["won"] is False
+    assert settled["settlement_source"] == "KALSHI_VERIFIED"
+    score = next(
+        row for row in ledger.get_checkpoint_scoreboard()
+        if row["checkpoint_type"] == "SETTLEMENT_2M"
+    )
+    assert score["wins"] == 0
+    assert score["losses"] == 1
+    assert score["accuracy_pct"] == 0.0
+
+
 def test_postgres_contract_scoped_locks_are_first_write_wins_under_concurrency():
     from concurrent.futures import ThreadPoolExecutor
 

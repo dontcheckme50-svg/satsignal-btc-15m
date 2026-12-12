@@ -732,7 +732,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     renderCheckpointShadowPanel(predictions, scoreboard);
     const scoreEl = document.getElementById("checkpoint-scoreboard");
     const recordsEl = document.getElementById("checkpoint-records");
-    const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup", REVERSAL_WARNING:"Reversal Warning"};
+    const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup", REVERSAL_WARNING:"Reversal Warning", SETTLEMENT_2M:"2m Settlement Evidence"};
     const scores = Array.isArray(scoreboard) ? scoreboard : [];
     scoreEl.textContent = scores.length
       ? scores.map(row => {
