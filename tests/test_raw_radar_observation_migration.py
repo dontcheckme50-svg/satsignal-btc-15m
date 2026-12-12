@@ -9,7 +9,7 @@ MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
     / "supabase"
     / "migrations"
-    / "20261212050000_add_raw_radar_observation_ledger.sql"
+    / "20261212220038_add_raw_radar_observation_ledger.sql"
 )
 
 
