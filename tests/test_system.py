@@ -3318,10 +3318,10 @@ def test_confirmed_opposing_radar_reversal_withholds_final_action_without_rewrit
         forecast=forecast,
         inputs_fresh=True,
     )
-    assert baseline.signal in (Signal.UP, Signal.DOWN)
-    assert evidence.signal == forecast.signal == baseline.signal
+    assert baseline.directional_signal in (Signal.UP, Signal.DOWN)
+    assert evidence.signal == forecast.signal == baseline.directional_signal
 
-    opposing_side = Signal.DOWN if baseline.signal == Signal.UP else Signal.UP
+    opposing_side = Signal.DOWN if baseline.directional_signal == Signal.UP else Signal.UP
     confirmed_reversal = RadarLeadershipReport(
         status="READY",
         effective_control=opposing_side,
