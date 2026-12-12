@@ -159,6 +159,91 @@ def test_checkpoint_uses_official_win_radar_when_model_direction_is_wait():
     assert primary["status"] == "LOCKED"
 
 
+def test_two_minute_settlement_checkpoint_uses_only_qualified_satsignal_direction_and_freezes_once():
+    orchestrator = _orchestrator()
+    contract = _contract(120.0)
+    final = FakeFinal(Signal.WAIT, directional_signal=Signal.UP)
+    final.confidence = 74.0
+    final.up_probability = 0.74
+    final.down_probability = 0.26
+    radar = _radar()
+    radar.kalshi_market_status = "READY"
+    radar.kalshi_market_signal = Signal.DOWN
+    radar.kalshi_yes_probability = 0.30
+    radar.kalshi_quote_spread = 0.04
+    radar.model_dump = lambda: {
+        "effective_control": "WAIT",
+        "reversal_confirmed": False,
+        "kalshi_market_status": "READY",
+        "kalshi_market_signal": "DOWN",
+        "kalshi_yes_probability": 0.30,
+        "kalshi_quote_spread": 0.04,
+    }
+    context = {
+        "official_brti": {"price": 89990.0, "age_seconds": 0.5, "strike": 90000.0},
+        "external_market_comparison": {
+            "role": "INFORMATIONAL_ONLY",
+            "signal": "DOWN",
+            "yes_probability": 0.30,
+        },
+    }
+
+    orchestrator._update_checkpoint_lifecycle(
+        contract, final, radar, _evidence(), 1780.0, True,
+        settlement_evidence_context=context,
+    )
+
+    row = orchestrator.ledger.rows[(contract.ticker, "SETTLEMENT_2M")]
+    capture = row["payload"]["settlement_2m_evidence_v1"]
+    assert row["signal"] == "UP"
+    assert row["status"] == "RESEARCH_CAPTURED"
+    assert row["confidence"] == 74.0
+    assert row["up_prob"] == 0.74
+    assert row["down_prob"] == 0.26
+    assert capture["forecast_source"] == "FINAL_DECISION_DIRECTIONAL_SIGNAL"
+    assert capture["forecast_direction"] == "UP"
+    assert capture["actionability_signal"] == "WAIT"
+    assert capture["kalshi_role"] == "COMPARISON_ONLY_NOT_A_DIRECTION_INPUT"
+    assert capture["evidence_context"]["external_market_comparison"]["signal"] == "DOWN"
+
+    later_opposite = FakeFinal(Signal.DOWN, directional_signal=Signal.DOWN)
+    later_opposite.confidence = 91.0
+    later_opposite.up_probability = 0.09
+    later_opposite.down_probability = 0.91
+    orchestrator._update_checkpoint_lifecycle(
+        contract.model_copy(update={"seconds_remaining": 110.0}),
+        later_opposite, radar, _evidence(), 1790.0, True,
+        settlement_evidence_context={"external_market_comparison": {"signal": "UP"}},
+    )
+
+    frozen = orchestrator.ledger.rows[(contract.ticker, "SETTLEMENT_2M")]
+    assert frozen["signal"] == "UP"
+    assert frozen["confidence"] == 74.0
+    assert frozen["payload"]["settlement_2m_evidence_v1"]["forecast_direction"] == "UP"
+
+
+def test_two_minute_checkpoint_records_wait_when_evidence_gate_is_not_qualified():
+    orchestrator = _orchestrator()
+    contract = _contract(90.0)
+    final = FakeFinal(Signal.WAIT, directional_signal=Signal.WAIT)
+    final.confidence = 50.0
+    final.up_probability = 0.50
+    final.down_probability = 0.50
+
+    orchestrator._update_checkpoint_lifecycle(
+        contract, final, _radar(), _evidence(), 1810.0, True,
+        settlement_evidence_context={"input_health": {"official_brti_fresh": True}},
+    )
+
+    row = orchestrator.ledger.rows[(contract.ticker, "SETTLEMENT_2M")]
+    capture = row["payload"]["settlement_2m_evidence_v1"]
+    assert row["signal"] == "WAIT"
+    assert row["status"] == "RESEARCH_PASS"
+    assert capture["forecast_direction"] == "WAIT"
+    assert capture["late_capture"] is True
+    assert capture["capture_target_seconds"] == 120.0
+
+
 def test_actionability_interlock_preserves_early_direction_and_probabilities():
     final = FinalDecisionReport(
         signal=Signal.UP,

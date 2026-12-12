@@ -3231,3 +3231,44 @@ def test_dashboard_exposes_checkpoint_shadow_guard_panel():
     assert "shadow_accuracy_pct" in DASHBOARD_HTML
     assert "shadow_pending" in DASHBOARD_HTML
     assert "canonical Kalshi contracts" in DASHBOARD_HTML
+
+def test_dashboard_exposes_verified_checkpoint_comparison_panel():
+    from app.main import DASHBOARD_HTML
+
+    assert "Verified Kalshi Outcome Comparison" in DASHBOARD_HTML
+    assert 'id="checkpoint-comparison-summary"' in DASHBOARD_HTML
+    assert 'id="checkpoint-comparison-status"' in DASHBOARD_HTML
+    assert 'id="checkpoint-comparison-body"' in DASHBOARD_HTML
+    assert 'id="checkpoint-comparison-transitions"' in DASHBOARD_HTML
+    assert 'href="/api/checkpoints/backtest"' in DASHBOARD_HTML
+    assert 'fetch("/api/checkpoints/backtest", {cache:"no-store"})' in DASHBOARD_HTML
+    assert "scheduleNoOverlap(fetchCheckpointComparison, 60000)" in DASHBOARD_HTML
+    assert "checkpointComparisonInFlight" in DASHBOARD_HTML
+    assert "matched_core_on_time_2m_cohort" in DASHBOARD_HTML
+    assert "matched_conditional_backup_cohort" in DASHBOARD_HTML
+    assert "flips_corrected_earlier_wrong_to_later_right" in DASHBOARD_HTML
+    assert "flips_harmed_earlier_right_to_later_wrong" in DASHBOARD_HTML
+    assert "proxy or unverified outcomes are excluded" in DASHBOARD_HTML
+    assert "historical research only and never controls live predictions" in DASHBOARD_HTML
+
+
+def test_checkpoint_comparison_endpoint_reports_empty_verified_cohort(monkeypatch):
+    from app import main
+
+    calls = []
+
+    def empty_rows():
+        calls.append("read")
+        return []
+
+    monkeypatch.setattr(main.ledger, "get_checkpoint_comparison_rows", empty_rows)
+    response = TestClient(main.app).get("/api/checkpoints/backtest")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "NO_VERIFIED_CHECKPOINT_DATA"
+    assert payload["settlement_source"] == "KALSHI_VERIFIED"
+    assert payload["accepted_verified_records"] == 0
+    assert payload["matched_core_cohort"]["matched_contracts"] == 0
+    assert payload["available_checkpoint_metrics"]["SETTLEMENT_2M"]["directional_accuracy_pct"] is None
+    assert calls == ["read"]

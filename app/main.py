@@ -13,6 +13,7 @@ from app.win_radar_backtest import evaluate_settlement_win_radar, evaluate_settl
 from app.engine_observation_backtest import evaluate_engine_observations
 from app.early_direction_persistence_backtest import evaluate_early_direction_persistence
 from app.brti_reversal_gate_backtest import evaluate_brti_reversal_gate
+from app.checkpoint_comparison_backtest import evaluate_checkpoint_comparison
 
 hub = MarketDataHub()
 ledger = PredictionLedger()
@@ -197,6 +198,13 @@ async def get_engine_observation_backtest():
     """Read-only historical scoring of persisted engine observations."""
     rows = await asyncio.to_thread(ledger.get_engine_observation_backtest_rows)
     return evaluate_engine_observations(rows)
+
+@app.get("/api/checkpoints/backtest")
+async def get_checkpoint_comparison_backtest():
+    """Compare immutable checkpoint forecasts on matched KALSHI_VERIFIED cohorts only."""
+    rows = await asyncio.to_thread(ledger.get_checkpoint_comparison_rows)
+    return evaluate_checkpoint_comparison(rows)
+
 
 @app.get("/api/brti-reversal-gate/backtest")
 async def get_brti_reversal_gate_backtest(
@@ -431,7 +439,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Strike Source</span><span id="strike-src">--</span></div>
       <div class="kv"><span>Kalshi YES bid / ask</span><span id="kalshi-yes-quotes">--</span></div>
       <div class="kv"><span>Kalshi implied UP probability</span><span id="kalshi-up-prob">--</span></div>
-      <div class="kv"><span>Kalshi vs Engine F</span><span id="kalshi-vs-forecast">--</span></div>
+      <div class="kv"><span>Kalshi vs SATSIGNAL forecast (comparison only)</span><span id="kalshi-vs-forecast">--</span></div>
       <div class="kv"><span>Spot distance vs strike</span><span id="strike-dist">--</span></div>
       <div class="kv"><span>Official BRTI distance vs strike</span><span id="brti-strike-dist">UNAVAILABLE</span></div>
       <div class="kv"><span>Market Regime</span><span id="regime-val">--</span></div>
@@ -499,6 +507,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale">These research checkpoints are recorded separately from the official immutable prediction lock. A 5-minute backup is recorded only when the primary was passed or not confirmed.</div>
       <div id="checkpoint-scoreboard" class="kv">Waiting for checkpoint records.</div>
       <div id="checkpoint-records" class="rationale">No checkpoint recorded for this contract yet.</div>
+      <div class="divider"></div>
+      <h4>Verified Kalshi Outcome Comparison</h4>
+      <div id="checkpoint-comparison-summary" class="rationale">Loading matched-cohort settlement results...</div>
+      <div id="checkpoint-comparison-status" class="rationale">Waiting for first refresh.</div>
+      <div class="table-wrap" style="margin-top:10px;">
+        <table>
+          <thead><tr><th>Cohort</th><th>Checkpoint</th><th>Contracts</th><th>UP/DOWN Calls</th><th>Wins / Losses</th><th>Accuracy</th><th>Coverage</th><th>WAIT Passes</th></tr></thead>
+          <tbody id="checkpoint-comparison-body"><tr><td colspan="8">Loading verified settlement comparison...</td></tr></tbody>
+        </table>
+      </div>
+      <div id="checkpoint-comparison-transitions" class="rationale"></div>
+      <div class="rationale">Only official KXBTC15M records with KALSHI_VERIFIED settlements count. WAIT is a pass, not a loss. Small samples are limited evidence; this panel is historical research only and never controls live predictions. <a class="api-link" href="/api/checkpoints/backtest" target="_blank" rel="noopener">Raw comparison JSON</a>.</div>
     </div>
     <div class="card" id="checkpoint-shadow-guard">
       <h3>SHADOW GUARD <span id="shadow-guard-status" class="badge sig-WAIT">WAITING</span></h3>
@@ -547,13 +567,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="ar-rationale">Waiting for aligned 15-second aggressor-flow and price-response history.</div>
       <div class="rationale">Hypothesis snapshots vs verified Kalshi settlement: <span id="ar-scored">Awaiting settlements</span></div>
       <div class="rationale">Confirmed reversal snapshots vs verified Kalshi settlement: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
-      <div class="rationale">Radar control uses actual trades and observed price response; order-book imbalance alone cannot trigger a reversal. Kalshi YES probability is shown separately and only a fresh, valid, decisive quote can veto a conflicting UP/DOWN verdict. Cross-venue flow uses each fresh venue's normalized 15-second delta as one vote; it never adds raw venue volumes. Provisional leadership, wide spreads, neutral quotes, and weak venue agreement cannot create a direction. Radar never overrides official BRTI, feed-health, or final-settlement safeguards.</div>
+      <div class="rationale">SATSIGNAL direction is decided from its own validated evidence: official BRTI vs strike, time remaining, volatility, trade flow, price response, structure, absorption and independent venue evidence. Kalshi YES/NO odds are displayed only as an external comparison; they cannot choose, veto, or rewrite SATSIGNAL's direction. Agreement is confirmation; disagreement is a warning to review, not a command to follow Kalshi. Provisional leadership, stale feeds, and incomplete evidence cannot create a direction. Official BRTI, feed-health, and settlement safeguards remain in force.</div>
       <div class="kv"><span>Dominant aggressor</span><span id="radar-aggressor">WAIT</span></div>
       <div class="kv"><span>Developing leader (early read)</span><span id="radar-developing-leader">WAIT</span></div>
       <div class="kv"><span>Leadership state / early quality</span><span id="radar-leadership-state">NO CLEAR LEADER</span></div>
       <div class="kv"><span>Confirmed market control</span><span id="radar-control">WAIT</span></div>
       <div class="kv"><span>Kalshi implied UP (YES) probability</span><span id="radar-kalshi-prob">--</span></div>
-      <div class="kv"><span>Kalshi market read / quote spread</span><span id="radar-kalshi-read">--</span></div>
+      <div class="kv"><span>Kalshi market read (comparison only)</span><span id="radar-kalshi-read">--</span></div>
       <div class="kv"><span>Cross-venue 15s flow consensus</span><span id="radar-cross-venue">WAIT</span></div>
       <div class="kv"><span>Fresh venues / median delta ratio</span><span id="radar-cross-venue-quality">--</span></div>
       <div class="kv"><span>UP / DOWN control score</span><span id="radar-control-scores">--</span></div>
@@ -732,7 +752,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     renderCheckpointShadowPanel(predictions, scoreboard);
     const scoreEl = document.getElementById("checkpoint-scoreboard");
     const recordsEl = document.getElementById("checkpoint-records");
-    const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup", REVERSAL_WARNING:"Reversal Warning"};
+    const labels = {PRIMARY_10M:"10m Primary", CONFIRM_7M:"7m Confirmation", BACKUP_5M:"5m Backup", REVERSAL_WARNING:"Reversal Warning", SETTLEMENT_2M:"2m Settlement Evidence"};
     const scores = Array.isArray(scoreboard) ? scoreboard : [];
     scoreEl.textContent = scores.length
       ? scores.map(row => {
@@ -758,6 +778,88 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }).join("\\n")
       : "No checkpoint recorded for this contract yet.";
   }
+  function renderCheckpointComparison(data) {
+    const summaryEl = document.getElementById("checkpoint-comparison-summary");
+    const statusEl = document.getElementById("checkpoint-comparison-status");
+    const bodyEl = document.getElementById("checkpoint-comparison-body");
+    const transitionsEl = document.getElementById("checkpoint-comparison-transitions");
+    const core = data?.matched_core_cohort || {};
+    const onTime = data?.matched_core_on_time_2m_cohort || {};
+    const backup = data?.matched_conditional_backup_cohort || {};
+    const accepted = Number(data?.accepted_verified_records || 0);
+    const count = (value) => Number.isFinite(Number(value)) ? String(Number(value)) : "0";
+    const pct = (value) => value == null || !Number.isFinite(Number(value))
+      ? "--" : Number(value).toFixed(1) + "%";
+    const metricRows = [
+      ["Core matched", "10m Primary", core.metrics?.PRIMARY_10M],
+      ["Core matched", "7m Confirmation", core.metrics?.CONFIRM_7M],
+      ["Core matched", "2m Settlement", core.metrics?.SETTLEMENT_2M],
+      ["On-time 2m matched", "10m Primary", onTime.metrics?.PRIMARY_10M],
+      ["On-time 2m matched", "7m Confirmation", onTime.metrics?.CONFIRM_7M],
+      ["On-time 2m matched", "2m Settlement", onTime.metrics?.SETTLEMENT_2M],
+      ["Conditional 4-checkpoint matched", "5m Backup", backup.metrics?.BACKUP_5M],
+      ["Conditional 4-checkpoint matched", "2m Settlement", backup.metrics?.SETTLEMENT_2M]
+    ];
+    bodyEl.innerHTML = metricRows.map(([cohortLabel, checkpointLabel, metric]) => {
+      const row = metric || {};
+      return "<tr><td>" + cohortLabel + "</td><td>" + checkpointLabel + "</td>"
+        + "<td>" + count(row.contracts) + "</td>"
+        + "<td>" + count(row.directional_calls) + "</td>"
+        + "<td>" + count(row.wins) + " / " + count(row.losses) + "</td>"
+        + "<td>" + pct(row.directional_accuracy_pct) + "</td>"
+        + "<td>" + pct(row.directional_coverage_pct) + "</td>"
+        + "<td>" + count(row.passes) + "</td></tr>";
+    }).join("");
+    if (accepted === 0 || data?.status === "NO_VERIFIED_CHECKPOINT_DATA") {
+      summaryEl.textContent = "No verified official KXBTC15M checkpoint settlements are available yet. Accuracy remains unavailable; proxy or unverified outcomes are excluded.";
+    } else {
+      summaryEl.textContent = "Accepted " + accepted + " verified checkpoint records · core matched contracts: "
+        + count(core.matched_contracts) + " · strict on-time 2m matched contracts: "
+        + count(onTime.matched_contracts) + " · conditional four-checkpoint contracts: "
+        + count(backup.matched_contracts);
+    }
+    statusEl.textContent = "Last successful refresh: " + new Date().toLocaleTimeString()
+      + " · sample results remain descriptive until enough verified contracts accumulate.";
+    const transitions = data?.paired_direction_transitions || {};
+    const onTimeTransitions = data?.on_time_2m_paired_direction_transitions || {};
+    const transitionLine = (label, row) => {
+      if (!row) return label + ": unavailable";
+      return label + ": " + count(row.paired_contracts) + " paired · accuracy "
+        + pct(row.earlier_accuracy_on_same_directional_pairs_pct) + " → "
+        + pct(row.later_accuracy_on_same_directional_pairs_pct) + " · flips "
+        + count(row.direction_flips) + " (corrected " + count(row.flips_corrected_earlier_wrong_to_later_right)
+        + " / harmed " + count(row.flips_harmed_earlier_right_to_later_wrong) + ") · later WAIT "
+        + count(row.later_waits);
+    };
+    transitionsEl.textContent = [
+      "All matched contracts — " + transitionLine("10m → 2m", transitions["10m_to_2m"]),
+      transitionLine("7m → 2m", transitions["7m_to_2m"]),
+      transitionLine("Conditional 5m → 2m", transitions["5m_backup_to_2m"]),
+      "Strict on-time 2m subset — " + transitionLine("10m → 2m", onTimeTransitions["10m_to_2m"]),
+      transitionLine("7m → 2m", onTimeTransitions["7m_to_2m"])
+    ].join("\n");
+  }
+
+  let checkpointComparisonInFlight = false;
+  async function fetchCheckpointComparison() {
+    if (checkpointComparisonInFlight) return;
+    checkpointComparisonInFlight = true;
+    try {
+      const response = await fetch("/api/checkpoints/backtest", {cache:"no-store"});
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      renderCheckpointComparison(await response.json());
+    } catch (error) {
+      document.getElementById("checkpoint-comparison-status").textContent =
+        "Refresh failed; the last successful comparison is retained. Check the read-only backtest endpoint.";
+      const summaryEl = document.getElementById("checkpoint-comparison-summary");
+      if (summaryEl.textContent.startsWith("Loading")) {
+        summaryEl.textContent = "Verified checkpoint comparison is temporarily unavailable. No live prediction or research record was changed.";
+      }
+    } finally {
+      checkpointComparisonInFlight = false;
+    }
+  }
+
   function updateUI(d) {
     if (!d || !d.contract) return;
     renderCheckpointPanel(d.checkpoint_predictions, d.checkpoint_scoreboard);
@@ -1322,6 +1424,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   scheduleNoOverlap(fetchOrchestratorHealth, 10000);
   scheduleNoOverlap(fetchStorageHealth, 30000);
   scheduleNoOverlap(fetchAbsorptionReversalStats, 30000);
+  scheduleNoOverlap(fetchCheckpointComparison, 60000);
 </script>
 </body>
 </html>"""

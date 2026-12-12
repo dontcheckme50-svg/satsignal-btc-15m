@@ -168,7 +168,7 @@ class PredictionLedger:
                     id BIGSERIAL PRIMARY KEY,
                     contract_ticker TEXT NOT NULL,
                     checkpoint_type TEXT NOT NULL CHECK (
-                        checkpoint_type IN ('PRIMARY_10M','CONFIRM_7M','BACKUP_5M','REVERSAL_WARNING')
+                        checkpoint_type IN ('PRIMARY_10M','CONFIRM_7M','BACKUP_5M','REVERSAL_WARNING','SETTLEMENT_2M')
                     ),
                     timestamp_iso TEXT NOT NULL,
                     epoch_ts DOUBLE PRECISION NOT NULL,
@@ -730,7 +730,7 @@ class PredictionLedger:
         rationale: str = "",
         payload: Optional[dict] = None,
     ) -> dict:
-        allowed_types = {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M", "REVERSAL_WARNING"}
+        allowed_types = {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M", "REVERSAL_WARNING", "SETTLEMENT_2M"}
         if not contract_ticker.startswith("KXBTC15M"):
             raise ValueError("Checkpoint records require an official KXBTC15M contract ticker")
         if checkpoint_type not in allowed_types:
@@ -903,6 +903,29 @@ class PredictionLedger:
                     item[key] = int(item[key] or 0)
                 result.append(item)
             return result
+
+    def get_checkpoint_comparison_rows(self) -> List[dict]:
+        """Load checkpoint forecasts joined only to verified Kalshi contract outcomes."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT cp.contract_ticker, cp.checkpoint_type, cp.epoch_ts,
+                          cp.seconds_remaining, cp.signal, cp.confidence,
+                          cp.up_prob, cp.down_prob, cp.payload_json,
+                          s.actual_outcome, s.settlement_source
+                   FROM checkpoint_predictions cp
+                   INNER JOIN verified_contract_settlements s
+                     ON s.contract_ticker = cp.contract_ticker
+                    AND s.settlement_source = 'KALSHI_VERIFIED'
+                   WHERE cp.settled = 1
+                     AND cp.settlement_source = 'KALSHI_VERIFIED'
+                     AND cp.actual_outcome IN ('UP','DOWN')
+                     AND cp.checkpoint_type IN (
+                         'PRIMARY_10M','CONFIRM_7M','BACKUP_5M','SETTLEMENT_2M'
+                     )
+                     AND cp.contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                   ORDER BY cp.epoch_ts ASC, cp.contract_ticker ASC"""
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def record_settlement_win_radar_observation(self, contract_ticker: str, epoch_ts: float,
             seconds_remaining: float, strike_price: float, brti_price: float,

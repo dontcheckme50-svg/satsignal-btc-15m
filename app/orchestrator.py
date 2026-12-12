@@ -207,8 +207,9 @@ class PredictorOrchestrator:
         record_to_db: bool,
         settlement_win_radar=None,
         market_direction_shadow=None,
+        settlement_evidence_context: Optional[dict] = None,
     ) -> None:
-        """Persist immutable 10m, 7m, and 5m forecast checkpoints separately from trade actionability."""
+        """Persist immutable scheduled forecasts and the research-only 2m settlement evidence snapshot."""
         if (
             not record_to_db
             or not contract.is_official_kalshi
@@ -262,7 +263,12 @@ class PredictorOrchestrator:
             capture_target_seconds: Optional[float] = None,
             late_capture: bool = False,
         ) -> None:
-            forecast_confidence, forecast_up_prob, forecast_down_prob = forecast_metrics()
+            if checkpoint_type == "SETTLEMENT_2M":
+                forecast_confidence = float(final.confidence)
+                forecast_up_prob = float(final.up_probability)
+                forecast_down_prob = float(final.down_probability)
+            else:
+                forecast_confidence, forecast_up_prob, forecast_down_prob = forecast_metrics()
             evidence_payload = evidence.model_dump()
             radar_payload = radar_leadership.model_dump()
             payload = {
@@ -272,6 +278,21 @@ class PredictorOrchestrator:
                 "evidence": evidence_payload,
                 "radar_leadership": radar_payload,
             }
+            if checkpoint_type == "SETTLEMENT_2M":
+                payload["settlement_2m_evidence_v1"] = {
+                    "policy_id": "SETTLEMENT_2M_EVIDENCE_ONLY_V1",
+                    "forecast_direction": signal.value,
+                    "forecast_source": "FINAL_DECISION_DIRECTIONAL_SIGNAL",
+                    "actionability_signal": final.signal.value,
+                    "model_confidence": float(final.confidence),
+                    "up_probability": float(final.up_probability),
+                    "down_probability": float(final.down_probability),
+                    "capture_target_seconds": capture_target_seconds,
+                    "captured_seconds_remaining": round(remaining, 1),
+                    "late_capture": late_capture,
+                    "kalshi_role": "COMPARISON_ONLY_NOT_A_DIRECTION_INPUT",
+                    "evidence_context": settlement_evidence_context or {},
+                }
             if market_direction_shadow is not None:
                 payload["market_direction_shadow_v1"] = {
                     "status": market_direction_shadow.status,
@@ -391,6 +412,41 @@ class PredictorOrchestrator:
                     late_capture=late,
                 )
                 backup = records.get("BACKUP_5M")
+
+        # First qualifying evaluation at or below 120 seconds captures one
+        # immutable, research-only settlement forecast. It uses the qualified
+        # evidence-derived directional_signal, never the trade-action signal
+        # and never Kalshi YES/NO market sentiment.
+        settlement_2m = records.get("SETTLEMENT_2M")
+        if (
+            settlement_2m is None
+            and remaining <= 120.0
+            and remaining > settings.final_lockout_seconds
+        ):
+            settlement_signal = getattr(final, "directional_signal", Signal.WAIT)
+            if settlement_signal not in (Signal.UP, Signal.DOWN):
+                settlement_signal = Signal.WAIT
+            late = remaining < 105.0
+            status = (
+                "RESEARCH_CAPTURED"
+                if settlement_signal in (Signal.UP, Signal.DOWN)
+                else "RESEARCH_PASS"
+            )
+            persist(
+                "SETTLEMENT_2M",
+                settlement_signal,
+                status,
+                (
+                    f"Two-minute settlement evidence captured with {remaining:.1f}s remaining. "
+                    "Direction comes only from SATSIGNAL's qualified evidence-derived "
+                    "directional forecast; trade actionability is stored separately. "
+                    "Kalshi YES/NO odds are comparison-only and cannot choose or veto this side. "
+                    f"{final.rationale}"
+                ),
+                capture_target_seconds=120.0,
+                late_capture=late,
+            )
+            settlement_2m = records.get("SETTLEMENT_2M")
 
         primary = records.get("PRIMARY_10M")
         backup = records.get("BACKUP_5M")
@@ -785,9 +841,10 @@ class PredictorOrchestrator:
         )
         official_brti_price = market_state["official_brti_price"] if brti_is_fresh else None
 
-        # A directional verdict requires the complete evidence contract:
-        # fresh spot, matching live book, fresh official Kalshi market, and
-        # fresh official CF Benchmarks BRTI. Binance/synthetic venues cannot
+        # A directional verdict requires the complete data-integrity contract:
+        # fresh spot, matching live book, fresh official Kalshi contract metadata,
+        # and fresh official CF Benchmarks BRTI. Kalshi YES/NO odds do not select
+        # the forecast direction. Binance/synthetic venues cannot
         # substitute for missing official benchmark data.
         # Research may continue from fresh spot/tape and a still-active,
         # previously verified official contract identity. A stale Kalshi quote
@@ -1136,6 +1193,54 @@ class PredictorOrchestrator:
                 new_contract, final, radar_leadership, ev, ts, record_to_db,
                 settlement_win_radar=settlement_win_radar,
                 market_direction_shadow=market_direction_shadow,
+                settlement_evidence_context={
+                    "weakness": weakness.model_dump(),
+                    "regime": regime.model_dump(),
+                    "early": early.model_dump(),
+                    "forecast_engine": forecast_model.model_dump(),
+                    "structure_hold": structure_hold.model_dump(),
+                    "settlement_win_radar": settlement_win_radar.model_dump(),
+                    "settlement_win_radar_intelligence": settlement_win_radar_intelligence.model_dump(),
+                    "absorption_reversal": absorption_reversal.model_dump(),
+                    "market_direction_shadow_v1": (
+                        {
+                            "status": market_direction_shadow.status,
+                            "signal": market_direction_shadow.signal.value,
+                            "score": market_direction_shadow.score,
+                            "strength": market_direction_shadow.strength,
+                            "evidence_quality": market_direction_shadow.evidence_quality,
+                            "contributing_families": list(market_direction_shadow.contributing_families),
+                            "rationale": market_direction_shadow.rationale,
+                            "shadow_only": True,
+                        }
+                        if market_direction_shadow is not None else None
+                    ),
+                    "multi_exchange_reference": multi_reference,
+                    "input_health": {
+                        "spot_age_seconds": spot_age,
+                        "book_age_seconds": book_age,
+                        "book_source_matches_spot": book_source_matches,
+                        "official_contract_age_seconds": kalshi_age,
+                        "official_contract_fresh": official_contract_fresh,
+                        "official_brti_age_seconds": brti_age,
+                        "official_brti_fresh": brti_is_fresh,
+                        "research_inputs_fresh": research_inputs_fresh,
+                        "engine_inputs_fresh": engine_inputs_fresh,
+                        "volatility_history_sufficient": ev.volatility_history_sufficient,
+                        "feed_degraded": weakness.feed_degraded,
+                    },
+                    "feed_statuses": [
+                        feed.model_dump() for feed in self.hub.get_feed_statuses()
+                    ],
+                    "external_market_comparison": {
+                        "source": "KALSHI_YES_NO_QUOTE",
+                        "role": "INFORMATIONAL_ONLY",
+                        "status": radar_leadership.kalshi_market_status,
+                        "signal": radar_leadership.kalshi_market_signal.value,
+                        "yes_probability": radar_leadership.kalshi_yes_probability,
+                        "quote_spread": radar_leadership.kalshi_quote_spread,
+                    },
+                },
             )
             self.last_checkpoint_error = None
         except Exception as exc:
