@@ -3312,15 +3312,28 @@ def test_confirmed_opposing_radar_reversal_withholds_final_action_without_rewrit
         evidence, weakness, contract, inputs_fresh=True
     )
     engine = FinalDecisionEngine()
+    initial = engine.decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+    assert initial.directional_signal in (Signal.UP, Signal.DOWN)
+
+    # Isolate the arbitration contract: both core engines have a directional
+    # vote, and the confirmed radar reversal is deliberately set opposite.
+    core_direction = initial.directional_signal
+    evidence = evidence.copy(update={"signal": core_direction})
+    forecast = forecast.copy(update={"signal": core_direction})
     baseline = engine.decide(
         evidence, weakness, regime, early, contract,
         {"evidence": 1.0, "early": 1.0},
         forecast=forecast,
         inputs_fresh=True,
     )
-    assert baseline.directional_signal in (Signal.UP, Signal.DOWN)
+    assert baseline.signal == core_direction
 
-    opposing_side = Signal.DOWN if baseline.directional_signal == Signal.UP else Signal.UP
+    opposing_side = Signal.DOWN if core_direction == Signal.UP else Signal.UP
     confirmed_reversal = RadarLeadershipReport(
         status="READY",
         effective_control=opposing_side,
@@ -3340,8 +3353,7 @@ def test_confirmed_opposing_radar_reversal_withholds_final_action_without_rewrit
     # Confirmed opposite radar control must withhold the actionable verdict.
     assert guarded.signal == Signal.WAIT
     assert guarded.agreement_status == "CONTROL_CONFLICT"
-    # It must not rewrite the independent BRTI/evidence probability or
-    # falsely report the old direction as an actionable signal.
+    # The veto must not rewrite the independent probability calculation.
     assert guarded.up_probability == baseline.up_probability
     assert guarded.down_probability == baseline.down_probability
     assert guarded.directional_signal == baseline.directional_signal
