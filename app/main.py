@@ -862,6 +862,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   function updateUI(d) {
     if (!d || !d.contract) return;
+    lastStateReceivedPerfMs = performance.now();
     renderCheckpointPanel(d.checkpoint_predictions, d.checkpoint_scoreboard);
     document.getElementById("server-time").textContent = d.server_time_iso;
     contractCloseEpochMs = Number(d.contract.close_timestamp) * 1000;
