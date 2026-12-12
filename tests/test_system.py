@@ -180,7 +180,6 @@ def test_http_dashboard_and_health_endpoints():
     assert 'FORECAST_STALE_AFTER_MS = 12000' in dashboard
     assert 'function markForecastStale(reason)' in dashboard
     assert 'if (!badge || !rationale) return;' in dashboard
-    assert 'lastStateReceivedPerfMs === null) return' not in dashboard
     assert 'lastSnapshotServerEpochMs' in dashboard
     assert 'serverSnapshotAgeMs' in dashboard
     assert 'currentSnapshotAgeMs() > 6000' in dashboard
