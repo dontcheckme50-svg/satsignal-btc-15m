@@ -862,6 +862,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   function updateUI(d) {
     if (!d || !d.contract) return;
+    lastStateReceivedPerfMs = performance.now();
+    const snapshotEpochMs = Date.parse(d.server_time_iso || "");
+    lastSnapshotServerEpochMs = Number.isFinite(snapshotEpochMs) ? snapshotEpochMs : null;
     renderCheckpointPanel(d.checkpoint_predictions, d.checkpoint_scoreboard);
     document.getElementById("server-time").textContent = d.server_time_iso;
     contractCloseEpochMs = Number(d.contract.close_timestamp) * 1000;
@@ -1236,7 +1239,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const marketEl = document.getElementById("market-health");
     try {
       const res = await fetch("/api/orchestrator/health", {cache:"no-store"});
-      if (!res.ok) throw new Error("Health endpoint unavailable");
+      if (!res.ok) throw new Error("Health endpoint returned HTTP " + res.status);
       const h = await res.json();
       systemEl.textContent = h.health || "UNKNOWN";
       systemEl.style.color = h.health === "HEALTHY" ? "var(--up)" : (h.health === "DEGRADED" || h.health === "STOPPED" ? "var(--down)" : "var(--wait)");
@@ -1250,9 +1253,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         guardStatus === "DEGRADED" ? "var(--down)" :
         (guardStatus === "HEALTHY" && h.market_data_health === "READY" ? "var(--up)" : "var(--wait)");
     } catch(e) {
+      const detail = e && e.message ? e.message : "unknown health request error";
       systemEl.textContent = "UNAVAILABLE";
       systemEl.style.color = "var(--down)";
-      marketEl.textContent = "Health check not responding";
+      marketEl.textContent = "Health check failed · " + detail;
       marketEl.style.color = "var(--wait)";
     }
   }
@@ -1306,12 +1310,41 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   let wsReconnectTimer = null;
   let statePollTimer = null;
   let statePollInFlight = false;
+  let lastStateReceivedPerfMs = null;
+  let lastSnapshotServerEpochMs = null;
+  const FORECAST_STALE_AFTER_MS = 12000;
 
   function setStreamStatus(label, color) {
     const wsEl = document.getElementById("ws-status");
     if (!wsEl) return;
     wsEl.textContent = label;
     wsEl.style.color = color;
+  }
+
+  function currentSnapshotAgeMs() {
+    if (lastStateReceivedPerfMs === null) return Number.POSITIVE_INFINITY;
+    const transportAgeMs = performance.now() - lastStateReceivedPerfMs;
+    const serverSnapshotAgeMs = lastSnapshotServerEpochMs === null
+      ? 0 : Math.max(0, estimatedServerNowMs() - lastSnapshotServerEpochMs);
+    return Math.max(transportAgeMs, serverSnapshotAgeMs);
+  }
+
+  function markForecastStale(reason) {
+    const badge = document.getElementById("final-badge");
+    const rationale = document.getElementById("final-rationale");
+    if (!badge || !rationale) return;
+    // No snapshot received yet is itself a stale/unavailable forecast.
+    const ageMs = currentSnapshotAgeMs();
+    if (ageMs < FORECAST_STALE_AFTER_MS) return;
+    badge.textContent = "STALE";
+    badge.className = "badge sig-WAIT";
+    document.getElementById("final-conf").textContent = "STALE";
+    document.getElementById("up-prob").textContent = "STALE";
+    document.getElementById("down-prob").textContent = "STALE";
+    document.getElementById("up-bar").style.width = "0%";
+    document.getElementById("down-bar").style.width = "0%";
+    document.getElementById("directional-signal").textContent = "Forecast unavailable · waiting for fresh server evidence";
+    rationale.textContent = "STALE FORECAST — " + reason + ". Previous probabilities are hidden until a fresh state snapshot arrives.";
   }
 
   async function fetchStateSnapshot() {
@@ -1323,14 +1356,21 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const res = await fetch("/api/state", {cache:"no-store", signal:controller.signal});
       if (!res.ok) throw new Error(`State endpoint returned HTTP ${res.status}`);
       const snapshot = await res.json();
-      if (snapshot && snapshot.status !== "warming_up") updateUI(snapshot);
+      if (snapshot && snapshot.status !== "warming_up") {
+        updateUI(snapshot);
+        lastStateReceivedPerfMs = performance.now();
+      }
       if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN) {
         setStreamStatus("POLLING FALLBACK", "var(--wait)");
       }
     } catch (error) {
+      const detail = error && error.name === "AbortError"
+        ? "state request timed out after " + STATE_FETCH_TIMEOUT_MS + "ms"
+        : (error && error.message ? error.message : "unknown state request error");
       if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN) {
-        setStreamStatus("API POLL FAILED", "var(--down)");
+        setStreamStatus("API POLL FAILED · " + detail, "var(--down)");
       }
+      markForecastStale(detail);
     } finally {
       clearTimeout(timeoutId);
       statePollInFlight = false;
@@ -1340,7 +1380,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function scheduleStatePoll(delayMs = STATE_POLL_INTERVAL_MS) {
     if (statePollTimer !== null) clearTimeout(statePollTimer);
     statePollTimer = setTimeout(async () => {
-      if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN) {
+      // An OPEN WebSocket can still be silent or repeatedly deliver an old
+      // snapshot. Resume HTTP polling when snapshot freshness falls behind.
+      if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN
+          || currentSnapshotAgeMs() > 6000) {
         await fetchStateSnapshot();
       }
       scheduleStatePoll(STATE_POLL_INTERVAL_MS);
@@ -1419,6 +1462,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   syncServerClock();
   setInterval(syncServerClock, 15000);
   setInterval(tickTimers, 250);
+  setInterval(() => markForecastStale("no fresh state received for " + FORECAST_STALE_AFTER_MS + "ms"), 1000);
   scheduleNoOverlap(fetchFeeds, 10000);
   scheduleNoOverlap(fetchMultiExchange, 10000);
   scheduleNoOverlap(fetchOrchestratorHealth, 10000);

@@ -151,8 +151,14 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
             "price": "60000.5",
             "size": "0.25",
             "side": "sell",
+            "trade_id": 101,
         },
-        {"type": "heartbeat", "product_id": "BTC-USD"},
+        {
+            "type": "heartbeat",
+            "product_id": "BTC-USD",
+            "sequence": 1,
+            "last_trade_id": 101,
+        },
     ]
 
     class FakeWebSocket:
