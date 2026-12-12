@@ -705,6 +705,23 @@ class MarketDataHub:
             return "NEXT"
         return "GAP"
 
+    @staticmethod
+    def _coinbase_heartbeat_gap_state(
+        last_match_trade_id: Optional[int],
+        heartbeat_trade_id: int,
+        pending_heartbeat_trade_id: Optional[int],
+    ):
+        """Allow one heartbeat for cross-channel delivery; fail on a persistent gap."""
+        if last_match_trade_id is None:
+            return None, False
+        if heartbeat_trade_id < last_match_trade_id:
+            return pending_heartbeat_trade_id, True
+        if heartbeat_trade_id == last_match_trade_id:
+            return None, False
+        if pending_heartbeat_trade_id is None:
+            return heartbeat_trade_id, False
+        return pending_heartbeat_trade_id, True
+
     @classmethod
     def _coinbase_heartbeat_state(cls, message):
         if not isinstance(message, dict) or message.get("type") != "heartbeat":
@@ -1325,6 +1342,7 @@ class MarketDataHub:
                 book_ready = False
                 last_trade_id = None
                 last_heartbeat_sequence = None
+                pending_heartbeat_trade_id = None
                 self._update_spot_diagnostics(
                     coinbase_subscription_ack_channels=[],
                     coinbase_subscription_pending_channels=list(required_channels),
@@ -1383,20 +1401,29 @@ class MarketDataHub:
                             # Establish a baseline only when the initial
                             # last_match message was not received.
                             last_trade_id = heartbeat_trade_id
-                        elif heartbeat_trade_id != last_trade_id:
-                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
-                            self._update_spot_diagnostics(
-                                coinbase_trade_gap_count=self._spot_diagnostics_snapshot().get("coinbase_trade_gap_count", 0) + 1,
-                                coinbase_last_trade_gap={
-                                    "last_match_trade_id": last_trade_id,
-                                    "heartbeat_last_trade_id": heartbeat_trade_id,
-                                },
+                        else:
+                            pending_heartbeat_trade_id, gap_confirmed = (
+                                self._coinbase_heartbeat_gap_state(
+                                    last_trade_id,
+                                    heartbeat_trade_id,
+                                    pending_heartbeat_trade_id,
+                                )
                             )
-                            raise RuntimeError(
-                                "Coinbase heartbeat detected missing match messages "
-                                f"(last_match_trade_id={last_trade_id}, "
-                                f"heartbeat_last_trade_id={heartbeat_trade_id})"
-                            )
+                            if gap_confirmed:
+                                self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                                self._update_spot_diagnostics(
+                                    coinbase_trade_gap_count=self._spot_diagnostics_snapshot().get("coinbase_trade_gap_count", 0) + 1,
+                                    coinbase_last_trade_gap={
+                                        "last_match_trade_id": last_trade_id,
+                                        "heartbeat_last_trade_id": heartbeat_trade_id,
+                                        "pending_heartbeat_trade_id": pending_heartbeat_trade_id,
+                                    },
+                                )
+                                raise RuntimeError(
+                                    "Coinbase heartbeat confirmed missing match messages "
+                                    f"(last_match_trade_id={last_trade_id}, "
+                                    f"heartbeat_last_trade_id={heartbeat_trade_id})"
+                                )
                         last_heartbeat_sequence = heartbeat_sequence
                         self._update_spot_diagnostics(
                             coinbase_last_heartbeat_ts=now,
@@ -1484,6 +1511,11 @@ class MarketDataHub:
                         trade_ts, price, qty, buyer_is_maker = trade
                         if self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK"):
                             last_trade_id = match_trade_id
+                            if (
+                                pending_heartbeat_trade_id is not None
+                                and last_trade_id >= pending_heartbeat_trade_id
+                            ):
+                                pending_heartbeat_trade_id = None
                             self._update_spot_diagnostics(
                                 last_valid_coinbase_trade_ts=trade_ts,
                                 coinbase_last_trade_id=last_trade_id,
