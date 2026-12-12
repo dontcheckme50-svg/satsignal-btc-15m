@@ -12,7 +12,7 @@ def _contract_rows(
     checkpoint_epoch = settled_at - 200.0
     close_timestamp = settled_at - 10.0
     rows = []
-    for second in range(1, 190):
+    for second in range(-5, 190):
         if raw_direction_after_entry is None:
             raw = checkpoint_signal
         elif second <= 5:
@@ -83,6 +83,9 @@ def test_replay_uses_same_filter_and_splits_holdout_chronologically():
 
     first = result["contract_results"][0]
     assert first["contract_ticker"] == "KXBTC15M-REPLAY-1"
+    # The replay must warm the live filter with pre-checkpoint observations;
+    # post-checkpoint reversal timing is measured only after that warm-up.
+    assert first["samples_after_checkpoint"] == 189
     assert first["raw_final_signal"] == "DOWN"
     assert first["stable_final_signal"] == "DOWN"
     assert first["stable_final_correct"] is True
