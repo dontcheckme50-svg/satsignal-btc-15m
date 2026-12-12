@@ -692,12 +692,12 @@ class AbsorptionReversalEngine:
 
 
 class RadarLeadershipEngine:
-    """Trade-flow leadership plus a separate, spread-checked Kalshi market read.
+    """Trade-flow leadership plus a separate, informational Kalshi market read.
 
     The 15-second absorption/reversal observation can publish a provisional
-    leader before the slower 60-second evidence window is mature. Confirmed
-    control and a fresh, decisive Kalshi quote may only withhold a conflicting
-    Engine E verdict; neither can originate a direction or change evidence scores.
+    leader before the slower 60-second evidence window is mature. Kalshi YES/NO
+    quotes are recorded only as an external comparison: they cannot originate,
+    veto, or change SATSIGNAL's evidence-driven direction or evidence scores.
     """
 
     MIN_KALSHI_DIRECTIONAL_PROBABILITY = 0.60
@@ -1526,8 +1526,6 @@ class FinalDecisionEngine:
             components.append(("Structure Hold", structure_signal))
         if radar_confirmed:
             components.append(("Radar Control", radar_signal))
-        if kalshi_market_confirmed:
-            components.append(("Kalshi Market", kalshi_market_signal))
         if cross_venue_confirmed:
             components.append(("Cross-Venue Flow", cross_venue_signal))
         component_text = [f"{name}={signal.value}" for name, signal in components]
@@ -1553,14 +1551,13 @@ class FinalDecisionEngine:
             or ev.signal == Signal.WAIT or early.signal == ev.signal
         )
         # WAIT is an absence of a directional vote, not an opposing vote.
-        # Optional market/radar controls can veto only a known direction.
+        # Kalshi's YES/NO market read is intentionally NOT a decision control:
+        # it is informational confirmation only, never a direction or veto.
         radar_agrees = not radar_confirmed or not opposes(radar_signal, ev.signal)
         structure_agrees = not structure_confirmed or not opposes(structure_signal, ev.signal)
-        kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, ev.signal)
         cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, ev.signal)
         radar_conflict = radar_confirmed and opposes(radar_signal, ev.signal)
         structure_conflict = structure_confirmed and opposes(structure_signal, ev.signal)
-        kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, ev.signal)
         cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, ev.signal)
         # Normal consensus requires the tape evidence and Engine F to agree.
         # During a verified spot/BRTI cross-strike disagreement, do not freeze
@@ -1639,16 +1636,14 @@ class FinalDecisionEngine:
             early_agrees = not early.active_window or early.signal == Signal.WAIT or early.signal == selected_control_direction
             radar_agrees = not radar_confirmed or not opposes(radar_signal, selected_control_direction)
             structure_agrees = structure_override or not structure_confirmed or not opposes(structure_signal, selected_control_direction)
-            kalshi_market_agrees = not kalshi_market_confirmed or not opposes(kalshi_market_signal, selected_control_direction)
             cross_venue_agrees = not cross_venue_confirmed or not opposes(cross_venue_signal, selected_control_direction)
             radar_conflict = radar_confirmed and opposes(radar_signal, selected_control_direction)
             structure_conflict = structure_confirmed and not structure_override and opposes(structure_signal, selected_control_direction)
-            kalshi_market_conflict = kalshi_market_confirmed and opposes(kalshi_market_signal, selected_control_direction)
             cross_venue_conflict = cross_venue_confirmed and opposes(cross_venue_signal, selected_control_direction)
         selected_direction = benchmark_signal if benchmark_override else structure_signal if structure_override else ev.signal
         # Evidence and Forecast are the independent core models. Confirmed
-        # Radar, Kalshi, and cross-venue readings are safety controls; they can
-        # withhold a direction but are not counted as independent core votes.
+        # Radar, Structure Hold, and cross-venue flow remain SATSIGNAL evidence
+        # controls. Kalshi's quoted market direction is informational only.
         has_opposing_votes = (
             not (benchmark_override or structure_override) and opposes(ev.signal, forecast_signal)
         )
@@ -1657,8 +1652,6 @@ class FinalDecisionEngine:
             control_conflicts.append("Confirmed Radar Control")
         if structure_conflict:
             control_conflicts.append("Structure Hold/Failure")
-        if kalshi_market_conflict:
-            control_conflicts.append("Kalshi Market")
         if cross_venue_conflict:
             control_conflicts.append("Cross-Venue Flow")
         early_family_mismatch = bool(
@@ -1671,15 +1664,13 @@ class FinalDecisionEngine:
             (core_agrees or benchmark_override or structure_override)
             and not early_required_but_neutral
             and early_agrees and radar_agrees and structure_agrees
-            and kalshi_market_agrees and cross_venue_agrees
+            and cross_venue_agrees
         )
 
         if actionable_consensus:
             supporting = ["Evidence", "Forecast"]
             if radar_confirmed:
                 supporting.append("confirmed Radar Control")
-            if kalshi_market_confirmed:
-                supporting.append("fresh Kalshi Market")
             if cross_venue_confirmed:
                 supporting.append("cross-venue Flow")
             if benchmark_override and not core_agrees:
@@ -1732,6 +1723,17 @@ class FinalDecisionEngine:
             agreement = "INSUFFICIENT_EVIDENCE"
             details = ["Evidence or Forecast lacks a directional vote; arbiter withheld a verdict."]
         details.extend(component_text)
+        if kalshi_market_confirmed and selected_direction in (Signal.UP, Signal.DOWN):
+            if kalshi_market_signal == selected_direction:
+                details.append(
+                    f"Kalshi market read agrees with SATSIGNAL's independent {selected_direction.value} "
+                    "direction; this is confirmation only."
+                )
+            else:
+                details.append(
+                    f"Kalshi market read implies {kalshi_market_signal.value}, but SATSIGNAL's own "
+                    f"evidence selects {selected_direction.value}; Kalshi cannot override this decision."
+                )
         if weakness.flags:
             details.extend(weakness.flags[:3])
 
@@ -1778,11 +1780,6 @@ class FinalDecisionEngine:
                 rationale = (
                     f"WAIT: Fresh cross-venue 15s flow consensus is {cross_venue_signal.value}, opposing "
                     f"the Evidence direction {ev.signal.value}; venue disagreement must clear."
-                )
-            elif kalshi_market_conflict:
-                rationale = (
-                    f"WAIT: Fresh Kalshi YES quote implies {kalshi_market_signal.value}, opposing "
-                    f"the Evidence/Forecast direction {ev.signal.value}; market conflict must clear."
                 )
             elif structure_conflict:
                 rationale = (
