@@ -181,6 +181,8 @@ def test_http_dashboard_and_health_endpoints():
     assert 'function markForecastStale(reason)' in dashboard
     assert 'lastSnapshotServerEpochMs' in dashboard
     assert 'serverSnapshotAgeMs' in dashboard
+    assert 'currentSnapshotAgeMs() > 6000' in dashboard
+    assert 'An OPEN WebSocket can still be silent' in dashboard
     assert 'Previous probabilities are hidden until a fresh state snapshot arrives.' in dashboard
     assert 'Health check failed · ' in dashboard
     assert 'Health endpoint returned HTTP ' in dashboard
