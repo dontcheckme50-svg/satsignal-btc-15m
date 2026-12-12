@@ -2,6 +2,7 @@ import pytest
 
 from app.brti_reversal_gate_backtest import (
     _feature_breakdown,
+    _research_feature_profile,
     _research_warning_metrics,
     evaluate_brti_reversal_gate,
 )
@@ -603,17 +604,69 @@ def test_research_warning_metrics_lists_only_false_positive_contract_details():
     report = _research_warning_metrics(warnings, truth, {})
 
     assert report["false_positives"] == 1
-    assert report["false_positive_details"] == [{
+    expected_false_positive = {
         "contract_ticker": "KXBTC15M-FP",
         "reference_signal": "UP",
         "proposed_reversal": "DOWN",
         "actual_outcome": "UP",
+        "is_true_positive": False,
         "warning_type": "STRICT_RADAR_BRTI",
         "seconds_remaining": 312.0,
         "epoch_ts": 1680000123.5,
+        "liquidity_score_aligned_to_checkpoint": None,
         "feature_profile": {
             "leadership_state": "CONFIRMED",
             "aggressive_flow_aligned": False,
             "cross_venue_status": "READY",
         },
-    }]
+    }
+    assert report["false_positive_details"] == [expected_false_positive]
+    assert len(report["warning_details"]) == 2
+    assert report["warning_details"][0] == expected_false_positive
+    assert report["warning_details"][1]["contract_ticker"] == "KXBTC15M-TP"
+    assert report["warning_details"][1]["is_true_positive"] is True
+    assert report["warning_details"][1]["feature_profile"]["leadership_state"] == "ABSORPTION_WARNING"
+
+
+
+def test_research_feature_profile_includes_quantitative_warning_context():
+    payload = {
+        "radar_leadership": {
+            "effective_control": "DOWN",
+            "cross_venue_signal": "DOWN",
+            "cross_venue_status": "READY",
+            "kalshi_market_signal": "WAIT",
+            "leadership_state": "CONFIRMED",
+            "absorption_state": "NONE",
+        },
+        "settlement_win_radar": {
+            "brti_price": 99950.0,
+            "strike_price": 100000.0,
+        },
+        "input_eligibility": {"official_brti_fresh": True},
+        "early_direction_persistence": {
+            "status": "REVERSAL_RISK",
+            "original_signal": "UP",
+        },
+        "evidence": {
+            "evidence_families": {
+                "aggressive_flow": {"signal": "DOWN", "score": 0.42},
+                "price_response": {"signal": "DOWN", "score": 0.35},
+                "passive_liquidity": {"score": -0.18},
+            },
+        },
+    }
+
+    profile = _research_feature_profile(payload, "UP", "DOWN")
+
+    assert profile["official_brti_fresh"] is True
+    assert profile["early_persistence_status"] == "REVERSAL_RISK"
+    assert profile["early_persistence_original_signal"] == "UP"
+    assert profile["brti_price"] == 99950.0
+    assert profile["strike_price"] == 100000.0
+    assert profile["brti_distance_usd"] == -50.0
+    assert profile["brti_distance_bps"] == -5.0
+    assert profile["aggressive_flow_score"] == 0.42
+    assert profile["price_response_score"] == 0.35
+    assert profile["passive_liquidity_score"] == -0.18
+    assert profile["passive_liquidity_score_aligned_to_checkpoint"] == -0.18
