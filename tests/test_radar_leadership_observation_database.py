@@ -72,6 +72,17 @@ def test_raw_radar_samples_are_one_per_second_and_join_only_verified_primary_set
     assert rows[0]["official_brti_fresh"] is True
     assert rows[0]["official_brti_price"] == 89900.0
 
+    # A raw sample without an immutable PRIMARY_10M checkpoint and verified
+    # Kalshi settlement must not enter the replay cohort.
+    unmatched_ticker = "KXBTC15M-RAW-UNMATCHED-" + uuid4().hex[:12]
+    assert _record_raw_sample(
+        ledger, unmatched_ticker, checkpoint_epoch + 12.2
+    ) is True
+    assert all(
+        row["contract_ticker"] != unmatched_ticker
+        for row in ledger.get_radar_leadership_replay_rows()
+    )
+
 
 def test_raw_radar_sample_rejects_fresh_brti_without_price():
     ledger = PredictionLedger()
