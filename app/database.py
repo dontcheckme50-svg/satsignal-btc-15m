@@ -540,7 +540,9 @@ class PredictionLedger:
                     btc_price_at_pred, seconds_remaining, main_signal, early_signal,
                     final_signal, confidence, up_prob, down_prob, regime, is_official_lock,
                     brti_cohort, brti_side_at_lock, spot_side_at_lock
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                RETURNING id, timestamp_iso, epoch_ts""",
                 (rec.contract_ticker, rec.timestamp_iso, rec.epoch_ts, rec.strike_price,
                  rec.btc_price_at_pred, rec.seconds_remaining, rec.main_signal.value,
                  rec.early_signal.value, rec.final_signal.value, rec.confidence,
@@ -548,26 +550,35 @@ class PredictionLedger:
                  rec.brti_side_at_lock, rec.spot_side_at_lock),
             )
             if cur.rowcount:
-                prediction_id = int(cur.lastrowid)
-                stored = conn.execute(
-                    "SELECT timestamp_iso, epoch_ts FROM predictions WHERE id = ?",
-                    (prediction_id,),
-                ).fetchone()
+                # Verify the timestamp values returned by this exact INSERT.
+                # Avoid a second SELECT by lastrowid: the write response itself
+                # is the authoritative readback for this transaction.
+                stored = cur.fetchone()
                 if stored is None:
                     raise RuntimeError(
-                        "Prediction timestamp integrity failure: inserted row could not be read back"
+                        "Prediction timestamp integrity failure: INSERT RETURNING "
+                        "did not return the inserted row; transaction rolled back"
                     )
+                prediction_id = int(stored["id"])
                 _validate_prediction_timestamp_pair(
                     stored["timestamp_iso"], stored["epoch_ts"],
-                    context="prediction database readback",
+                    context="prediction INSERT RETURNING",
                 )
+                stored_epoch = float(stored["epoch_ts"])
+                epoch_delta = abs(stored_epoch - float(rec.epoch_ts))
                 if (
                     stored["timestamp_iso"] != rec.timestamp_iso
-                    or abs(float(stored["epoch_ts"]) - float(rec.epoch_ts)) > 1e-6
+                    or epoch_delta > 1e-6
                 ):
                     raise RuntimeError(
-                        "Prediction timestamp integrity failure: database changed "
-                        "timestamp values during insert; transaction rolled back"
+                        "Prediction timestamp integrity failure: INSERT RETURNING "
+                        "values differ from the submitted prediction "
+                        f"(id={prediction_id}, "
+                        f"timestamp_iso_expected={rec.timestamp_iso!r}, "
+                        f"timestamp_iso_returned={stored['timestamp_iso']!r}, "
+                        f"epoch_ts_expected={float(rec.epoch_ts):.9f}, "
+                        f"epoch_ts_returned={stored_epoch:.9f}, "
+                        f"epoch_delta={epoch_delta:.9f}s); transaction rolled back"
                     )
                 return prediction_id
             existing = conn.execute(
