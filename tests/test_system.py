@@ -3275,3 +3275,13 @@ def test_checkpoint_comparison_endpoint_reports_empty_verified_cohort(monkeypatc
     assert payload["matched_core_cohort"]["matched_contracts"] == 0
     assert payload["available_checkpoint_metrics"]["SETTLEMENT_2M"]["directional_accuracy_pct"] is None
     assert calls == ["read"]
+def test_dashboard_exposes_radar_persistence_and_raw_control_diagnostics():
+    from app.main import DASHBOARD_HTML
+
+    assert 'id="radar-leader-stability"' in DASHBOARD_HTML
+    assert 'id="radar-control-stability"' in DASHBOARD_HTML
+    assert 'id="radar-raw-control-margin"' in DASHBOARD_HTML
+    assert "provisional_stability_state" in DASHBOARD_HTML
+    assert "control_stability_state" in DASHBOARD_HTML
+    assert "raw_control_margin" in DASHBOARD_HTML
+
