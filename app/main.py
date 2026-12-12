@@ -837,7 +837,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       transitionLine("Conditional 5m → 2m", transitions["5m_backup_to_2m"]),
       "Strict on-time 2m subset — " + transitionLine("10m → 2m", onTimeTransitions["10m_to_2m"]),
       transitionLine("7m → 2m", onTimeTransitions["7m_to_2m"])
-    ].join("\n");
+    ].join("\\n");
   }
 
   let checkpointComparisonInFlight = false;
