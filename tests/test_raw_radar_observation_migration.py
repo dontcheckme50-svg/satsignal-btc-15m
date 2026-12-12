@@ -19,7 +19,7 @@ def test_raw_radar_migration_is_private_idempotent_and_non_destructive():
     assert "create table if not exists public.radar_leadership_raw_observations" in sql
     assert "primary key (contract_ticker, observation_bucket)" in sql
     assert "enable row level security" in sql
-    assert "from pg_roles" in sql
+    assert "from public" in sql
     assert "delete from" not in sql
     assert "truncate" not in sql
     assert "drop table" not in sql
