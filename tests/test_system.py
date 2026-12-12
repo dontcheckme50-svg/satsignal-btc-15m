@@ -2726,6 +2726,13 @@ def test_coinbase_last_match_and_heartbeat_trade_ids_are_parsed_strictly():
     assert hub._coinbase_trade_id_status(10, 9) == "DUPLICATE"
     assert hub._coinbase_trade_id_status(10, 12) == "GAP"
 
+    # A single heartbeat can lead a match message across channels. Confirm
+    # the gap only if the next heartbeat still reports an unmatched trade.
+    assert hub._coinbase_heartbeat_gap_state(10, 11, None) == (11, False)
+    assert hub._coinbase_heartbeat_gap_state(10, 11, 11) == (11, True)
+    assert hub._coinbase_heartbeat_gap_state(10, 10, 11) == (None, False)
+    assert hub._coinbase_heartbeat_gap_state(11, 10, None) == (None, True)
+
 
 def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
     hub = MarketDataHub()
