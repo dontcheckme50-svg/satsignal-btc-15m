@@ -259,12 +259,39 @@ def _research_feature_profile(payload: dict, reference: str, proposed: str) -> d
         family = families.get(name) or {}
         return _direction(family.get("signal")) if isinstance(family, dict) else None
 
+    def family_score(name: str) -> float | None:
+        family = families.get(name) or {}
+        score = family.get("score") if isinstance(family, dict) else None
+        return float(score) if _finite(score) else None
+
     def alignment(value: Any) -> bool | None:
         direction = _direction(value)
         return direction == proposed if direction is not None else None
 
     def text_value(value: Any) -> str:
         return str(value).upper() if value not in (None, "") else "UNKNOWN"
+
+    radar_snapshot = payload.get("settlement_win_radar") or {}
+    radar_snapshot = radar_snapshot if isinstance(radar_snapshot, dict) else {}
+    brti_price = radar_snapshot.get("brti_price")
+    strike_price = radar_snapshot.get("strike_price")
+    brti_price = float(brti_price) if _finite(brti_price) else None
+    strike_price = float(strike_price) if _finite(strike_price) else None
+    brti_distance_usd = (
+        brti_price - strike_price
+        if brti_price is not None and strike_price is not None else None
+    )
+    brti_distance_bps = (
+        brti_distance_usd / strike_price * 10000.0
+        if brti_distance_usd is not None and strike_price and strike_price > 0
+        else None
+    )
+    persistence = payload.get("early_direction_persistence") or {}
+    persistence = persistence if isinstance(persistence, dict) else {}
+    eligibility = payload.get("input_eligibility") or {}
+    eligibility = eligibility if isinstance(eligibility, dict) else {}
+    passive_liquidity_score = family_score("passive_liquidity")
+    reference_sign = 1.0 if reference == "UP" else -1.0
 
     return {
         "radar_control_aligned": alignment(radar.get("effective_control")),
@@ -283,6 +310,20 @@ def _research_feature_profile(payload: dict, reference: str, proposed: str) -> d
                           if isinstance(payload.get("weakness") or {}, dict) else False,
         "volume_divergence": bool((payload.get("weakness") or {}).get("volume_divergence", False))
                              if isinstance(payload.get("weakness") or {}, dict) else False,
+        "official_brti_fresh": eligibility.get("official_brti_fresh") is True,
+        "early_persistence_status": text_value(persistence.get("status")),
+        "early_persistence_original_signal": _direction(persistence.get("original_signal")),
+        "brti_price": brti_price,
+        "strike_price": strike_price,
+        "brti_distance_usd": brti_distance_usd,
+        "brti_distance_bps": brti_distance_bps,
+        "aggressive_flow_score": family_score("aggressive_flow"),
+        "price_response_score": family_score("price_response"),
+        "passive_liquidity_score": passive_liquidity_score,
+        "passive_liquidity_score_aligned_to_checkpoint": (
+            reference_sign * passive_liquidity_score
+            if passive_liquidity_score is not None else None
+        ),
     }
 
 
@@ -546,20 +587,28 @@ def _research_warning_metrics(
         truth["primary_checkpoint_signal"] == truth["actual_outcome"]
         for truth in contract_truth.values()
     )
+    warning_details = []
     false_positive_details = []
-    for ticker in sorted(false_positives):
+    for ticker in sorted(warnings):
         warning = warnings[ticker]
         truth = contract_truth[ticker]
-        false_positive_details.append({
+        detail = {
             "contract_ticker": ticker,
             "reference_signal": truth["primary_checkpoint_signal"],
             "proposed_reversal": warning.get("proposed_reversal"),
             "actual_outcome": truth["actual_outcome"],
+            "is_true_positive": ticker in true_positives,
             "warning_type": warning.get("warning_type"),
             "seconds_remaining": warning.get("seconds_remaining"),
             "epoch_ts": warning.get("epoch_ts"),
+            "liquidity_score_aligned_to_checkpoint": warning.get(
+                "liquidity_score_aligned_to_checkpoint"
+            ),
             "feature_profile": warning.get("feature_profile") or {},
-        })
+        }
+        warning_details.append(detail)
+        if ticker in false_positives:
+            false_positive_details.append(detail)
 
     return {
         "eligible_contracts": len(contract_truth),
@@ -578,6 +627,7 @@ def _research_warning_metrics(
         "hypothetical_adjusted_accuracy_pct": round(
             adjusted_correct / len(contract_truth) * 100.0, 2
         ) if contract_truth else None,
+        "warning_details": warning_details,
         "false_positive_details": false_positive_details,
         "feature_breakdown": _feature_breakdown(opportunities, warnings, contract_truth),
     }
