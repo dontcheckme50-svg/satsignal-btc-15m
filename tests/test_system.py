@@ -181,6 +181,7 @@ def test_http_dashboard_and_health_endpoints():
     assert 'function markForecastStale(reason)' in dashboard
     assert 'Previous probabilities are hidden until a fresh state snapshot arrives.' in dashboard
     assert 'Health check failed · ' in dashboard
+    assert 'Health endpoint returned HTTP ' in dashboard
     assert 'lastStateReceivedPerfMs = performance.now()' in dashboard
     assert client.get("/docs").status_code == 200
     health = client.get("/api/health")
