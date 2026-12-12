@@ -567,6 +567,22 @@ def _research_warning_metrics(
     }
 
 
+
+def _is_pre_settlement_observation(row: dict) -> bool:
+    """Require the exact observation timestamp to precede contract close."""
+    payload = row.get("payload") or {}
+    contract = payload.get("contract") if isinstance(payload, dict) else None
+    close_ts = contract.get("close_timestamp") if isinstance(contract, dict) else None
+    epoch_ts = row.get("epoch_ts")
+    remaining = row.get("seconds_remaining")
+    return (
+        _finite(close_ts)
+        and _finite(epoch_ts)
+        and _finite(remaining)
+        and float(epoch_ts) < float(close_ts)
+        and float(remaining) > 0.0
+    )
+
 def evaluate_brti_reversal_gate(
     rows: Iterable[dict],
     *,
@@ -662,10 +678,18 @@ def evaluate_brti_reversal_gate(
         # payload timestamp. Such rows cannot create candidates, but the
         # contract still belongs in the recall denominator as a missed event.
         rejected += sum(item["epoch_ts"] is None for item in all_rows)
-        contract_rows = [
+        post_checkpoint_rows = [
             item for item in all_rows
             if item["epoch_ts"] is not None and item["epoch_ts"] > checkpoint_epoch
         ]
+        # Never let a post-close or zero-time-left snapshot create a warning,
+        # opportunity, or persistence run. Use the exact payload evaluation
+        # timestamp against that snapshot's contract close timestamp.
+        contract_rows = [
+            item for item in post_checkpoint_rows
+            if _is_pre_settlement_observation(item)
+        ]
+        rejected += len(post_checkpoint_rows) - len(contract_rows)
         if contract_rows:
             by_contract[ticker] = contract_rows
             event = _first_candidate(contract_rows, min_persistence, float(max_gap_seconds))
