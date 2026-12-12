@@ -1914,6 +1914,61 @@ class PredictionLedger:
             result.append(item)
         return result
 
+    def get_brti_reversal_gate_backtest_rows(self) -> List[dict]:
+        """Load verified observations with the exact immutable PRIMARY_10M checkpoint."""
+        with self._connection() as conn:
+            # PostgreSQL may default extra_float_digits to 0, rounding DOUBLE PRECISION
+            # values during text conversion. Preserve exact epochs for this research replay.
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   -- Do not filter on o.epoch_ts here: historical rows may
+                   -- contain reduced-precision epochs. The evaluator uses the
+                   -- exact input_eligibility.evaluated_at_ts from payload_json
+                   -- to determine whether each observation follows the checkpoint.
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["epoch_ts"] = float(item["epoch_ts"])
+            item["seconds_remaining"] = float(item["seconds_remaining"])
+            item["primary_checkpoint_epoch_ts"] = float(item["primary_checkpoint_epoch_ts"])
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+
     def get_settlement_win_radar_backtest_rows(self) -> List[dict]:
         """Return compact settled snapshots for offline evaluation; no live data."""
         with self._connection() as conn:
