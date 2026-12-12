@@ -3250,6 +3250,9 @@ def test_dashboard_exposes_verified_checkpoint_comparison_panel():
     assert "flips_harmed_earlier_right_to_later_wrong" in DASHBOARD_HTML
     assert "proxy or unverified outcomes are excluded" in DASHBOARD_HTML
     assert "historical research only and never controls live predictions" in DASHBOARD_HTML
+    # DASHBOARD_HTML is produced by a Python triple-quoted string. JavaScript
+    # newline delimiters must retain a backslash until the browser parses them.
+    assert DASHBOARD_HTML.count('.join("\\n")') >= 2
 
 
 def test_checkpoint_comparison_endpoint_reports_empty_verified_cohort(monkeypatch):
