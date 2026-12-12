@@ -730,7 +730,7 @@ class PredictionLedger:
         rationale: str = "",
         payload: Optional[dict] = None,
     ) -> dict:
-        allowed_types = {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M", "REVERSAL_WARNING"}
+        allowed_types = {"PRIMARY_10M", "CONFIRM_7M", "BACKUP_5M", "REVERSAL_WARNING", "SETTLEMENT_2M"}
         if not contract_ticker.startswith("KXBTC15M"):
             raise ValueError("Checkpoint records require an official KXBTC15M contract ticker")
         if checkpoint_type not in allowed_types:
