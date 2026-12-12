@@ -61,18 +61,35 @@ class RowAdapter(dict):
         return super().__getitem__(key)
 
 
+_NO_PREFETCHED_ROW = object()
+
+
 class CursorAdapter:
-    def __init__(self, cursor, lastrowid=None):
+    def __init__(self, cursor, lastrowid=None, prefetched_row=_NO_PREFETCHED_ROW):
         self._cursor = cursor
         self.lastrowid = lastrowid
         self.rowcount = cursor.rowcount
+        self._prefetched_row = (
+            RowAdapter(prefetched_row)
+            if prefetched_row is not _NO_PREFETCHED_ROW and prefetched_row is not None
+            else _NO_PREFETCHED_ROW
+        )
 
     def fetchone(self):
+        if self._prefetched_row is not _NO_PREFETCHED_ROW:
+            row = self._prefetched_row
+            self._prefetched_row = _NO_PREFETCHED_ROW
+            return row
         row = self._cursor.fetchone()
         return RowAdapter(row) if row is not None else None
 
     def fetchall(self):
-        return [RowAdapter(row) for row in self._cursor.fetchall()]
+        rows = []
+        if self._prefetched_row is not _NO_PREFETCHED_ROW:
+            rows.append(self._prefetched_row)
+            self._prefetched_row = _NO_PREFETCHED_ROW
+        rows.extend(RowAdapter(row) for row in self._cursor.fetchall())
+        return rows
 
 
 class ConnectionAdapter:
@@ -93,11 +110,18 @@ class ConnectionAdapter:
             raw += " RETURNING id"
         cursor = self._connection.execute(raw, params or ())
         inserted_id = None
+        prefetched_row = _NO_PREFETCHED_ROW
         if is_insert and cursor.rowcount:
             returned = cursor.fetchone()
-            if returned:
-                inserted_id = returned["id"]
-        return CursorAdapter(cursor, inserted_id)
+            if returned is not None:
+                # Keep the RETURNING row available to the caller. The adapter
+                # reads it once to expose lastrowid; discarding the remaining
+                # columns made INSERT-time integrity checks require a second
+                # SELECT, which could verify a different row than the write.
+                prefetched_row = returned
+                if "id" in returned:
+                    inserted_id = returned["id"]
+        return CursorAdapter(cursor, inserted_id, prefetched_row)
 
     def executescript(self, script):
         for statement in script.split(";"):
