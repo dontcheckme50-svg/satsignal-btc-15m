@@ -41,7 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_radar_raw_contract_epoch
     ON public.radar_leadership_raw_observations(contract_ticker, epoch_ts);
 
 REVOKE ALL PRIVILEGES ON TABLE public.radar_leadership_raw_observations
-    FROM PUBLIC;
+    FROM PUBLIC, anon, authenticated;
 ALTER TABLE public.radar_leadership_raw_observations ENABLE ROW LEVEL SECURITY;
 
 COMMIT;
