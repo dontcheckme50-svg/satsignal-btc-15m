@@ -1321,14 +1321,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     wsEl.style.color = color;
   }
 
+  function currentSnapshotAgeMs() {
+    if (lastStateReceivedPerfMs === null) return Number.POSITIVE_INFINITY;
+    const transportAgeMs = performance.now() - lastStateReceivedPerfMs;
+    const serverSnapshotAgeMs = lastSnapshotServerEpochMs === null
+      ? 0 : Math.max(0, estimatedServerNowMs() - lastSnapshotServerEpochMs);
+    return Math.max(transportAgeMs, serverSnapshotAgeMs);
+  }
+
   function markForecastStale(reason) {
     const badge = document.getElementById("final-badge");
     const rationale = document.getElementById("final-rationale");
     if (!badge || lastStateReceivedPerfMs === null) return;
-    const transportAgeMs = performance.now() - lastStateReceivedPerfMs;
-    const serverSnapshotAgeMs = lastSnapshotServerEpochMs === null
-      ? 0 : Math.max(0, estimatedServerNowMs() - lastSnapshotServerEpochMs);
-    const ageMs = Math.max(transportAgeMs, serverSnapshotAgeMs);
+    const ageMs = currentSnapshotAgeMs();
     if (ageMs < FORECAST_STALE_AFTER_MS) return;
     badge.textContent = "STALE";
     badge.className = "badge sig-WAIT";
@@ -1374,7 +1379,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function scheduleStatePoll(delayMs = STATE_POLL_INTERVAL_MS) {
     if (statePollTimer !== null) clearTimeout(statePollTimer);
     statePollTimer = setTimeout(async () => {
-      if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN) {
+      // An OPEN WebSocket can still be silent or repeatedly deliver an old
+      // snapshot. Resume HTTP polling when snapshot freshness falls behind.
+      if (!dashboardSocket || dashboardSocket.readyState !== WebSocket.OPEN
+          || currentSnapshotAgeMs() > 6000) {
         await fetchStateSnapshot();
       }
       scheduleStatePoll(STATE_POLL_INTERVAL_MS);
