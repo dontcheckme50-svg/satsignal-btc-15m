@@ -489,7 +489,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Official BRTI / strike</span><span id="win-radar-prices">--</span></div>
       <div class="kv"><span>Distance / expected remaining move</span><span id="win-radar-risk">--</span></div>
       <div class="kv"><span>BRTI trend (15s / 60s)</span><span id="win-radar-trend">--</span></div>
-      <div class="kv"><span>Evidence quality</span><span id="win-radar-quality">--</span></div>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
       <div class="divider"></div>
       <h3>Structure Hold / Failure <span id="structure-hold-state" class="badge sig-WAIT">UNCERTAIN</span></h3>
@@ -1095,8 +1094,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       + " / " + winNum(winRadar.expected_remaining_move);
     document.getElementById("win-radar-trend").textContent =
       winNum(winRadar.trend_15s_bps, 3) + " / " + winNum(winRadar.trend_60s_bps, 3) + " bps";
-    document.getElementById("win-radar-quality").textContent =
-      Math.round(Number(winRadar.evidence_quality || 0) * 100) + "%";
     document.getElementById("win-radar-rationale").textContent =
       winRadar.rationale || "Waiting for official BRTI observations.";
     const structure = d.structure_hold || {};
