@@ -103,6 +103,23 @@ The feature breakdown uses each eligible contract's first fresh official-BRTI ob
 
 This endpoint is diagnostic only. Its results are not live accuracy, profitability, or authorization to change the production forecast engine.
 
+### One-second raw radar research capture
+
+The radar stability work also writes compact, immutable raw radar inputs to
+`radar_leadership_raw_observations`, at most once per contract-second. The
+record preserves raw leader/control/margin, evidence quality, absorption and
+reversal flags, and official-BRTI freshness/price. The replay loader joins
+these samples only to an immutable `PRIMARY_10M` checkpoint and a
+`KALSHI_VERIFIED` settlement. Samples without that verified truth are
+excluded. This capture is research-only and is not read by live prediction,
+checkpoint, lock, warning, or execution paths.
+
+The capture is intended to support a later chronological replay of the exact
+time-based radar filter. It does not create historical one-second data for
+contracts observed before this instrumentation is deployed; those older
+30-second/10-second snapshots are too sparse to reconstruct the six-second
+reversal timer reliably.
+
 ## Tests
 
 Tests require `TEST_DATABASE_URL` to point to a dedicated disposable PostgreSQL test database. The test bootstrap routes the suite to this URL and clears the SATSIGNAL ledger tables before each test. Never point it at the production Supabase database.
