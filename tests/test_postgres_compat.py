@@ -30,7 +30,7 @@ def test_insert_returning_row_is_preserved_for_integrity_verification():
     returned_row = {
         "id": 731,
         "timestamp_iso": "2026-12-12 12:34:56 UTC",
-        "epoch_ts": 1797088496.25,
+        "epoch_ts": 1797078896.25,
     }
     raw_connection = FakeConnection(FakeCursor([returned_row], rowcount=1))
     connection = ConnectionAdapter(raw_connection)
@@ -38,7 +38,7 @@ def test_insert_returning_row_is_preserved_for_integrity_verification():
     cursor = connection.execute(
         "INSERT INTO predictions (timestamp_iso, epoch_ts) "
         "VALUES (?, ?) RETURNING id, timestamp_iso, epoch_ts",
-        ("2026-12-12 12:34:56 UTC", 1797088496.25),
+        ("2026-12-12 12:34:56 UTC", 1797078896.25),
     )
 
     assert cursor.rowcount == 1
@@ -50,7 +50,7 @@ def test_insert_returning_row_is_preserved_for_integrity_verification():
     assert "RETURNING id, timestamp_iso, epoch_ts" in raw_connection.executed_sql
     assert raw_connection.executed_params == (
         "2026-12-12 12:34:56 UTC",
-        1797088496.25,
+        1797078896.25,
     )
 
 
