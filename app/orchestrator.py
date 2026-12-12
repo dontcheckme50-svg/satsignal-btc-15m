@@ -785,9 +785,10 @@ class PredictorOrchestrator:
         )
         official_brti_price = market_state["official_brti_price"] if brti_is_fresh else None
 
-        # A directional verdict requires the complete evidence contract:
-        # fresh spot, matching live book, fresh official Kalshi market, and
-        # fresh official CF Benchmarks BRTI. Binance/synthetic venues cannot
+        # A directional verdict requires the complete data-integrity contract:
+        # fresh spot, matching live book, fresh official Kalshi contract metadata,
+        # and fresh official CF Benchmarks BRTI. Kalshi YES/NO odds do not select
+        # the forecast direction. Binance/synthetic venues cannot
         # substitute for missing official benchmark data.
         # Research may continue from fresh spot/tape and a still-active,
         # previously verified official contract identity. A stale Kalshi quote
