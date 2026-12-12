@@ -910,7 +910,7 @@ class PredictionLedger:
             rows = conn.execute(
                 """SELECT cp.contract_ticker, cp.checkpoint_type, cp.epoch_ts,
                           cp.seconds_remaining, cp.signal, cp.confidence,
-                          cp.up_prob, cp.down_prob,
+                          cp.up_prob, cp.down_prob, cp.payload_json,
                           s.actual_outcome, s.settlement_source
                    FROM checkpoint_predictions cp
                    INNER JOIN verified_contract_settlements s

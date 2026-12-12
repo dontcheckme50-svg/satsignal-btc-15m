@@ -1,23 +1,39 @@
 from app.checkpoint_comparison_backtest import evaluate_checkpoint_comparison
 
 
-def _row(ticker, checkpoint, signal, outcome, epoch, up_probability, source="KALSHI_VERIFIED"):
+def _row(ticker, checkpoint, signal, outcome, epoch, up_probability, source="KALSHI_VERIFIED", late_capture=False):
     return {
         "contract_ticker": ticker,
         "checkpoint_type": checkpoint,
         "epoch_ts": epoch,
-        "seconds_remaining": {
-            "PRIMARY_10M": 600.0,
-            "CONFIRM_7M": 420.0,
-            "BACKUP_5M": 300.0,
-            "SETTLEMENT_2M": 120.0,
-        }[checkpoint],
+        "seconds_remaining": (
+            90.0 if checkpoint == "SETTLEMENT_2M" and late_capture else {
+                "PRIMARY_10M": 600.0,
+                "CONFIRM_7M": 420.0,
+                "BACKUP_5M": 300.0,
+                "SETTLEMENT_2M": 120.0,
+            }[checkpoint]
+        ),
         "signal": signal,
         "confidence": 70.0,
         "up_prob": up_probability,
         "down_prob": 1.0 - up_probability,
         "actual_outcome": outcome,
         "settlement_source": source,
+        "payload": {
+            "capture_target_seconds": {
+                "PRIMARY_10M": 600.0,
+                "CONFIRM_7M": 420.0,
+                "BACKUP_5M": 300.0,
+                "SETTLEMENT_2M": 120.0,
+            }[checkpoint],
+            "late_capture": late_capture,
+            "settlement_2m_evidence_v1": {
+                "late_capture": late_capture,
+                "captured_seconds_remaining": 90.0 if late_capture else 120.0,
+                "capture_target_seconds": 120.0,
+            } if checkpoint == "SETTLEMENT_2M" else {},
+        },
     }
 
 
@@ -63,6 +79,7 @@ def _sample_rows():
                     "SETTLEMENT_2M": 120.0,
                 }[checkpoint]),
                 up_probability,
+                late_capture=(ticker == "KXBTC15M-20NOV261215-02" and checkpoint == "SETTLEMENT_2M"),
             ))
 
     # Neither a proxy-settled row nor a malformed ticker may enter official stats.
@@ -92,12 +109,24 @@ def test_checkpoint_comparison_uses_verified_only_and_matched_cohorts():
     assert available["SETTLEMENT_2M"]["passes"] == 1
     assert available["SETTLEMENT_2M"]["directional_accuracy_pct"] == 100.0
     assert available["SETTLEMENT_2M"]["directional_coverage_pct"] == 66.67
+    assert available["SETTLEMENT_2M"]["on_time_captures"] == 2
+    assert available["SETTLEMENT_2M"]["late_captures"] == 1
+    assert available["SETTLEMENT_2M"]["mean_seconds_remaining_at_capture"] == 110.0
 
     core = result["matched_core_cohort"]
     assert core["matched_contracts"] == 3
     assert all(
         metric["contracts"] == 3 for metric in core["metrics"].values()
     )
+
+    on_time_core = result["matched_core_on_time_2m_cohort"]
+    assert on_time_core["matched_contracts"] == 2
+    assert all(
+        metric["contracts"] == 2 for metric in on_time_core["metrics"].values()
+    )
+    on_time_transition = result["on_time_2m_paired_direction_transitions"]["10m_to_2m"]
+    assert on_time_transition["paired_contracts"] == 2
+    assert on_time_transition["flips_corrected_earlier_wrong_to_later_right"] == 1
 
     backup = result["matched_conditional_backup_cohort"]
     assert backup["matched_contracts"] == 2

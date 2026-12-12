@@ -6,6 +6,7 @@ This is descriptive, read-only research; it never changes live prediction logic.
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 import math
 import re
 
@@ -72,6 +73,30 @@ def _normalise_row(raw: dict) -> dict | None:
     ):
         return None
 
+    payload = raw.get("payload")
+    if not isinstance(payload, dict):
+        payload = raw.get("payload_json")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    two_minute_detail = payload.get("settlement_2m_evidence_v1")
+    if not isinstance(two_minute_detail, dict):
+        two_minute_detail = {}
+    late_capture = payload.get("late_capture")
+    if not isinstance(late_capture, bool):
+        late_capture = two_minute_detail.get("late_capture")
+    if not isinstance(late_capture, bool):
+        late_capture = None
+
+    capture_target = _finite_number(payload.get("capture_target_seconds"))
+    if capture_target is None:
+        capture_target = _finite_number(two_minute_detail.get("capture_target_seconds"))
+
     return {
         "contract_ticker": ticker,
         "checkpoint_type": checkpoint_type,
@@ -83,6 +108,8 @@ def _normalise_row(raw: dict) -> dict | None:
         "down_prob": down_probability,
         "actual_outcome": outcome,
         "settlement_source": source,
+        "late_capture": late_capture,
+        "capture_target_seconds": capture_target,
     }
 
 
@@ -96,6 +123,10 @@ def _summarise(rows: list[dict]) -> dict:
         for row in rows
     ]
     count = len(rows)
+    timing_known = [row for row in rows if row["late_capture"] is not None]
+    late_count = sum(row["late_capture"] is True for row in timing_known)
+    on_time_count = sum(row["late_capture"] is False for row in timing_known)
+    remaining_values = [row["seconds_remaining"] for row in rows]
 
     return {
         "verified_records": count,
@@ -118,6 +149,17 @@ def _summarise(rows: list[dict]) -> dict:
             round(sum(row["confidence"] for row in directional) / len(directional), 2)
             if directional else None
         ),
+        "mean_seconds_remaining_at_capture": (
+            round(sum(remaining_values) / len(remaining_values), 2)
+            if remaining_values else None
+        ),
+        "on_time_captures": on_time_count,
+        "late_captures": late_count,
+        "capture_timing_unknown": count - len(timing_known),
+        "late_capture_pct_of_known_timing": (
+            round(late_count / len(timing_known) * 100.0, 2)
+            if timing_known else None
+        ),
         "sample_status": (
             "DESCRIPTIVE_ONLY"
             if count >= MIN_DESCRIPTIVE_SAMPLE else "LIMITED_SAMPLE"
@@ -126,11 +168,17 @@ def _summarise(rows: list[dict]) -> dict:
     }
 
 
-def _matched_cohort(by_contract: dict[str, dict], required_types: tuple[str, ...]) -> dict:
+def _matched_cohort(
+    by_contract: dict[str, dict],
+    required_types: tuple[str, ...],
+    selected_tickers: list[str] | None = None,
+) -> dict:
+    candidates = selected_tickers if selected_tickers is not None else by_contract.keys()
     tickers = sorted(
         ticker
-        for ticker, records in by_contract.items()
-        if all(checkpoint in records for checkpoint in required_types)
+        for ticker in candidates
+        if ticker in by_contract
+        and all(checkpoint in by_contract[ticker] for checkpoint in required_types)
     )
     metrics = {
         checkpoint: _summarise([
@@ -265,6 +313,10 @@ def evaluate_checkpoint_comparison(rows: list[dict]) -> dict:
         ticker for ticker, records in by_contract.items()
         if all(checkpoint in records for checkpoint in CHECKPOINT_TYPES)
     ]
+    core_on_time_tickers = [
+        ticker for ticker in core_tickers
+        if by_contract[ticker]["SETTLEMENT_2M"]["late_capture"] is False
+    ]
 
     transitions = {
         "10m_to_2m": _paired_transition(
@@ -289,8 +341,19 @@ def evaluate_checkpoint_comparison(rows: list[dict]) -> dict:
         "duplicate_rows_ignored": duplicate_rows_ignored,
         "available_checkpoint_metrics": available_metrics,
         "matched_core_cohort": core,
+        "matched_core_on_time_2m_cohort": _matched_cohort(
+            by_contract, CORE_CHECKPOINT_TYPES, core_on_time_tickers
+        ),
         "matched_conditional_backup_cohort": backup,
         "paired_direction_transitions": transitions,
+        "on_time_2m_paired_direction_transitions": {
+            "10m_to_2m": _paired_transition(
+                by_contract, core_on_time_tickers, "PRIMARY_10M", "SETTLEMENT_2M"
+            ),
+            "7m_to_2m": _paired_transition(
+                by_contract, core_on_time_tickers, "CONFIRM_7M", "SETTLEMENT_2M"
+            ),
+        },
         "method": (
             "Only official KXBTC15M checkpoint rows joined to KALSHI_VERIFIED outcomes "
             "are included. Each contract/checkpoint contributes at most one immutable "
@@ -298,8 +361,11 @@ def evaluate_checkpoint_comparison(rows: list[dict]) -> dict:
             "and 2m settlement checkpoint on the same contracts. The 5m backup is "
             "conditional by design and is reported both on its available records and "
             "on the smaller four-checkpoint matched subset; it is not compared as if "
-            "it covered every contract. Directional accuracy excludes WAIT, while WAIT "
-            "is counted as a pass and contributes to coverage. Brier score uses stored "
+            "it covered every contract. The strict on-time 2m cohort includes only "
+            "two-minute captures not marked late by the live capture process. Capture "
+            "timing is summarized for each checkpoint type. Directional accuracy "
+            "excludes WAIT, while WAIT is counted as a pass and contributes to coverage. "
+            "Brier score uses stored "
             "UP probabilities for every verified record. Pairwise direction-change "
             "accuracy uses only contracts where both checkpoints issued UP/DOWN; WAIT "
             "counts are shown separately. This is descriptive historical scoring, not "

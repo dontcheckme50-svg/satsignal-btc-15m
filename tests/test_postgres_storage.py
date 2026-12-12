@@ -311,6 +311,15 @@ def test_postgres_checkpoint_comparison_query_returns_only_verified_official_row
                 "checkpoint_type": checkpoint_type,
                 "seconds_remaining": seconds,
                 "signal": signal,
+                "payload": {
+                    "capture_target_seconds": seconds,
+                    "late_capture": False,
+                    "settlement_2m_evidence_v1": {
+                        "late_capture": False,
+                        "captured_seconds_remaining": seconds,
+                        "capture_target_seconds": 120.0,
+                    } if checkpoint_type == "SETTLEMENT_2M" else {},
+                },
             }
         )
 
@@ -330,6 +339,8 @@ def test_postgres_checkpoint_comparison_query_returns_only_verified_official_row
     }
     assert all(row["settlement_source"] == "KALSHI_VERIFIED" for row in rows)
     assert all(row["actual_outcome"] == "UP" for row in rows)
+    settlement_row = next(row for row in rows if row["checkpoint_type"] == "SETTLEMENT_2M")
+    assert '"late_capture": false' in settlement_row["payload_json"]
 
 
 def test_postgres_contract_scoped_locks_are_first_write_wins_under_concurrency():
