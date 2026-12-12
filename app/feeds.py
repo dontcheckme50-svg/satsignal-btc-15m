@@ -211,6 +211,11 @@ class MarketDataHub:
             "last_valid_binance_book_ts": None,
             "last_valid_coinbase_trade_ts": None,
             "coinbase_last_heartbeat_ts": None,
+            "coinbase_last_heartbeat_sequence": None,
+            "coinbase_last_trade_id": None,
+            "coinbase_last_match_received_ts": None,
+            "coinbase_trade_gap_count": 0,
+            "coinbase_last_trade_gap": None,
             "coinbase_level2_snapshot_ts": None,
             "coinbase_level2_bid_levels": 0,
             "coinbase_level2_ask_levels": 0,
@@ -671,6 +676,34 @@ class MarketDataHub:
         if normalized == "sell":
             return False
         return None
+
+    @staticmethod
+    def _coinbase_positive_int(value) -> Optional[int]:
+        """Parse a positive integer identifier without accepting booleans/floats."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value > 0 else None
+        if isinstance(value, str) and value.isdigit():
+            parsed = int(value)
+            return parsed if parsed > 0 else None
+        return None
+
+    @classmethod
+    def _coinbase_trade_id(cls, message) -> Optional[int]:
+        if not isinstance(message, dict) or message.get("type") not in {"match", "last_match"}:
+            return None
+        return cls._coinbase_positive_int(message.get("trade_id"))
+
+    @classmethod
+    def _coinbase_heartbeat_state(cls, message):
+        if not isinstance(message, dict) or message.get("type") != "heartbeat":
+            return None
+        sequence = cls._coinbase_positive_int(message.get("sequence"))
+        last_trade_id = cls._coinbase_positive_int(message.get("last_trade_id"))
+        if sequence is None or last_trade_id is None:
+            return None
+        return sequence, last_trade_id
 
     @classmethod
     def _parse_coinbase_match(cls, msg, now: Optional[float] = None):
@@ -1280,6 +1313,8 @@ class MarketDataHub:
                 acknowledged = set()
                 subscribed = False
                 book_ready = False
+                last_trade_id = None
+                last_heartbeat_sequence = None
                 self._update_spot_diagnostics(
                     coinbase_subscription_ack_channels=[],
                     coinbase_subscription_pending_channels=list(required_channels),
@@ -1320,7 +1355,56 @@ class MarketDataHub:
                     if not subscribed or msg.get("product_id") != "BTC-USD":
                         continue
                     if typ == "heartbeat":
-                        self._update_spot_diagnostics(coinbase_last_heartbeat_ts=now)
+                        heartbeat = self._coinbase_heartbeat_state(msg)
+                        if heartbeat is None:
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            raise RuntimeError("Coinbase heartbeat omitted a valid sequence or last_trade_id")
+                        heartbeat_sequence, heartbeat_trade_id = heartbeat
+                        if (
+                            last_heartbeat_sequence is not None
+                            and heartbeat_sequence <= last_heartbeat_sequence
+                        ):
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            raise RuntimeError(
+                                "Coinbase heartbeat sequence did not advance "
+                                f"(previous={last_heartbeat_sequence}, current={heartbeat_sequence})"
+                            )
+                        if last_trade_id is None:
+                            # Establish a baseline only when the initial
+                            # last_match message was not received.
+                            last_trade_id = heartbeat_trade_id
+                        elif heartbeat_trade_id != last_trade_id:
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            self._update_spot_diagnostics(
+                                coinbase_trade_gap_count=self._spot_diagnostics_snapshot().get("coinbase_trade_gap_count", 0) + 1,
+                                coinbase_last_trade_gap={
+                                    "last_match_trade_id": last_trade_id,
+                                    "heartbeat_last_trade_id": heartbeat_trade_id,
+                                },
+                            )
+                            raise RuntimeError(
+                                "Coinbase heartbeat detected missing match messages "
+                                f"(last_match_trade_id={last_trade_id}, "
+                                f"heartbeat_last_trade_id={heartbeat_trade_id})"
+                            )
+                        last_heartbeat_sequence = heartbeat_sequence
+                        self._update_spot_diagnostics(
+                            coinbase_last_heartbeat_ts=now,
+                            coinbase_last_heartbeat_sequence=heartbeat_sequence,
+                            coinbase_last_trade_id=heartbeat_trade_id,
+                        )
+                        continue
+                    if typ == "last_match":
+                        baseline_trade_id = self._coinbase_trade_id(msg)
+                        if baseline_trade_id is None:
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            raise RuntimeError("Coinbase last_match message omitted a valid trade_id")
+                        if last_trade_id is None or baseline_trade_id > last_trade_id:
+                            last_trade_id = baseline_trade_id
+                        self._update_spot_diagnostics(
+                            coinbase_last_trade_id=last_trade_id,
+                            coinbase_last_match_received_ts=now,
+                        )
                         continue
                     if typ == "snapshot":
                         parsed = self._parse_coinbase_level2_snapshot(msg)
@@ -1359,6 +1443,27 @@ class MarketDataHub:
                         )
                         continue
                     if typ == "match":
+                        match_trade_id = self._coinbase_trade_id(msg)
+                        if match_trade_id is None:
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            raise RuntimeError("Coinbase match message omitted a valid trade_id")
+                        if last_trade_id is not None and match_trade_id <= last_trade_id:
+                            # Ignore a replayed/duplicate match, but never add
+                            # its volume to CVD a second time.
+                            continue
+                        if last_trade_id is not None and match_trade_id != last_trade_id + 1:
+                            self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
+                            self._update_spot_diagnostics(
+                                coinbase_trade_gap_count=self._spot_diagnostics_snapshot().get("coinbase_trade_gap_count", 0) + 1,
+                                coinbase_last_trade_gap={
+                                    "last_match_trade_id": last_trade_id,
+                                    "received_match_trade_id": match_trade_id,
+                                },
+                            )
+                            raise RuntimeError(
+                                "Coinbase match trade_id gap detected "
+                                f"(previous={last_trade_id}, current={match_trade_id})"
+                            )
                         trade = self._parse_coinbase_match(msg, now)
                         if trade is None:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
@@ -1367,7 +1472,11 @@ class MarketDataHub:
                             continue
                         trade_ts, price, qty, buyer_is_maker = trade
                         if self.ingest_trade(trade_ts, price, qty, buyer_is_maker, "COINBASE_FALLBACK"):
-                            self._update_spot_diagnostics(last_valid_coinbase_trade_ts=trade_ts)
+                            last_trade_id = match_trade_id
+                            self._update_spot_diagnostics(
+                                last_valid_coinbase_trade_ts=trade_ts,
+                                coinbase_last_trade_id=last_trade_id,
+                            )
                         else:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
                             with self._spot_diagnostics_lock:
