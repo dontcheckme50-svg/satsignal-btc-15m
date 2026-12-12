@@ -947,9 +947,12 @@ class PredictorOrchestrator:
         # Preserve the one-second raw inputs needed to replay the radar's
         # time-based hysteresis against verified contract settlements. This
         # compact research ledger is isolated from live decisions and locks.
-        if record_to_db and new_contract.is_official_kalshi:
+        raw_radar_writer = getattr(
+            self.ledger, "record_radar_leadership_raw_observation", None
+        )
+        if record_to_db and new_contract.is_official_kalshi and callable(raw_radar_writer):
             try:
-                self.ledger.record_radar_leadership_raw_observation(
+                raw_radar_writer(
                     contract_ticker=new_contract.ticker,
                     epoch_ts=ts,
                     seconds_remaining=max(0.0, new_contract.seconds_remaining),
