@@ -1237,7 +1237,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const marketEl = document.getElementById("market-health");
     try {
       const res = await fetch("/api/orchestrator/health", {cache:"no-store"});
-      if (!res.ok) throw new Error("Health endpoint unavailable");
+      if (!res.ok) throw new Error("Health endpoint returned HTTP " + res.status);
       const h = await res.json();
       systemEl.textContent = h.health || "UNKNOWN";
       systemEl.style.color = h.health === "HEALTHY" ? "var(--up)" : (h.health === "DEGRADED" || h.health === "STOPPED" ? "var(--down)" : "var(--wait)");
