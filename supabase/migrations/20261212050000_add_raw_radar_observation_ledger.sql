@@ -40,17 +40,8 @@ CREATE TABLE IF NOT EXISTS public.radar_leadership_raw_observations (
 CREATE INDEX IF NOT EXISTS idx_radar_raw_contract_epoch
     ON public.radar_leadership_raw_observations(contract_ticker, epoch_ts);
 
-DO $
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-        EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.radar_leadership_raw_observations FROM anon';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-        EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.radar_leadership_raw_observations FROM authenticated';
-    END IF;
-END
-$;
-
+REVOKE ALL PRIVILEGES ON TABLE public.radar_leadership_raw_observations
+    FROM PUBLIC;
 ALTER TABLE public.radar_leadership_raw_observations ENABLE ROW LEVEL SECURITY;
 
 COMMIT;
