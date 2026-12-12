@@ -9,7 +9,7 @@ MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
     / "supabase"
     / "migrations"
-    / "20261211010000_add_settlement_2m_checkpoint_type.sql"
+    / "20261212040131_add_settlement_2m_checkpoint_type.sql"
 )
 
 
