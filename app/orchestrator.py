@@ -944,6 +944,45 @@ class PredictorOrchestrator:
             kalshi_quote_age_sec=kalshi_age,
             trade_history=trade_history,
         )
+        # Preserve the one-second raw inputs needed to replay the radar's
+        # time-based hysteresis against verified contract settlements. This
+        # compact research ledger is isolated from live decisions and locks.
+        if record_to_db and new_contract.is_official_kalshi:
+            try:
+                self.ledger.record_radar_leadership_raw_observation(
+                    contract_ticker=new_contract.ticker,
+                    epoch_ts=ts,
+                    seconds_remaining=max(0.0, new_contract.seconds_remaining),
+                    strike_price=new_contract.strike_price,
+                    close_timestamp=new_contract.close_timestamp,
+                    radar_status=radar_leadership.status,
+                    raw_provisional_leader=getattr(
+                        radar_leadership.raw_provisional_leader, "value",
+                        radar_leadership.raw_provisional_leader or "WAIT",
+                    ),
+                    raw_leadership_state=(
+                        radar_leadership.raw_leadership_state or "UNAVAILABLE"
+                    ),
+                    provisional_quality=radar_leadership.provisional_quality,
+                    raw_effective_control=getattr(
+                        radar_leadership.raw_effective_control, "value",
+                        radar_leadership.raw_effective_control or "WAIT",
+                    ),
+                    raw_control_margin=radar_leadership.raw_control_margin,
+                    evidence_quality=radar_leadership.evidence_quality,
+                    absorption_detected=absorption_reversal.absorption_detected,
+                    reversal_confirmed=radar_leadership.reversal_confirmed,
+                    reversal_direction=getattr(
+                        absorption_reversal.directional_bias, "value",
+                        absorption_reversal.directional_bias or "WAIT",
+                    ),
+                    official_brti_fresh=bool(brti_is_fresh),
+                    official_brti_price=official_brti_price if brti_is_fresh else None,
+                )
+            except Exception:
+                logger.exception(
+                    "Raw radar research persistence failed; live decision cycle continues"
+                )
         # Early structure hold/failure engine: active-contract official BRTI
         # swing structure, confirmed radar leadership, and confirmed absorption.
         # Its score is supplied to Engine D/F and the final arbiter; it is not
