@@ -546,6 +546,21 @@ def _research_warning_metrics(
         truth["primary_checkpoint_signal"] == truth["actual_outcome"]
         for truth in contract_truth.values()
     )
+    false_positive_details = []
+    for ticker in sorted(false_positives):
+        warning = warnings[ticker]
+        truth = contract_truth[ticker]
+        false_positive_details.append({
+            "contract_ticker": ticker,
+            "reference_signal": truth["primary_checkpoint_signal"],
+            "proposed_reversal": warning.get("proposed_reversal"),
+            "actual_outcome": truth["actual_outcome"],
+            "warning_type": warning.get("warning_type"),
+            "seconds_remaining": warning.get("seconds_remaining"),
+            "epoch_ts": warning.get("epoch_ts"),
+            "feature_profile": warning.get("feature_profile") or {},
+        })
+
     return {
         "eligible_contracts": len(contract_truth),
         "baseline_correct": baseline_correct,
@@ -563,6 +578,7 @@ def _research_warning_metrics(
         "hypothetical_adjusted_accuracy_pct": round(
             adjusted_correct / len(contract_truth) * 100.0, 2
         ) if contract_truth else None,
+        "false_positive_details": false_positive_details,
         "feature_breakdown": _feature_breakdown(opportunities, warnings, contract_truth),
     }
 
