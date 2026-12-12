@@ -1292,8 +1292,18 @@ class MarketDataHub:
                     msg, now = json.loads(raw), time.time()
                     typ = msg.get("type")
                     if typ == "error":
-                        error_text = str(msg.get("message") or msg)
-                        self._update_spot_diagnostics(coinbase_last_protocol_error=error_text)
+                        # Retain the full exchange error envelope. Logging only
+                        # msg["message"] can discard the Coinbase error type,
+                        # reason, and rejected subscription details needed to
+                        # repair a fallback subscription safely.
+                        error_text = json.dumps(
+                            msg, sort_keys=True, separators=(",", ":"), default=str
+                        )
+                        if len(error_text) > 1200:
+                            error_text = error_text[:1200] + "...[truncated]"
+                        self._update_spot_diagnostics(
+                            coinbase_last_protocol_error=error_text
+                        )
                         raise RuntimeError(f"Coinbase protocol error: {error_text}")
                     if typ == "subscriptions":
                         acknowledged.update(self._coinbase_acknowledged_channels(msg))
