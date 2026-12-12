@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS public.radar_leadership_raw_observations (
     epoch_ts DOUBLE PRECISION NOT NULL,
     seconds_remaining DOUBLE PRECISION NOT NULL CHECK (seconds_remaining >= 0),
     strike_price DOUBLE PRECISION NOT NULL CHECK (strike_price > 0),
-    close_timestamp DOUBLE PRECISION NOT NULL CHECK (close_timestamp > 0),
+    close_timestamp DOUBLE PRECISION NOT NULL CHECK (close_timestamp > epoch_ts),
     radar_status TEXT NOT NULL,
     raw_provisional_leader TEXT NOT NULL
         CHECK (raw_provisional_leader IN ('UP','DOWN','WAIT')),
