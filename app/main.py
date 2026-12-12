@@ -507,6 +507,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale">These research checkpoints are recorded separately from the official immutable prediction lock. A 5-minute backup is recorded only when the primary was passed or not confirmed.</div>
       <div id="checkpoint-scoreboard" class="kv">Waiting for checkpoint records.</div>
       <div id="checkpoint-records" class="rationale">No checkpoint recorded for this contract yet.</div>
+      <div class="divider"></div>
+      <h4>Verified Kalshi Outcome Comparison</h4>
+      <div id="checkpoint-comparison-summary" class="rationale">Loading matched-cohort settlement results...</div>
+      <div id="checkpoint-comparison-status" class="rationale">Waiting for first refresh.</div>
+      <div class="table-wrap" style="margin-top:10px;">
+        <table>
+          <thead><tr><th>Cohort</th><th>Checkpoint</th><th>Contracts</th><th>UP/DOWN Calls</th><th>Wins / Losses</th><th>Accuracy</th><th>Coverage</th><th>WAIT Passes</th></tr></thead>
+          <tbody id="checkpoint-comparison-body"><tr><td colspan="8">Loading verified settlement comparison...</td></tr></tbody>
+        </table>
+      </div>
+      <div id="checkpoint-comparison-transitions" class="rationale"></div>
+      <div class="rationale">Only official KXBTC15M records with KALSHI_VERIFIED settlements count. WAIT is a pass, not a loss. Small samples are limited evidence; this panel is historical research only and never controls live predictions. <a class="api-link" href="/api/checkpoints/backtest" target="_blank" rel="noopener">Raw comparison JSON</a>.</div>
     </div>
     <div class="card" id="checkpoint-shadow-guard">
       <h3>SHADOW GUARD <span id="shadow-guard-status" class="badge sig-WAIT">WAITING</span></h3>
@@ -766,6 +778,88 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }).join("\\n")
       : "No checkpoint recorded for this contract yet.";
   }
+  function renderCheckpointComparison(data) {
+    const summaryEl = document.getElementById("checkpoint-comparison-summary");
+    const statusEl = document.getElementById("checkpoint-comparison-status");
+    const bodyEl = document.getElementById("checkpoint-comparison-body");
+    const transitionsEl = document.getElementById("checkpoint-comparison-transitions");
+    const core = data?.matched_core_cohort || {};
+    const onTime = data?.matched_core_on_time_2m_cohort || {};
+    const backup = data?.matched_conditional_backup_cohort || {};
+    const accepted = Number(data?.accepted_verified_records || 0);
+    const count = (value) => Number.isFinite(Number(value)) ? String(Number(value)) : "0";
+    const pct = (value) => value == null || !Number.isFinite(Number(value))
+      ? "--" : Number(value).toFixed(1) + "%";
+    const metricRows = [
+      ["Core matched", "10m Primary", core.metrics?.PRIMARY_10M],
+      ["Core matched", "7m Confirmation", core.metrics?.CONFIRM_7M],
+      ["Core matched", "2m Settlement", core.metrics?.SETTLEMENT_2M],
+      ["On-time 2m matched", "10m Primary", onTime.metrics?.PRIMARY_10M],
+      ["On-time 2m matched", "7m Confirmation", onTime.metrics?.CONFIRM_7M],
+      ["On-time 2m matched", "2m Settlement", onTime.metrics?.SETTLEMENT_2M],
+      ["Conditional 4-checkpoint matched", "5m Backup", backup.metrics?.BACKUP_5M],
+      ["Conditional 4-checkpoint matched", "2m Settlement", backup.metrics?.SETTLEMENT_2M]
+    ];
+    bodyEl.innerHTML = metricRows.map(([cohortLabel, checkpointLabel, metric]) => {
+      const row = metric || {};
+      return "<tr><td>" + cohortLabel + "</td><td>" + checkpointLabel + "</td>"
+        + "<td>" + count(row.contracts) + "</td>"
+        + "<td>" + count(row.directional_calls) + "</td>"
+        + "<td>" + count(row.wins) + " / " + count(row.losses) + "</td>"
+        + "<td>" + pct(row.directional_accuracy_pct) + "</td>"
+        + "<td>" + pct(row.directional_coverage_pct) + "</td>"
+        + "<td>" + count(row.passes) + "</td></tr>";
+    }).join("");
+    if (accepted === 0 || data?.status === "NO_VERIFIED_CHECKPOINT_DATA") {
+      summaryEl.textContent = "No verified official KXBTC15M checkpoint settlements are available yet. Accuracy remains unavailable; proxy or unverified outcomes are excluded.";
+    } else {
+      summaryEl.textContent = "Accepted " + accepted + " verified checkpoint records · core matched contracts: "
+        + count(core.matched_contracts) + " · strict on-time 2m matched contracts: "
+        + count(onTime.matched_contracts) + " · conditional four-checkpoint contracts: "
+        + count(backup.matched_contracts);
+    }
+    statusEl.textContent = "Last successful refresh: " + new Date().toLocaleTimeString()
+      + " · sample results remain descriptive until enough verified contracts accumulate.";
+    const transitions = data?.paired_direction_transitions || {};
+    const onTimeTransitions = data?.on_time_2m_paired_direction_transitions || {};
+    const transitionLine = (label, row) => {
+      if (!row) return label + ": unavailable";
+      return label + ": " + count(row.paired_contracts) + " paired · accuracy "
+        + pct(row.earlier_accuracy_on_same_directional_pairs_pct) + " → "
+        + pct(row.later_accuracy_on_same_directional_pairs_pct) + " · flips "
+        + count(row.direction_flips) + " (corrected " + count(row.flips_corrected_earlier_wrong_to_later_right)
+        + " / harmed " + count(row.flips_harmed_earlier_right_to_later_wrong) + ") · later WAIT "
+        + count(row.later_waits);
+    };
+    transitionsEl.textContent = [
+      "All matched contracts — " + transitionLine("10m → 2m", transitions["10m_to_2m"]),
+      transitionLine("7m → 2m", transitions["7m_to_2m"]),
+      transitionLine("Conditional 5m → 2m", transitions["5m_backup_to_2m"]),
+      "Strict on-time 2m subset — " + transitionLine("10m → 2m", onTimeTransitions["10m_to_2m"]),
+      transitionLine("7m → 2m", onTimeTransitions["7m_to_2m"])
+    ].join("\n");
+  }
+
+  let checkpointComparisonInFlight = false;
+  async function fetchCheckpointComparison() {
+    if (checkpointComparisonInFlight) return;
+    checkpointComparisonInFlight = true;
+    try {
+      const response = await fetch("/api/checkpoints/backtest", {cache:"no-store"});
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      renderCheckpointComparison(await response.json());
+    } catch (error) {
+      document.getElementById("checkpoint-comparison-status").textContent =
+        "Refresh failed; the last successful comparison is retained. Check the read-only backtest endpoint.";
+      const summaryEl = document.getElementById("checkpoint-comparison-summary");
+      if (summaryEl.textContent.startsWith("Loading")) {
+        summaryEl.textContent = "Verified checkpoint comparison is temporarily unavailable. No live prediction or research record was changed.";
+      }
+    } finally {
+      checkpointComparisonInFlight = false;
+    }
+  }
+
   function updateUI(d) {
     if (!d || !d.contract) return;
     renderCheckpointPanel(d.checkpoint_predictions, d.checkpoint_scoreboard);
@@ -1330,6 +1424,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   scheduleNoOverlap(fetchOrchestratorHealth, 10000);
   scheduleNoOverlap(fetchStorageHealth, 30000);
   scheduleNoOverlap(fetchAbsorptionReversalStats, 30000);
+  scheduleNoOverlap(fetchCheckpointComparison, 60000);
 </script>
 </body>
 </html>"""
