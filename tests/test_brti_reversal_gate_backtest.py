@@ -1,6 +1,10 @@
 import pytest
 
-from app.brti_reversal_gate_backtest import _feature_breakdown, evaluate_brti_reversal_gate
+from app.brti_reversal_gate_backtest import (
+    _feature_breakdown,
+    _research_warning_metrics,
+    evaluate_brti_reversal_gate,
+)
 
 
 def _row(ticker, epoch, close, remaining, *, outcome="UP", primary="UP",
@@ -559,3 +563,57 @@ def test_feature_breakdown_scores_first_opportunity_direction_and_tracks_warning
         "warnings_matching_opportunity_direction": 1,
         "warnings_mismatching_opportunity_direction": 1,
     }
+
+
+
+def test_research_warning_metrics_lists_only_false_positive_contract_details():
+    warnings = {
+        "KXBTC15M-FP": {
+            "reference_signal": "UP",
+            "proposed_reversal": "DOWN",
+            "warning_type": "STRICT_RADAR_BRTI",
+            "seconds_remaining": 312.0,
+            "epoch_ts": 1680000123.5,
+            "feature_profile": {
+                "leadership_state": "CONFIRMED",
+                "aggressive_flow_aligned": False,
+                "cross_venue_status": "READY",
+            },
+        },
+        "KXBTC15M-TP": {
+            "reference_signal": "UP",
+            "proposed_reversal": "DOWN",
+            "warning_type": "PERSISTENCE_BRTI_LIQUIDITY",
+            "seconds_remaining": 270.0,
+            "epoch_ts": 1680000456.5,
+            "feature_profile": {"leadership_state": "ABSORPTION_WARNING"},
+        },
+    }
+    truth = {
+        "KXBTC15M-FP": {
+            "primary_checkpoint_signal": "UP",
+            "actual_outcome": "UP",
+        },
+        "KXBTC15M-TP": {
+            "primary_checkpoint_signal": "UP",
+            "actual_outcome": "DOWN",
+        },
+    }
+
+    report = _research_warning_metrics(warnings, truth, {})
+
+    assert report["false_positives"] == 1
+    assert report["false_positive_details"] == [{
+        "contract_ticker": "KXBTC15M-FP",
+        "reference_signal": "UP",
+        "proposed_reversal": "DOWN",
+        "actual_outcome": "UP",
+        "warning_type": "STRICT_RADAR_BRTI",
+        "seconds_remaining": 312.0,
+        "epoch_ts": 1680000123.5,
+        "feature_profile": {
+            "leadership_state": "CONFIRMED",
+            "aggressive_flow_aligned": False,
+            "cross_venue_status": "READY",
+        },
+    }]
