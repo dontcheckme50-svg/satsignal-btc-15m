@@ -32,7 +32,26 @@ def test_raw_radar_migration_executes_idempotently_against_postgres_test_databas
 
     migration_sql = MIGRATION_PATH.read_text(encoding="utf-8")
     with psycopg.connect(database_url, autocommit=True) as conn:
+        # Supabase provides these API roles; the disposable vanilla PostgreSQL
+        # CI database does not. Create only missing roles so the real migration
+        # can be exercised without weakening its production grants/revokes.
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    CREATE ROLE anon;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    CREATE ROLE authenticated;
+                END IF;
+            END
+            $$;
+            """
+        )
         conn.execute(migration_sql, prepare=False)
+        conn.execute(migration_sql, prepare=False)
+
         row = conn.execute(
             """
             SELECT relrowsecurity
@@ -49,8 +68,18 @@ def test_raw_radar_migration_executes_idempotently_against_postgres_test_databas
             ORDER BY ordinal_position
             """
         ).fetchall()
+        api_role_privileges = conn.execute(
+            """
+            SELECT
+                has_table_privilege('anon', 'public.radar_leadership_raw_observations', 'SELECT'),
+                has_table_privilege('anon', 'public.radar_leadership_raw_observations', 'INSERT'),
+                has_table_privilege('authenticated', 'public.radar_leadership_raw_observations', 'SELECT'),
+                has_table_privilege('authenticated', 'public.radar_leadership_raw_observations', 'INSERT')
+            """
+        ).fetchone()
 
     assert row is not None and row[0] is True
+    assert api_role_privileges == (False, False, False, False)
     assert [item[0] for item in columns] == [
         "contract_ticker",
         "observation_bucket",
