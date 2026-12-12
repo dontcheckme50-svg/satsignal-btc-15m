@@ -91,11 +91,14 @@ def _evaluate_contract(rows: list[dict]) -> dict:
 
     for row in ordered:
         epoch = _finite(row.get("epoch_ts"), "epoch_ts")
-        if epoch <= checkpoint_epoch or epoch >= close_timestamp:
+        if epoch >= close_timestamp:
             continue
 
+        # Replay pre-checkpoint observations too: the production radar filter
+        # is contract-scoped and already carries state into PRIMARY_10M.
+        after_checkpoint = epoch > checkpoint_epoch
         raw_control = _signal(row.get("raw_effective_control"))
-        if first_raw_opposition is None and raw_control == (
+        if after_checkpoint and first_raw_opposition is None and raw_control == (
             Signal.DOWN if checkpoint_signal == Signal.UP else Signal.UP
         ):
             first_raw_opposition = epoch
@@ -121,6 +124,9 @@ def _evaluate_contract(rows: list[dict]) -> dict:
             reversal_confirmed=bool(row.get("reversal_confirmed")),
             reversal_direction=_signal(row.get("reversal_direction")),
         )
+        if not after_checkpoint:
+            continue
+
         samples_after_checkpoint += 1
         final_raw = raw_control if ready else Signal.WAIT
         final_stable = snapshot.effective_control
