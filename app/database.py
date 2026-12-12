@@ -164,6 +164,31 @@ class PredictionLedger:
                     seconds_remaining DOUBLE PRECISION NOT NULL,
                     payload_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS radar_leadership_raw_observations (
+                    contract_ticker TEXT NOT NULL,
+                    observation_bucket BIGINT NOT NULL,
+                    epoch_ts DOUBLE PRECISION NOT NULL,
+                    seconds_remaining DOUBLE PRECISION NOT NULL CHECK (seconds_remaining >= 0),
+                    strike_price DOUBLE PRECISION NOT NULL CHECK (strike_price > 0),
+                    close_timestamp DOUBLE PRECISION NOT NULL CHECK (close_timestamp > 0),
+                    radar_status TEXT NOT NULL,
+                    raw_provisional_leader TEXT NOT NULL CHECK (raw_provisional_leader IN ('UP','DOWN','WAIT')),
+                    raw_leadership_state TEXT NOT NULL,
+                    provisional_quality DOUBLE PRECISION NOT NULL CHECK (provisional_quality BETWEEN 0 AND 1),
+                    raw_effective_control TEXT NOT NULL CHECK (raw_effective_control IN ('UP','DOWN','WAIT')),
+                    raw_control_margin DOUBLE PRECISION NOT NULL,
+                    evidence_quality DOUBLE PRECISION NOT NULL CHECK (evidence_quality BETWEEN 0 AND 1),
+                    absorption_detected BOOLEAN NOT NULL,
+                    reversal_confirmed BOOLEAN NOT NULL,
+                    reversal_direction TEXT NOT NULL CHECK (reversal_direction IN ('UP','DOWN','WAIT')),
+                    official_brti_fresh BOOLEAN NOT NULL,
+                    official_brti_price DOUBLE PRECISION,
+                    PRIMARY KEY (contract_ticker, observation_bucket),
+                    CHECK (
+                        official_brti_fresh = FALSE
+                        OR (official_brti_price IS NOT NULL AND official_brti_price > 0)
+                    )
+                );
                 CREATE TABLE IF NOT EXISTS checkpoint_predictions (
                     id BIGSERIAL PRIMARY KEY,
                     contract_ticker TEXT NOT NULL,
@@ -280,6 +305,7 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_pred_ticker ON predictions(contract_ticker);
                 CREATE INDEX IF NOT EXISTS idx_pred_settled ON predictions(settled);
                 CREATE INDEX IF NOT EXISTS idx_observation_contract_epoch ON prediction_observations(contract_ticker, epoch_ts);
+                CREATE INDEX IF NOT EXISTS idx_radar_raw_contract_epoch ON radar_leadership_raw_observations(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_checkpoint_contract_epoch ON checkpoint_predictions(contract_ticker, epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_checkpoint_unsettled ON checkpoint_predictions(settled);
                 CREATE INDEX IF NOT EXISTS idx_early_engine_checkpoints_unsettled ON early_engine_checkpoints(settled);
@@ -1989,6 +2015,149 @@ class PredictionLedger:
             item["seconds_remaining"] = float(item["seconds_remaining"])
             item["primary_checkpoint_epoch_ts"] = float(item["primary_checkpoint_epoch_ts"])
             item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+
+    def record_radar_leadership_raw_observation(
+        self,
+        *,
+        contract_ticker: str,
+        epoch_ts: float,
+        seconds_remaining: float,
+        strike_price: float,
+        close_timestamp: float,
+        radar_status: str,
+        raw_provisional_leader: str,
+        raw_leadership_state: str,
+        provisional_quality: float,
+        raw_effective_control: str,
+        raw_control_margin: float,
+        evidence_quality: float,
+        absorption_detected: bool,
+        reversal_confirmed: bool,
+        reversal_direction: str,
+        official_brti_fresh: bool,
+        official_brti_price: Optional[float],
+    ) -> bool:
+        """Persist one compact immutable raw-radar sample per contract-second."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Raw radar observations require an official BTC 15-minute contract")
+        signals = (raw_provisional_leader, raw_effective_control, reversal_direction)
+        if any(signal not in ("UP", "DOWN", "WAIT") for signal in signals):
+            raise ValueError("Raw radar observation contains an invalid direction")
+        numeric = {
+            "epoch_ts": epoch_ts,
+            "seconds_remaining": seconds_remaining,
+            "strike_price": strike_price,
+            "close_timestamp": close_timestamp,
+            "provisional_quality": provisional_quality,
+            "raw_control_margin": raw_control_margin,
+            "evidence_quality": evidence_quality,
+        }
+        for name, value in numeric.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"Invalid raw radar {name}") from None
+            if not math.isfinite(number):
+                raise ValueError(f"Invalid raw radar {name}")
+            numeric[name] = number
+        if (
+            numeric["epoch_ts"] <= 0
+            or numeric["seconds_remaining"] < 0
+            or numeric["strike_price"] <= 0
+            or numeric["close_timestamp"] <= 0
+            or not 0.0 <= numeric["provisional_quality"] <= 1.0
+            or not 0.0 <= numeric["evidence_quality"] <= 1.0
+        ):
+            raise ValueError("Raw radar observation is outside valid numeric bounds")
+        if official_brti_fresh:
+            if official_brti_price is None:
+                raise ValueError("Fresh official BRTI requires its observed price")
+            try:
+                brti_price = float(official_brti_price)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("Invalid official BRTI observation price") from None
+            if not math.isfinite(brti_price) or brti_price <= 0:
+                raise ValueError("Invalid official BRTI observation price")
+        else:
+            brti_price = None
+
+        bucket = int(numeric["epoch_ts"])
+        with self._connection() as conn:
+            row = conn.execute(
+                """INSERT INTO radar_leadership_raw_observations (
+                    contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                    strike_price, close_timestamp, radar_status, raw_provisional_leader,
+                    raw_leadership_state, provisional_quality, raw_effective_control,
+                    raw_control_margin, evidence_quality, absorption_detected,
+                    reversal_confirmed, reversal_direction, official_brti_fresh,
+                    official_brti_price
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
+                RETURNING observation_bucket""",
+                (
+                    contract_ticker, bucket, numeric["epoch_ts"],
+                    numeric["seconds_remaining"], numeric["strike_price"],
+                    numeric["close_timestamp"], str(radar_status or "UNAVAILABLE"),
+                    raw_provisional_leader, str(raw_leadership_state or "UNAVAILABLE"),
+                    numeric["provisional_quality"], raw_effective_control,
+                    numeric["raw_control_margin"], numeric["evidence_quality"],
+                    bool(absorption_detected), bool(reversal_confirmed),
+                    reversal_direction, bool(official_brti_fresh), brti_price,
+                ),
+            ).fetchone()
+            return row is not None
+
+    def get_radar_leadership_replay_rows(self) -> List[dict]:
+        """Load raw radar samples joined only to immutable official checkpoints and Kalshi settlements."""
+        with self._connection() as conn:
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.*, s.actual_outcome, s.settlement_source,
+                          1 AS settled,
+                          cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM radar_leadership_raw_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settled = 1
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            for name in (
+                "epoch_ts", "seconds_remaining", "strike_price", "close_timestamp",
+                "provisional_quality", "raw_control_margin", "evidence_quality",
+                "primary_checkpoint_epoch_ts",
+            ):
+                item[name] = float(item[name])
             result.append(item)
         return result
 
