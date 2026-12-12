@@ -695,6 +695,16 @@ class MarketDataHub:
             return None
         return cls._coinbase_positive_int(message.get("trade_id"))
 
+    @staticmethod
+    def _coinbase_trade_id_status(previous: Optional[int], current: int) -> str:
+        if previous is None:
+            return "BASELINE"
+        if current <= previous:
+            return "DUPLICATE"
+        if current == previous + 1:
+            return "NEXT"
+        return "GAP"
+
     @classmethod
     def _coinbase_heartbeat_state(cls, message):
         if not isinstance(message, dict) or message.get("type") != "heartbeat":
@@ -1373,7 +1383,7 @@ class MarketDataHub:
                             # Establish a baseline only when the initial
                             # last_match message was not received.
                             last_trade_id = heartbeat_trade_id
-                        elif heartbeat_trade_id != last_trade_id:
+                        elif self._coinbase_trade_id_status(last_trade_id, heartbeat_trade_id) != "DUPLICATE" or heartbeat_trade_id != last_trade_id:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
                             self._update_spot_diagnostics(
                                 coinbase_trade_gap_count=self._spot_diagnostics_snapshot().get("coinbase_trade_gap_count", 0) + 1,
@@ -1447,11 +1457,12 @@ class MarketDataHub:
                         if match_trade_id is None:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
                             raise RuntimeError("Coinbase match message omitted a valid trade_id")
-                        if last_trade_id is not None and match_trade_id <= last_trade_id:
+                        trade_id_status = self._coinbase_trade_id_status(last_trade_id, match_trade_id)
+                        if trade_id_status == "DUPLICATE":
                             # Ignore a replayed/duplicate match, but never add
                             # its volume to CVD a second time.
                             continue
-                        if last_trade_id is not None and match_trade_id != last_trade_id + 1:
+                        if trade_id_status == "GAP":
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
                             self._update_spot_diagnostics(
                                 coinbase_trade_gap_count=self._spot_diagnostics_snapshot().get("coinbase_trade_gap_count", 0) + 1,
