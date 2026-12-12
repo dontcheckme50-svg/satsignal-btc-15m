@@ -297,3 +297,48 @@ def test_absorption_warning_keeps_aggressor_as_developing_leader_when_price_stil
     assert report.provisional_leader == Signal.UP
     assert report.leadership_state == "ABSORPTION_WARNING"
     assert report.effective_control == Signal.WAIT
+
+
+def test_live_radar_holds_stable_control_through_a_single_opposite_tick():
+    engine = RadarLeadershipEngine()
+    contract = _contract()
+    aligned_flow = AbsorptionReversalReport(
+        status="READY",
+        classification="FLOW_ALIGNED",
+        buy_volume_15s=0.08,
+        sell_volume_15s=0.01,
+        aligned_response_bps=1.2,
+        trade_sample_quality=0.90,
+    )
+    up_evidence = _evidence()
+    stable = None
+    for second in range(5):
+        stable = engine.analyze(
+            up_evidence, aligned_flow, contract, now=100.0 + second
+        )
+
+    assert stable is not None
+    assert stable.effective_control == Signal.UP
+    assert stable.raw_effective_control == Signal.UP
+    assert stable.control_stability_state == "STABLE_UP"
+
+    down_evidence = _evidence(
+        buying_pressure_pct=20.0,
+        selling_pressure_pct=80.0,
+        trade_delta_60s=-0.8,
+        momentum_score=-80.0,
+        orderbook_imbalance=-0.5,
+        structure_bias="BEARISH_LH_LL",
+        signal=Signal.DOWN,
+    )
+    one_tick = engine.analyze(
+        down_evidence, aligned_flow, contract, now=105.0
+    )
+
+    assert one_tick.raw_effective_control == Signal.DOWN
+    assert one_tick.effective_control == Signal.UP
+    assert one_tick.control_stability_state in (
+        "STABLE_UP", "HOLDING_UP_THROUGH_NOISE"
+    )
+    assert one_tick.control_margin >= 0.0
+    assert one_tick.raw_control_margin < 0.0
