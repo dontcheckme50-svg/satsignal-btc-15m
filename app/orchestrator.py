@@ -978,7 +978,10 @@ class PredictorOrchestrator:
                     ),
                     raw_control_margin=radar_leadership.raw_control_margin,
                     evidence_quality=radar_leadership.evidence_quality,
-                    absorption_detected=absorption_reversal.absorption_detected,
+                    absorption_detected=bool(
+                        absorption_reversal.status == "READY"
+                        and absorption_reversal.absorption_detected
+                    ),
                     reversal_confirmed=radar_leadership.reversal_confirmed,
                     reversal_direction=getattr(
                         absorption_reversal.directional_bias, "value",
