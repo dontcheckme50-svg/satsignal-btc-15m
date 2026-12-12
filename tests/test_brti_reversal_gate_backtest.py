@@ -116,6 +116,26 @@ def test_rows_without_exact_payload_evaluation_timestamp_are_rejected():
     assert report["eligible_contracts_for_split"] == 1
     assert report["train"]["eligible_contracts"] == 1
 
+
+def test_post_settlement_observations_cannot_create_reversal_or_opportunity():
+    post_close = _row(
+        "KXBTC15M-POST-CLOSE", 1001.0, 1000.0, 1.0,
+        outcome="DOWN", primary="UP", control="DOWN", brti="DOWN", confirmed=True,
+    )
+
+    report = evaluate_brti_reversal_gate([post_close])
+
+    assert report["eligible_contracts_for_split"] == 1
+    assert report["contracts_with_reversal_candidate"] == 0
+    assert report["contracts_with_first_opposing_brti_opportunity"] == 0
+    assert report["rejected_rows"] == 1
+    train = report["research_warning_comparison"]["train"]
+    assert train["strict_radar_brti"]["warnings"] == 0
+    assert train["persistence_brti_liquidity"]["warnings"] == 0
+    assert train["combined"]["warnings"] == 0
+    assert train["combined"]["hypothetical_adjusted_accuracy_pct"] == 0.0
+
+
 def test_invalid_replay_configuration_is_rejected():
     with pytest.raises(ValueError):
         evaluate_brti_reversal_gate([], holdout_fraction=1.0)
