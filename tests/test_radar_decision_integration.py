@@ -313,7 +313,7 @@ def test_wide_or_missing_kalshi_quotes_are_not_used_as_market_direction():
     assert missing.kalshi_market_signal == Signal.WAIT
 
 
-def test_fresh_kalshi_market_conflict_withholds_otherwise_directional_verdict():
+def test_opposing_kalshi_market_quote_cannot_veto_satsignal_evidence():
     market_opposes = RadarLeadershipReport(
         kalshi_market_status="READY",
         kalshi_market_signal=Signal.DOWN,
@@ -323,23 +323,40 @@ def test_fresh_kalshi_market_conflict_withholds_otherwise_directional_verdict():
 
     final = _decide(market_opposes)
 
-    assert final.signal == Signal.WAIT
-    assert final.agreement_status == "CONTROL_CONFLICT"
-    assert "Fresh Kalshi YES quote implies DOWN" in final.rationale
+    assert final.signal == Signal.UP
+    assert final.directional_signal == Signal.UP
+    assert final.agreement_status == "STRONG_CONSENSUS"
+    assert any(
+        "Kalshi market read implies DOWN" in detail
+        and "SATSIGNAL's own evidence selects UP" in detail
+        and "cannot override" in detail
+        for detail in final.agreement_details
+    )
 
 
-def test_aligned_kalshi_market_read_is_included_in_final_consensus():
+def test_kalshi_quote_agreement_is_confirmation_only_and_does_not_change_probability():
     market_agrees = RadarLeadershipReport(
         kalshi_market_status="READY",
         kalshi_market_signal=Signal.UP,
         kalshi_yes_probability=0.70,
         kalshi_quote_spread=0.04,
     )
+    market_opposes = RadarLeadershipReport(
+        kalshi_market_status="READY",
+        kalshi_market_signal=Signal.DOWN,
+        kalshi_yes_probability=0.30,
+        kalshi_quote_spread=0.04,
+    )
 
-    final = _decide(market_agrees)
+    baseline = _decide()
+    aligned = _decide(market_agrees)
+    opposed = _decide(market_opposes)
 
-    assert final.signal == Signal.UP
-    assert "fresh Kalshi Market" in final.agreement_details[0]
+    assert baseline.signal == aligned.signal == opposed.signal == Signal.UP
+    assert baseline.up_probability == aligned.up_probability == opposed.up_probability
+    assert baseline.down_probability == aligned.down_probability == opposed.down_probability
+    assert any("confirmation only" in detail for detail in aligned.agreement_details)
+    assert any("cannot override" in detail for detail in opposed.agreement_details)
 
 
 
