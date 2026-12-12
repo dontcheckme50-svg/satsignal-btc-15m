@@ -2125,7 +2125,7 @@ class PredictionLedger:
                          AND actual_outcome IN ('UP', 'DOWN')
                        UNION ALL
                        SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
-                              p.epoch_ts AS settled_at_epoch
+                              NULL::DOUBLE PRECISION AS settled_at_epoch
                        FROM predictions p
                        WHERE p.is_official_lock = 1
                          AND p.settled = 1
@@ -2137,6 +2137,7 @@ class PredictionLedger:
                          )
                    )
                    SELECT o.*, s.actual_outcome, s.settlement_source,
+                          COALESCE(s.settled_at_epoch, o.close_timestamp) AS settled_at_epoch,
                           1 AS settled,
                           cp.epoch_ts AS primary_checkpoint_epoch_ts,
                           cp.signal AS primary_checkpoint_signal
@@ -2158,7 +2159,7 @@ class PredictionLedger:
             for name in (
                 "epoch_ts", "seconds_remaining", "strike_price", "close_timestamp",
                 "provisional_quality", "raw_control_margin", "evidence_quality",
-                "primary_checkpoint_epoch_ts",
+                "primary_checkpoint_epoch_ts", "settled_at_epoch",
             ):
                 item[name] = float(item[name])
             result.append(item)
