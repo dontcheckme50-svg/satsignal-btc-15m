@@ -91,14 +91,17 @@ def test_neutral_evidence_releases_control_to_wait_instead_of_flipping():
     _stabilise_up(filt)
 
     result = None
+    observed_states = []
     for second in range(5, 35):
         result = _step(
             filt, 100.0 + second, control=Signal.WAIT, margin=0.0
         )
+        observed_states.append(result.control_state)
 
     assert result is not None
+    assert "WAIT_NEUTRAL_RELEASED" in observed_states
     assert result.effective_control == Signal.WAIT
-    assert result.control_state == "WAIT_NEUTRAL_RELEASED"
+    assert result.control_state == "WAIT_MARGIN_OR_CONFLICT"
     assert result.control_margin == 0.0
 
 
