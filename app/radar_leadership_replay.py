@@ -98,12 +98,18 @@ def _evaluate_contract(rows: list[dict]) -> dict:
         # is contract-scoped and already carries state into PRIMARY_10M.
         after_checkpoint = epoch > checkpoint_epoch
         raw_control = _signal(row.get("raw_effective_control"))
-        if after_checkpoint and first_raw_opposition is None and raw_control == (
+        evidence_quality = _finite(row.get("evidence_quality"), "evidence_quality")
+        # Match RadarLeadershipEngine._stabilize_report's production readiness
+        # gate before the filter applies its own stricter control-quality floor.
+        ready = (
+            str(row.get("radar_status") or "").upper() == "READY"
+            and evidence_quality >= 0.45
+        )
+        if after_checkpoint and first_raw_opposition is None and ready and raw_control == (
             Signal.DOWN if checkpoint_signal == Signal.UP else Signal.UP
         ):
             first_raw_opposition = epoch
 
-        ready = str(row.get("radar_status") or "").upper() == "READY"
         snapshot = filter_engine.update(
             contract_ticker=ticker,
             now=epoch,
@@ -118,7 +124,7 @@ def _evaluate_contract(rows: list[dict]) -> dict:
             raw_control_margin=_finite(
                 row.get("raw_control_margin"), "raw_control_margin"
             ),
-            evidence_quality=_finite(row.get("evidence_quality"), "evidence_quality"),
+            evidence_quality=evidence_quality,
             inputs_ready=ready,
             absorption_detected=bool(row.get("absorption_detected")),
             reversal_confirmed=bool(row.get("reversal_confirmed")),
