@@ -179,6 +179,8 @@ def test_http_dashboard_and_health_endpoints():
     assert 'dashboardSocket.readyState !== WebSocket.OPEN' in dashboard
     assert 'FORECAST_STALE_AFTER_MS = 12000' in dashboard
     assert 'function markForecastStale(reason)' in dashboard
+    assert 'lastSnapshotServerEpochMs' in dashboard
+    assert 'serverSnapshotAgeMs' in dashboard
     assert 'Previous probabilities are hidden until a fresh state snapshot arrives.' in dashboard
     assert 'Health check failed · ' in dashboard
     assert 'Health endpoint returned HTTP ' in dashboard
