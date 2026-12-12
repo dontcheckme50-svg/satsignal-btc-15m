@@ -3284,3 +3284,65 @@ def test_dashboard_exposes_radar_persistence_and_raw_control_diagnostics():
     assert "provisional_stability_state" in DASHBOARD_HTML
     assert "control_stability_state" in DASHBOARD_HTML
     assert "raw_control_margin" in DASHBOARD_HTML
+
+
+def test_confirmed_opposing_radar_reversal_withholds_final_action_without_rewriting_probability():
+    from app.engines import FinalDecisionEngine
+    from app.models import EarlyPredictionReport, RadarLeadershipReport, WeaknessReport
+
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
+    evidence = EvidenceEngine().analyze(
+        now, 90010.0, contract, [], _observed_price_bars(now, 90010.0), [], [],
+        official_brti_price=90030.0, official_brti_age_sec=0.5,
+    )
+    weakness = WeaknessReport(weakness_score=0.0)
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE,
+        volatility_percentile=0.0,
+        chop_index=0.0,
+        min_confidence_required=0.0,
+        explanation="test",
+    )
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="test",
+    )
+    forecast = ForecastEngine().forecast(
+        evidence, weakness, contract, inputs_fresh=True
+    )
+    engine = FinalDecisionEngine()
+    baseline = engine.decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+    assert baseline.signal in (Signal.UP, Signal.DOWN)
+    assert evidence.signal == forecast.signal == baseline.signal
+
+    opposing_side = Signal.DOWN if baseline.signal == Signal.UP else Signal.UP
+    confirmed_reversal = RadarLeadershipReport(
+        status="READY",
+        effective_control=opposing_side,
+        control_margin=0.0,
+        reversal_confirmed=True,
+        absorption_state="CONFIRMED_REVERSAL",
+        evidence_quality=0.90,
+    )
+    guarded = engine.decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+        radar_leadership=confirmed_reversal,
+    )
+
+    # Confirmed opposite radar control must withhold the actionable verdict.
+    assert guarded.signal == Signal.WAIT
+    assert guarded.agreement_status == "CONTROL_CONFLICT"
+    # It must not rewrite the independent BRTI/evidence probability or
+    # falsely report the old direction as an actionable signal.
+    assert guarded.up_probability == baseline.up_probability
+    assert guarded.down_probability == baseline.down_probability
+    assert guarded.directional_signal == baseline.directional_signal
