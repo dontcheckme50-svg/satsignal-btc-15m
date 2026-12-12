@@ -675,13 +675,21 @@ class PredictionLedger:
             "interpretation": "Descriptive only; 30 observations is a reporting threshold, not statistical significance or proof of predictive lift.",
         }
 
-    def has_official_prediction_lock(self, contract_ticker: str) -> bool:
+    def get_official_prediction_lock(self, contract_ticker: str) -> Optional[dict]:
+        """Return the immutable official lock for one contract, if it exists."""
         with self._connection() as conn:
             row = conn.execute(
-                "SELECT 1 FROM predictions WHERE contract_ticker = ? AND is_official_lock = 1 LIMIT 1",
+                """SELECT contract_ticker, timestamp_iso, epoch_ts, seconds_remaining,
+                          final_signal, confidence, up_prob, down_prob
+                   FROM predictions
+                   WHERE contract_ticker = ? AND is_official_lock = 1
+                   ORDER BY id ASC LIMIT 1""",
                 (contract_ticker,),
             ).fetchone()
-            return row is not None
+        return dict(row) if row is not None else None
+
+    def has_official_prediction_lock(self, contract_ticker: str) -> bool:
+        return self.get_official_prediction_lock(contract_ticker) is not None
 
     def record_prediction_observation(self, contract_ticker: str, epoch_ts: float, seconds_remaining: float, payload: dict) -> int:
         with self._connection() as conn:
