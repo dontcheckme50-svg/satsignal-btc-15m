@@ -120,6 +120,21 @@ contracts observed before this instrumentation is deployed; those older
 30-second/10-second snapshots are too sparse to reconstruct the six-second
 reversal timer reliably.
 
+Run the read-only replay with:
+
+```powershell
+python scripts/run_radar_leadership_replay.py
+```
+
+The evaluator feeds each eligible contract's post-`PRIMARY_10M` raw samples,
+in timestamp order, through the same `RadarLeadershipStabilityFilter` used
+by the live radar. It reports raw versus stabilized final-direction coverage
+and accuracy, reversal detection and delay, stale final samples, and a
+chronological 70/30 development/holdout split by verified settlement time.
+The holdout is reported separately and must not be used to tune the filter.
+The script bypasses ledger initialization and performs SELECT-only replay
+loading; it does not apply migrations or write to the database.
+
 ## Tests
 
 Tests require `TEST_DATABASE_URL` to point to a dedicated disposable PostgreSQL test database. The test bootstrap routes the suite to this URL and clears the SATSIGNAL ledger tables before each test. Never point it at the production Supabase database.
