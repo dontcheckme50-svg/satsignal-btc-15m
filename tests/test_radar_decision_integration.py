@@ -360,6 +360,53 @@ def test_kalshi_quote_agreement_is_confirmation_only_and_does_not_change_probabi
 
 
 
+def test_satsignal_down_evidence_is_not_overridden_by_kalshi_up_market_odds():
+    evidence, weakness, regime, early, contract, forecast = _inputs()
+    evidence = evidence.model_copy(update={
+        "signal": Signal.DOWN,
+        "raw_score": -65.0,
+        "strike_z_score": -2.0,
+        "official_brti_price": 99980.0,
+        "distance_from_strike": -20.0,
+        "brti_distance_from_strike": -20.0,
+    })
+    forecast = forecast.model_copy(update={
+        "signal": Signal.DOWN,
+        "model_signal": Signal.DOWN,
+        "confidence": 80.0,
+        "up_probability": 0.20,
+        "down_probability": 0.80,
+    })
+    kalshi_up = RadarLeadershipReport(
+        kalshi_market_status="READY",
+        kalshi_market_signal=Signal.UP,
+        kalshi_yes_probability=0.70,
+        kalshi_quote_spread=0.04,
+    )
+
+    baseline = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast, inputs_fresh=True,
+    )
+    opposed = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract, {"evidence": 1.0},
+        forecast=forecast, inputs_fresh=True, radar_leadership=kalshi_up,
+    )
+
+    assert baseline.signal == Signal.DOWN
+    assert opposed.signal == Signal.DOWN
+    assert opposed.directional_signal == Signal.DOWN
+    assert opposed.up_probability == baseline.up_probability
+    assert opposed.down_probability == baseline.down_probability
+    assert any(
+        "Kalshi market read implies UP" in detail
+        and "SATSIGNAL's own evidence selects DOWN" in detail
+        and "cannot override" in detail
+        for detail in opposed.agreement_details
+    )
+
+
+
 def test_invalid_kalshi_quote_is_rejected():
     from app.engines import RadarLeadershipEngine
     from app.models import AbsorptionReversalReport
