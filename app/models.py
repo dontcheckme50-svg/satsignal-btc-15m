@@ -233,6 +233,13 @@ class FinalDecisionReport(BaseModel):
     stability_up_probability: Optional[float] = None
     stability_down_probability: Optional[float] = None
     stability_confidence: Optional[float] = None
+    # The official contract lock is distinct from the continuously refreshed
+    # live candidate. After the two-minute cutoff, the locked direction is shown
+    # as the final verdict while live evidence remains separately observable.
+    official_locked: bool = False
+    official_locked_signal: Optional[Signal] = None
+    official_locked_at_iso: Optional[str] = None
+    live_directional_signal: Optional[Signal] = None
     confidence: float
     up_probability: float
     down_probability: float
