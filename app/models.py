@@ -172,13 +172,24 @@ class StructureHoldReport(BaseModel):
 class RadarLeadershipReport(BaseModel):
     status: str = "INSUFFICIENT_HISTORY"
     dominant_aggressor: Signal = Signal.WAIT
-    # Early observational lead is deliberately separate from confirmed control.
+    # Stable, contract-scoped display values are distinct from the raw rolling read.
     provisional_leader: Signal = Signal.WAIT
     leadership_state: str = "NO_CLEAR_LEADER"
     provisional_quality: float = 0.0
+    raw_provisional_leader: Signal = Signal.WAIT
+    raw_leadership_state: str = "NO_CLEAR_LEADER"
+    provisional_candidate: Signal = Signal.WAIT
+    provisional_stability_state: str = "NO_CLEAR_LEADER"
+    provisional_candidate_seconds: float = 0.0
     effective_control: Signal = Signal.WAIT
+    raw_effective_control: Signal = Signal.WAIT
+    raw_control_margin: float = 0.0
+    control_candidate: Signal = Signal.WAIT
+    control_stability_state: str = "WAIT_MARGIN_OR_CONFLICT"
+    control_candidate_seconds: float = 0.0
     up_control_score: float = 0.0
     down_control_score: float = 0.0
+    # Signed, smoothed margin aligned to effective_control; zero while control is withheld.
     control_margin: float = 0.0
     absorption_state: str = "UNKNOWN"
     reversal_confirmed: bool = False

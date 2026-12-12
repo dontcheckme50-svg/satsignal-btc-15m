@@ -524,6 +524,7 @@ class PredictorOrchestrator:
                 evidence, absorption, contract,
                 multi_exchange_snapshot=multi_exchange_snapshot,
                 kalshi_quote_age_sec=kalshi_quote_age_sec,
+                now=now,
             )
         except Exception as exc:
             self.radar_leadership_errors = getattr(self, "radar_leadership_errors", 0) + 1
