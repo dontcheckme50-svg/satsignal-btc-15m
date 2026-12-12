@@ -217,7 +217,7 @@ class PredictorOrchestrator:
         ):
             return
         remaining = float(contract.seconds_remaining)
-        if not math.isfinite(remaining) or remaining < settings.final_lockout_seconds:
+        if not math.isfinite(remaining) or remaining <= 0.0:
             return
 
         existing_rows = self.ledger.get_checkpoint_predictions(
@@ -547,7 +547,7 @@ class PredictorOrchestrator:
             and forecast.research_eligible
             and raw_model_signal in (Signal.UP, Signal.DOWN)
             and forecast.confidence >= 60.0
-            and contract.seconds_remaining > 120.0
+            and contract.seconds_remaining > settings.prediction_lock_cutoff_seconds
         )
         if not qualified:
             self._reset_engine_f_lock_candidate()
@@ -1245,8 +1245,12 @@ class PredictorOrchestrator:
             brti_is_fresh
             and (not ev.brti_conflict or strict_brti_consensus)
         )
+        locked_prediction = (
+            self.ledger.get_official_prediction_lock(new_contract.ticker)
+            if record_to_db and new_contract.is_official_kalshi else None
+        )
         if record_to_db:
-            if not new_contract.is_official_kalshi or self.ledger.has_official_prediction_lock(new_contract.ticker):
+            if not new_contract.is_official_kalshi or locked_prediction is not None:
                 self._reset_directional_lock_candidate()
             elif (
                 final.signal in (Signal.UP, Signal.DOWN)
@@ -1274,16 +1278,18 @@ class PredictorOrchestrator:
                 and self._directional_lock_candidate_count >= 2
                 and final.signal == self._directional_lock_candidate
             )
-            at_final_lockout = new_contract.seconds_remaining <= settings.final_lockout_seconds
+            at_prediction_cutoff = (
+                new_contract.seconds_remaining <= settings.prediction_lock_cutoff_seconds
+            )
             lock_signal = (
                 final.signal if confirmed_direction
-                else Signal.WAIT if at_final_lockout
+                else Signal.WAIT if at_prediction_cutoff
                 else None
             )
             if (
                 new_contract.is_official_kalshi
                 and lock_signal is not None
-                and not self.ledger.has_official_prediction_lock(new_contract.ticker)
+                and locked_prediction is None
             ):
                 self.ledger.record_prediction(PredictionRecord(
                     contract_ticker=new_contract.ticker,
@@ -1303,7 +1309,49 @@ class PredictorOrchestrator:
                     brti_side_at_lock=brti_side_at_lock,
                     spot_side_at_lock=spot_side_at_lock,
                 ))
+                locked_prediction = self.ledger.get_official_prediction_lock(new_contract.ticker)
                 self._reset_directional_lock_candidate()
+
+        # Once written, the official direction is the stable contract verdict.
+        # Keep the current-cycle model direction as a separate diagnostic so
+        # late evidence can be observed without silently rewriting the lock.
+        if locked_prediction is not None:
+            live_direction = getattr(final, "directional_signal", final.signal)
+            locked_signal = Signal(locked_prediction["final_signal"])
+            locked_confidence = float(locked_prediction["confidence"])
+            locked_up = float(locked_prediction["up_prob"])
+            locked_down = float(locked_prediction["down_prob"])
+            live_text = live_direction.value
+            lock_seconds = float(locked_prediction["seconds_remaining"])
+            final = final.model_copy(update={
+                "signal": locked_signal,
+                "directional_signal": locked_signal,
+                "confidence": locked_confidence,
+                "up_probability": locked_up,
+                "down_probability": locked_down,
+                "stability_signal": locked_signal,
+                "stability_up_probability": locked_up,
+                "stability_down_probability": locked_down,
+                "stability_confidence": locked_confidence,
+                "stability_status": "OFFICIAL_LOCKED",
+                "stability_candidate_seconds": 0.0,
+                "official_locked": True,
+                "official_locked_signal": locked_signal,
+                "official_locked_at_iso": locked_prediction["timestamp_iso"],
+                "live_directional_signal": live_direction,
+                "agreement_status": "OFFICIAL_PREDICTION_LOCKED",
+                "agreement_details": [
+                    f"Immutable official prediction locked as {locked_signal.value} with "
+                    f"{lock_seconds:.1f}s remaining.",
+                    f"Current live model candidate is {live_text}; it cannot rewrite this contract's lock.",
+                    "Late opposing evidence remains visible through radar and the separate reversal warning.",
+                ],
+                "rationale": (
+                    f"OFFICIAL LOCK {locked_signal.value}: the contract prediction was frozen "
+                    f"at {lock_seconds:.1f}s remaining. Current live candidate: {live_text}. "
+                    "A late candidate change is diagnostic only; it does not replace the official lock."
+                ),
+            })
         # Engine outputs are recomputed from this cycle, but their dashboard
         # status must also disclose whether the underlying live inputs are usable.
         # In particular, live_price remains cached during a spot-feed outage;
@@ -1381,8 +1429,8 @@ class PredictorOrchestrator:
             raise ValueError("Forecast is not ready yet")
         if not snap.contract.is_official_kalshi or snap.contract.strike_source != "KALSHI_OFFICIAL":
             raise ValueError("A manual forecast lock requires an official Kalshi contract")
-        if snap.contract.seconds_remaining <= settings.final_lockout_seconds:
-            raise ValueError("Forecast lock is disabled during the final settlement window")
+        if snap.contract.seconds_remaining <= settings.prediction_lock_cutoff_seconds:
+            raise ValueError("Forecast lock is disabled during the final two-minute prediction lock window")
         market_state = self._snapshot_market_state()
         active_market = market_state["kalshi_contract"]
         if (
