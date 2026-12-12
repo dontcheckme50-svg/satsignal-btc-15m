@@ -950,7 +950,12 @@ class PredictorOrchestrator:
         raw_radar_writer = getattr(
             self.ledger, "record_radar_leadership_raw_observation", None
         )
-        if record_to_db and new_contract.is_official_kalshi and callable(raw_radar_writer):
+        if (
+            record_to_db
+            and new_contract.is_official_kalshi
+            and new_contract.strike_source == "KALSHI_OFFICIAL"
+            and callable(raw_radar_writer)
+        ):
             try:
                 raw_radar_writer(
                     contract_ticker=new_contract.ticker,
