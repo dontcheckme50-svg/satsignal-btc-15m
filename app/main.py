@@ -863,6 +863,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function updateUI(d) {
     if (!d || !d.contract) return;
     lastStateReceivedPerfMs = performance.now();
+    const snapshotEpochMs = Date.parse(d.server_time_iso || "");
+    lastSnapshotServerEpochMs = Number.isFinite(snapshotEpochMs) ? snapshotEpochMs : null;
     renderCheckpointPanel(d.checkpoint_predictions, d.checkpoint_scoreboard);
     document.getElementById("server-time").textContent = d.server_time_iso;
     contractCloseEpochMs = Number(d.contract.close_timestamp) * 1000;
@@ -1309,6 +1311,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   let statePollTimer = null;
   let statePollInFlight = false;
   let lastStateReceivedPerfMs = null;
+  let lastSnapshotServerEpochMs = null;
   const FORECAST_STALE_AFTER_MS = 12000;
 
   function setStreamStatus(label, color) {
@@ -1322,7 +1325,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const badge = document.getElementById("final-badge");
     const rationale = document.getElementById("final-rationale");
     if (!badge || lastStateReceivedPerfMs === null) return;
-    const ageMs = performance.now() - lastStateReceivedPerfMs;
+    const transportAgeMs = performance.now() - lastStateReceivedPerfMs;
+    const serverSnapshotAgeMs = lastSnapshotServerEpochMs === null
+      ? 0 : Math.max(0, estimatedServerNowMs() - lastSnapshotServerEpochMs);
+    const ageMs = Math.max(transportAgeMs, serverSnapshotAgeMs);
     if (ageMs < FORECAST_STALE_AFTER_MS) return;
     badge.textContent = "STALE";
     badge.className = "badge sig-WAIT";
