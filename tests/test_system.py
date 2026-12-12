@@ -2685,6 +2685,55 @@ def test_coinbase_match_parser_rejects_unknown_side_and_preserves_maker_side():
     assert hub._parse_coinbase_match(base, now=now) is None
 
 
+def test_coinbase_last_match_and_heartbeat_trade_ids_are_parsed_strictly():
+    hub = MarketDataHub()
+
+    # Coinbase sends one last_match baseline before live match messages.
+    assert hub._coinbase_trade_id({
+        "type": "last_match", "trade_id": 215050272,
+    }) == 215050272
+    assert hub._coinbase_trade_id({
+        "type": "match", "trade_id": "215050273",
+    }) == 215050273
+    assert hub._coinbase_trade_id({
+        "type": "match", "trade_id": True,
+    }) is None
+    assert hub._coinbase_trade_id({
+        "type": "ticker", "trade_id": 215050273,
+    }) is None
+
+    assert hub._coinbase_heartbeat_state({
+        "type": "heartbeat",
+        "sequence": 90,
+        "last_trade_id": 215050273,
+        "product_id": "BTC-USD",
+    }) == (90, 215050273)
+    assert hub._coinbase_heartbeat_state({
+        "type": "heartbeat",
+        "sequence": True,
+        "last_trade_id": 215050273,
+    }) is None
+    assert hub._coinbase_heartbeat_state({
+        "type": "heartbeat",
+        "sequence": 90,
+        "last_trade_id": None,
+    }) is None
+
+
+    assert hub._coinbase_trade_id_status(None, 10) == "BASELINE"
+    assert hub._coinbase_trade_id_status(10, 11) == "NEXT"
+    assert hub._coinbase_trade_id_status(10, 10) == "DUPLICATE"
+    assert hub._coinbase_trade_id_status(10, 9) == "DUPLICATE"
+    assert hub._coinbase_trade_id_status(10, 12) == "GAP"
+
+    # A single heartbeat can lead a match message across channels. Confirm
+    # the gap only if the next heartbeat still reports an unmatched trade.
+    assert hub._coinbase_heartbeat_gap_state(10, 11, None) == (11, False)
+    assert hub._coinbase_heartbeat_gap_state(10, 11, 11) == (11, True)
+    assert hub._coinbase_heartbeat_gap_state(10, 10, 11) == (None, False)
+    assert hub._coinbase_heartbeat_gap_state(11, 10, None) == (None, True)
+
+
 def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
     hub = MarketDataHub()
     now = time.time()
