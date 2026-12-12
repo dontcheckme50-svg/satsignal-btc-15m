@@ -184,8 +184,9 @@ class RadarLeadershipReport(BaseModel):
     reversal_confirmed: bool = False
     evidence_quality: float = 0.0
     # Kalshi YES is the market-implied UP probability for this BTC-above-strike contract.
-    # It is kept separate from trade-flow leadership and only gates a verdict
-    # when the quote is structurally valid and the complete input set is fresh.
+    # It is descriptive external context only. FinalDecisionEngine may display
+    # agreement/disagreement but must never use this quote to create, veto, or
+    # rewrite SATSIGNAL's evidence-driven directional forecast.
     kalshi_market_status: str = "UNAVAILABLE"
     kalshi_market_signal: Signal = Signal.WAIT
     kalshi_yes_probability: Optional[float] = None
