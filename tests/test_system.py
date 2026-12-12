@@ -3284,4 +3284,3 @@ def test_dashboard_exposes_radar_persistence_and_raw_control_diagnostics():
     assert "provisional_stability_state" in DASHBOARD_HTML
     assert "control_stability_state" in DASHBOARD_HTML
     assert "raw_control_margin" in DASHBOARD_HTML
-
