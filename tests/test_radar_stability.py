@@ -86,6 +86,42 @@ def test_sustained_strong_opposite_evidence_confirms_control_reversal():
     assert result.control_margin < 0.0
 
 
+def test_strong_control_reversal_timing_includes_margin_smoothing_and_confirmation():
+    filt = RadarLeadershipStabilityFilter()
+    _stabilise_up(filt)
+
+    # The raw DOWN evidence starts at t=105, but the EWMA margin must first
+    # cross the strong-opposite threshold before the six-second timer starts.
+    for second in range(5, 11):
+        result = _step(
+            filt, 100.0 + second, control=Signal.DOWN, margin=-80.0
+        )
+        assert result.effective_control == Signal.UP
+
+    assert result.control_candidate == Signal.DOWN
+    assert result.control_candidate_seconds == 0.0
+    assert result.control_state == "REVERSAL_PENDING_DOWN"
+
+    # Five seconds of qualified opposite evidence are not enough to flip.
+    for second in range(11, 16):
+        result = _step(
+            filt, 100.0 + second, control=Signal.DOWN, margin=-80.0
+        )
+        assert result.effective_control == Signal.UP
+        assert result.control_state == "REVERSAL_PENDING_DOWN"
+
+    assert result.control_candidate_seconds == 5.0
+
+    # At six full seconds after the smoothed margin crossed the threshold,
+    # confirmed control transfers to DOWN (12 seconds after first raw tick).
+    result = _step(
+        filt, 116.0, control=Signal.DOWN, margin=-80.0
+    )
+    assert result.effective_control == Signal.DOWN
+    assert result.control_state == "STABLE_DOWN"
+    assert result.control_margin < 0.0
+
+
 def test_neutral_evidence_releases_control_to_wait_instead_of_flipping():
     filt = RadarLeadershipStabilityFilter()
     _stabilise_up(filt)
