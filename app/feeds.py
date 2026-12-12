@@ -1383,7 +1383,7 @@ class MarketDataHub:
                             # Establish a baseline only when the initial
                             # last_match message was not received.
                             last_trade_id = heartbeat_trade_id
-                        elif self._coinbase_trade_id_status(last_trade_id, heartbeat_trade_id) != "DUPLICATE" or heartbeat_trade_id != last_trade_id:
+                        elif heartbeat_trade_id != last_trade_id:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
                             self._update_spot_diagnostics(
                                 coinbase_trade_gap_count=self._spot_diagnostics_snapshot().get("coinbase_trade_gap_count", 0) + 1,
