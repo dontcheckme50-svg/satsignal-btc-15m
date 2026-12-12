@@ -1,4 +1,8 @@
 from pathlib import Path
+import os
+
+import psycopg
+import pytest
 
 
 MIGRATION_PATH = (
@@ -24,3 +28,25 @@ def test_settlement_2m_migration_extends_only_checkpoint_type_constraint():
     assert "truncate" not in sql
     assert "set local lock_timeout = '5s'" in sql
     assert "set local statement_timeout = '60s'" in sql
+
+
+
+def test_settlement_2m_migration_executes_against_postgres_test_database():
+    database_url = os.getenv("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    migration_sql = MIGRATION_PATH.read_text(encoding="utf-8")
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        conn.execute(migration_sql, prepare=False)
+        row = conn.execute(
+            """
+            SELECT pg_get_constraintdef(oid)
+            FROM pg_constraint
+            WHERE conrelid = 'public.checkpoint_predictions'::regclass
+              AND conname = 'checkpoint_predictions_checkpoint_type_check'
+            """
+        ).fetchone()
+
+    assert row is not None
+    assert "settlement_2m" in row[0].lower()
