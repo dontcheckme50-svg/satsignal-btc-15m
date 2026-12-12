@@ -3272,4 +3272,3 @@ def test_checkpoint_comparison_endpoint_reports_empty_verified_cohort(monkeypatc
     assert payload["matched_core_cohort"]["matched_contracts"] == 0
     assert payload["available_checkpoint_metrics"]["SETTLEMENT_2M"]["directional_accuracy_pct"] is None
     assert calls == ["read"]
-
