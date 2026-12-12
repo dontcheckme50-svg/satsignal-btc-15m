@@ -2720,6 +2720,13 @@ def test_coinbase_last_match_and_heartbeat_trade_ids_are_parsed_strictly():
     }) is None
 
 
+    assert hub._coinbase_trade_id_status(None, 10) == "BASELINE"
+    assert hub._coinbase_trade_id_status(10, 11) == "NEXT"
+    assert hub._coinbase_trade_id_status(10, 10) == "DUPLICATE"
+    assert hub._coinbase_trade_id_status(10, 9) == "DUPLICATE"
+    assert hub._coinbase_trade_id_status(10, 12) == "GAP"
+
+
 def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
     hub = MarketDataHub()
     now = time.time()
