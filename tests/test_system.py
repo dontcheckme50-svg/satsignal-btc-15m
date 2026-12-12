@@ -2685,6 +2685,41 @@ def test_coinbase_match_parser_rejects_unknown_side_and_preserves_maker_side():
     assert hub._parse_coinbase_match(base, now=now) is None
 
 
+def test_coinbase_last_match_and_heartbeat_trade_ids_are_parsed_strictly():
+    hub = MarketDataHub()
+
+    # Coinbase sends one last_match baseline before live match messages.
+    assert hub._coinbase_trade_id({
+        "type": "last_match", "trade_id": 215050272,
+    }) == 215050272
+    assert hub._coinbase_trade_id({
+        "type": "match", "trade_id": "215050273",
+    }) == 215050273
+    assert hub._coinbase_trade_id({
+        "type": "match", "trade_id": True,
+    }) is None
+    assert hub._coinbase_trade_id({
+        "type": "ticker", "trade_id": 215050273,
+    }) is None
+
+    assert hub._coinbase_heartbeat_state({
+        "type": "heartbeat",
+        "sequence": 90,
+        "last_trade_id": 215050273,
+        "product_id": "BTC-USD",
+    }) == (90, 215050273)
+    assert hub._coinbase_heartbeat_state({
+        "type": "heartbeat",
+        "sequence": True,
+        "last_trade_id": 215050273,
+    }) is None
+    assert hub._coinbase_heartbeat_state({
+        "type": "heartbeat",
+        "sequence": 90,
+        "last_trade_id": None,
+    }) is None
+
+
 def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
     hub = MarketDataHub()
     now = time.time()
