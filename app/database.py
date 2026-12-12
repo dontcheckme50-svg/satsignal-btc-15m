@@ -2086,16 +2086,19 @@ class PredictionLedger:
         bucket = int(numeric["epoch_ts"])
         with self._connection() as conn:
             row = conn.execute(
-                """INSERT INTO radar_leadership_raw_observations (
-                    contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
-                    strike_price, close_timestamp, radar_status, raw_provisional_leader,
-                    raw_leadership_state, provisional_quality, raw_effective_control,
-                    raw_control_margin, evidence_quality, absorption_detected,
-                    reversal_confirmed, reversal_direction, official_brti_fresh,
-                    official_brti_price
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
-                RETURNING observation_bucket""",
+                """WITH inserted AS (
+                       INSERT INTO radar_leadership_raw_observations (
+                           contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                           strike_price, close_timestamp, radar_status, raw_provisional_leader,
+                           raw_leadership_state, provisional_quality, raw_effective_control,
+                           raw_control_margin, evidence_quality, absorption_detected,
+                           reversal_confirmed, reversal_direction, official_brti_fresh,
+                           official_brti_price
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
+                       RETURNING observation_bucket
+                   )
+                   SELECT EXISTS (SELECT 1 FROM inserted) AS inserted""",
                 (
                     contract_ticker, bucket, numeric["epoch_ts"],
                     numeric["seconds_remaining"], numeric["strike_price"],
@@ -2107,7 +2110,7 @@ class PredictionLedger:
                     reversal_direction, bool(official_brti_fresh), brti_price,
                 ),
             ).fetchone()
-            return row is not None
+            return bool(row["inserted"])
 
     def get_radar_leadership_replay_rows(self) -> List[dict]:
         """Load raw radar samples joined only to immutable official checkpoints and Kalshi settlements."""
