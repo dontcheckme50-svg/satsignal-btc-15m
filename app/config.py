@@ -31,6 +31,9 @@ class Settings:
     binance_ws_url: str = "wss://stream.binance.com:443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
     coinbase_ws_url: str = "wss://ws-feed.exchange.coinbase.com"
     early_window_seconds: int = 300
+    # Freeze the official directional prediction before the final two minutes.
+    # Execution keeps its independent 65-second entry lockout.
+    prediction_lock_cutoff_seconds: float = 120.0
     final_lockout_seconds: int = 65
     stale_feed_threshold_sec: float = 5.0
     checkpoint_interval_sec: int = 180
