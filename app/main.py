@@ -1332,7 +1332,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function markForecastStale(reason) {
     const badge = document.getElementById("final-badge");
     const rationale = document.getElementById("final-rationale");
-    if (!badge || lastStateReceivedPerfMs === null) return;
+    if (!badge || !rationale) return;
+    // No snapshot received yet is itself a stale/unavailable forecast.
     const ageMs = currentSnapshotAgeMs();
     if (ageMs < FORECAST_STALE_AFTER_MS) return;
     badge.textContent = "STALE";
