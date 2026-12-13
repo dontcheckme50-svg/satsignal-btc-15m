@@ -570,8 +570,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale">SATSIGNAL direction is decided from its own validated evidence: official BRTI vs strike, time remaining, volatility, trade flow, price response, structure, absorption and independent venue evidence. Kalshi YES/NO odds are displayed only as an external comparison; they cannot choose, veto, or rewrite SATSIGNAL's direction. Agreement is confirmation; disagreement is a warning to review, not a command to follow Kalshi. Provisional leadership, stale feeds, and incomplete evidence cannot create a direction. Official BRTI, feed-health, and settlement safeguards remain in force.</div>
       <div class="kv"><span>Dominant aggressor</span><span id="radar-aggressor">WAIT</span></div>
       <div class="kv"><span>Developing leader (early read)</span><span id="radar-developing-leader">WAIT</span></div>
-      <div class="kv"><span>Leadership state / early quality</span><span id="radar-leadership-state">NO CLEAR LEADER</span></div>
+      <div class="kv"><span>Early read / raw quality</span><span id="radar-leadership-state">NO CLEAR LEADER</span></div>
+      <div class="kv"><span>Leader persistence / candidate</span><span id="radar-leader-stability">--</span></div>
       <div class="kv"><span>Confirmed market control</span><span id="radar-control">WAIT</span></div>
+      <div class="kv"><span>Control persistence / candidate</span><span id="radar-control-stability">--</span></div>
+      <div class="kv"><span>Raw composite control margin</span><span id="radar-raw-control-margin">--</span></div>
       <div class="kv"><span>Kalshi implied UP (YES) probability</span><span id="radar-kalshi-prob">--</span></div>
       <div class="kv"><span>Kalshi market read (comparison only)</span><span id="radar-kalshi-read">--</span></div>
       <div class="kv"><span>Cross-venue 15s flow consensus</span><span id="radar-cross-venue">WAIT</span></div>
@@ -1037,7 +1040,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const developingEl = document.getElementById("radar-developing-leader");
     developingEl.textContent = developing;
     developingEl.className = developing === "UP" || developing === "DOWN" ? "badge sig-" + developing : "badge sig-WAIT";
-    document.getElementById("radar-leadership-state").textContent = (leadership.leadership_state || "NO_CLEAR_LEADER").replaceAll("_", " ") + " · " + Math.round(Number(leadership.provisional_quality || 0) * 100) + "%";
+    document.getElementById("radar-leadership-state").textContent = (leadership.raw_leadership_state || leadership.leadership_state || "NO_CLEAR_LEADER").replaceAll("_", " ") + " · " + Math.round(Number(leadership.provisional_quality || 0) * 100) + "%";
+    const leaderCandidate = leadership.provisional_candidate || "WAIT";
+    const leaderAge = Number(leadership.provisional_candidate_seconds || 0).toFixed(1);
+    document.getElementById("radar-leader-stability").textContent =
+      (leadership.provisional_stability_state || leadership.leadership_state || "NO_CLEAR_LEADER").replaceAll("_", " ")
+      + (leaderCandidate !== "WAIT" ? " · candidate " + leaderCandidate + " " + leaderAge + "s" : "");
+    const controlCandidate = leadership.control_candidate || "WAIT";
+    const controlAge = Number(leadership.control_candidate_seconds || 0).toFixed(1);
+    document.getElementById("radar-control-stability").textContent =
+      (leadership.control_stability_state || "WAIT_MARGIN_OR_CONFLICT").replaceAll("_", " ")
+      + (controlCandidate !== "WAIT" ? " · candidate " + controlCandidate + " " + controlAge + "s" : "");
+    const rawMargin = Number(leadership.raw_control_margin);
+    document.getElementById("radar-raw-control-margin").textContent =
+      Number.isFinite(rawMargin) ? (rawMargin > 0 ? "+" : "") + rawMargin.toFixed(1) : "--";
     const control = leadership.effective_control || "WAIT";
     const controlEl = document.getElementById("radar-control");
     controlEl.textContent = control + " · " + (leadership.status || "WARMING");

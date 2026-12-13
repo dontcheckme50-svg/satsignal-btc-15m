@@ -8,6 +8,7 @@ from app.intelligence import (
     direction_from_score, is_usable_evidence_family, opposes,
 )
 from app.models import StructureHoldReport, ContractInfo, EarlyPredictionReport, EvidenceMetrics, FinalDecisionReport, ForecastReport, MarketRegime, RadarLeadershipReport, RegimeReport, SettlementWinRadarReport, Signal, WeaknessReport
+from app.radar_stability import RadarLeadershipStabilityFilter
 
 class EvidenceEngine:
     def analyze(self, now: float, live_price: float, contract: ContractInfo, trades: List[Tuple[float, float, float, bool]], bars_1s: List[Tuple[int, float, float]], bids: List[Tuple[float, float]], asks: List[Tuple[float, float]], official_brti_price: Optional[float] = None, official_brti_age_sec: Optional[float] = None, synthetic_benchmark_price: Optional[float] = None, synthetic_benchmark_age_sec: Optional[float] = None, synthetic_benchmark_eligible: bool = False, cvd_history_complete: bool = False, trade_flow_history_complete: Optional[bool] = None, book_age_sec: Optional[float] = None, book_source_matches: bool = True) -> EvidenceMetrics:
@@ -694,11 +695,73 @@ class AbsorptionReversalEngine:
 class RadarLeadershipEngine:
     """Trade-flow leadership plus a separate, informational Kalshi market read.
 
-    The 15-second absorption/reversal observation can publish a provisional
-    leader before the slower 60-second evidence window is mature. Kalshi YES/NO
-    quotes are recorded only as an external comparison: they cannot originate,
-    veto, or change SATSIGNAL's evidence-driven direction or evidence scores.
+    Raw rolling reads are preserved for diagnostics. Production calls pass the
+    evaluation timestamp so contract-scoped hysteresis prevents one-second
+    leadership churn before the values reach the dashboard or FinalDecision.
+    Kalshi odds never enter the stability filter.
     """
+
+    def __init__(self) -> None:
+        self._stability_filter = RadarLeadershipStabilityFilter()
+
+    def _stabilize_report(
+        self,
+        report: RadarLeadershipReport,
+        contract: ContractInfo,
+        absorption: "AbsorptionReversalReport",
+        now: Optional[float],
+    ) -> RadarLeadershipReport:
+        raw_provisional = report.provisional_leader
+        raw_control = report.effective_control
+        raw_margin = report.control_margin
+        raw_leadership_state = report.leadership_state
+        raw_fields = {
+            "raw_provisional_leader": raw_provisional,
+            "raw_leadership_state": raw_leadership_state,
+            "raw_effective_control": raw_control,
+            "raw_control_margin": raw_margin,
+        }
+        if now is None:
+            return report.model_copy(update=raw_fields)
+
+        stable = self._stability_filter.update(
+            contract_ticker=contract.ticker,
+            now=now,
+            raw_provisional_signal=raw_provisional,
+            provisional_quality=report.provisional_quality,
+            provisional_context_state=raw_leadership_state,
+            raw_effective_control=raw_control,
+            raw_control_margin=raw_margin,
+            evidence_quality=report.evidence_quality,
+            inputs_ready=(
+                report.status == "READY"
+                and report.evidence_quality >= self.MIN_SAMPLE_QUALITY
+            ),
+            absorption_detected=bool(
+                getattr(absorption, "status", None) == "READY"
+                and getattr(absorption, "absorption_detected", False)
+            ),
+            reversal_confirmed=report.reversal_confirmed,
+            reversal_direction=getattr(absorption, "directional_bias", Signal.WAIT),
+        )
+        return report.model_copy(update={
+            **raw_fields,
+            "provisional_leader": stable.provisional_leader,
+            "leadership_state": stable.provisional_state,
+            "provisional_candidate": stable.provisional_candidate,
+            "provisional_stability_state": stable.provisional_state,
+            "provisional_candidate_seconds": stable.provisional_candidate_seconds,
+            "effective_control": stable.effective_control,
+            "control_candidate": stable.control_candidate,
+            "control_stability_state": stable.control_state,
+            "control_candidate_seconds": stable.control_candidate_seconds,
+            "control_margin": stable.control_margin,
+            "rationale": (
+                report.rationale
+                + f" Persistence: leader={stable.provisional_state}; "
+                + f"control={stable.control_state}."
+            ),
+        })
 
     MIN_KALSHI_DIRECTIONAL_PROBABILITY = 0.60
     MAX_KALSHI_QUOTE_SPREAD = 0.08
@@ -890,10 +953,12 @@ class RadarLeadershipEngine:
         contract: ContractInfo,
         multi_exchange_snapshot: Optional[dict] = None,
         kalshi_quote_age_sec: Optional[float] = None,
+        now: Optional[float] = None,
     ) -> RadarLeadershipReport:
         from app.models import RadarLeadershipReport
 
         if not contract.is_official_kalshi or contract.strike_source != "KALSHI_OFFICIAL":
+            self._stability_filter.reset()
             return RadarLeadershipReport(
                 status="BLOCKED_NON_OFFICIAL_CONTRACT",
                 rationale="Leadership research requires the active official Kalshi BTC 15-minute contract.",
@@ -905,7 +970,7 @@ class RadarLeadershipEngine:
         quality = float(np.clip(ev.flow_sample_quality, 0.0, 1.0))
         if quality < self.MIN_SAMPLE_QUALITY or not ev.momentum_30s_available:
             if provisional != Signal.WAIT:
-                return RadarLeadershipReport(
+                return self._stabilize_report(RadarLeadershipReport(
                     status="EARLY_READ",
                     provisional_leader=provisional,
                     leadership_state=leadership_state,
@@ -918,8 +983,8 @@ class RadarLeadershipEngine:
                     ),
                     **market_read,
                     **cross_venue_read,
-                )
-            return RadarLeadershipReport(
+                ), contract, absorption, now)
+            return self._stabilize_report(RadarLeadershipReport(
                 status="INSUFFICIENT_HISTORY",
                 leadership_state=leadership_state,
                 provisional_quality=round(provisional_quality, 3),
@@ -928,7 +993,7 @@ class RadarLeadershipEngine:
                 rationale="No reliable early leader yet: the 15-second tape/price sample is insufficient or inconclusive, and the longer evidence window is still warming.",
                 **market_read,
                 **cross_venue_read,
-            )
+            ), contract, absorption, now)
 
         signed_pressure = (ev.buying_pressure_pct - ev.selling_pressure_pct) / 100.0
         signed_delta = math.tanh(float(ev.trade_delta_60s) / max(0.05, abs(float(ev.trade_delta_60s)) + 0.05))
@@ -1008,7 +1073,7 @@ class RadarLeadershipEngine:
             f"60s evidence quality {quality:.2f}; early sample quality {provisional_quality:.2f}. "
             f"Absorption: {absorption_state}."
         )
-        return RadarLeadershipReport(
+        return self._stabilize_report(RadarLeadershipReport(
             status="READY",
             dominant_aggressor=dominant_aggressor,
             provisional_leader=provisional,
@@ -1024,7 +1089,7 @@ class RadarLeadershipEngine:
             rationale=rationale,
             **market_read,
             **cross_venue_read,
-        )
+        ), contract, absorption, now)
 
 class RegimeEngine:
     def analyze(self, ev: EvidenceMetrics, weakness: WeaknessReport, bars_1s: List[Tuple[int, float, float]]) -> RegimeReport:

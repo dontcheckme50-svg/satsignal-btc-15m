@@ -43,8 +43,9 @@ def clear_test_ledger():
     try:
         conn.execute(
             "TRUNCATE TABLE predictions, prediction_observations, checkpoint_predictions, "
-            "absorption_reversal_observations, settlement_win_radar_observations, "
-            "forecast_locks, trades, multi_exchange_reference RESTART IDENTITY CASCADE"
+            "radar_leadership_raw_observations, absorption_reversal_observations, "
+            "settlement_win_radar_observations, forecast_locks, trades, "
+            "multi_exchange_reference RESTART IDENTITY CASCADE"
         )
         conn.commit()
     finally:

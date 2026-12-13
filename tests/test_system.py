@@ -3275,3 +3275,85 @@ def test_checkpoint_comparison_endpoint_reports_empty_verified_cohort(monkeypatc
     assert payload["matched_core_cohort"]["matched_contracts"] == 0
     assert payload["available_checkpoint_metrics"]["SETTLEMENT_2M"]["directional_accuracy_pct"] is None
     assert calls == ["read"]
+def test_dashboard_exposes_radar_persistence_and_raw_control_diagnostics():
+    from app.main import DASHBOARD_HTML
+
+    assert 'id="radar-leader-stability"' in DASHBOARD_HTML
+    assert 'id="radar-control-stability"' in DASHBOARD_HTML
+    assert 'id="radar-raw-control-margin"' in DASHBOARD_HTML
+    assert "provisional_stability_state" in DASHBOARD_HTML
+    assert "control_stability_state" in DASHBOARD_HTML
+    assert "raw_control_margin" in DASHBOARD_HTML
+
+
+def test_confirmed_opposing_radar_reversal_withholds_final_action_without_rewriting_probability():
+    from app.engines import FinalDecisionEngine
+    from app.models import EarlyPredictionReport, RadarLeadershipReport, WeaknessReport
+
+    now = 1_000_000.0
+    contract = _contract(open_timestamp=now - 100.0, seconds_remaining=800.0)
+    evidence = EvidenceEngine().analyze(
+        now, 90010.0, contract, [], _observed_price_bars(now, 90010.0), [], [],
+        official_brti_price=90030.0, official_brti_age_sec=0.5,
+    )
+    weakness = WeaknessReport(weakness_score=0.0)
+    regime = RegimeReport(
+        regime=MarketRegime.STABLE,
+        volatility_percentile=0.0,
+        chop_index=0.0,
+        min_confidence_required=0.0,
+        explanation="test",
+    )
+    early = EarlyPredictionReport(
+        active_window=False, signal=Signal.WAIT, confidence=50.0,
+        up_prob=0.5, down_prob=0.5, rationale="test",
+    )
+    forecast = ForecastEngine().forecast(
+        evidence, weakness, contract, inputs_fresh=True
+    )
+    engine = FinalDecisionEngine()
+    initial = engine.decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+    assert initial.directional_signal in (Signal.UP, Signal.DOWN)
+
+    # Isolate the arbitration contract: both core engines have a directional
+    # vote, and the confirmed radar reversal is deliberately set opposite.
+    core_direction = initial.directional_signal
+    evidence = evidence.copy(update={"signal": core_direction})
+    forecast = forecast.copy(update={"signal": core_direction})
+    baseline = engine.decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+    assert baseline.signal == core_direction
+
+    opposing_side = Signal.DOWN if core_direction == Signal.UP else Signal.UP
+    confirmed_reversal = RadarLeadershipReport(
+        status="READY",
+        effective_control=opposing_side,
+        control_margin=0.0,
+        reversal_confirmed=True,
+        absorption_state="CONFIRMED_REVERSAL",
+        evidence_quality=0.90,
+    )
+    guarded = engine.decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0},
+        forecast=forecast,
+        inputs_fresh=True,
+        radar_leadership=confirmed_reversal,
+    )
+
+    # Confirmed opposite radar control must withhold the actionable verdict.
+    assert guarded.signal == Signal.WAIT
+    assert guarded.agreement_status == "CONTROL_CONFLICT"
+    # The veto must not rewrite the independent probability calculation.
+    assert guarded.up_probability == baseline.up_probability
+    assert guarded.down_probability == baseline.down_probability
+    assert guarded.directional_signal == baseline.directional_signal
