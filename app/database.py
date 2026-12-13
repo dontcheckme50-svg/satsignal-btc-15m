@@ -183,6 +183,7 @@ class PredictionLedger:
                     reversal_direction TEXT NOT NULL CHECK (reversal_direction IN ('UP','DOWN','WAIT')),
                     official_brti_fresh BOOLEAN NOT NULL,
                     official_brti_price DOUBLE PRECISION,
+                    evidence_snapshot_json TEXT NOT NULL DEFAULT '{}',
                     PRIMARY KEY (contract_ticker, observation_bucket),
                     CHECK (
                         official_brti_fresh = FALSE
@@ -324,6 +325,9 @@ class PredictionLedger:
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_epoch ON multi_exchange_reference(epoch_ts);
                 CREATE INDEX IF NOT EXISTS idx_multi_ref_contract ON multi_exchange_reference(contract_ticker);
             """)
+            radar_columns = {row["name"] for row in conn.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", ("radar_leadership_raw_observations",)).fetchall()}
+            if "evidence_snapshot_json" not in radar_columns:
+                conn.execute("ALTER TABLE radar_leadership_raw_observations ADD COLUMN evidence_snapshot_json TEXT NOT NULL DEFAULT '{}'")
             prediction_columns = {row["name"] for row in conn.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", ("predictions",)).fetchall()}
             if "brti_cohort" not in prediction_columns:
                 conn.execute("ALTER TABLE predictions ADD COLUMN brti_cohort TEXT NOT NULL DEFAULT 'UNKNOWN'")
@@ -2049,8 +2053,9 @@ class PredictionLedger:
         reversal_direction: str,
         official_brti_fresh: bool,
         official_brti_price: Optional[float],
+        evidence_snapshot: Optional[dict] = None,
     ) -> bool:
-        """Persist one compact immutable raw-radar sample per contract-second."""
+        """Persist one immutable raw-radar sample and its research evidence per contract-second."""
         if not str(contract_ticker).startswith("KXBTC15M"):
             raise ValueError("Raw radar observations require an official BTC 15-minute contract")
         signals = (raw_provisional_leader, raw_effective_control, reversal_direction)
@@ -2094,6 +2099,20 @@ class PredictionLedger:
         else:
             brti_price = None
 
+        if evidence_snapshot is None:
+            evidence_snapshot = {}
+        if not isinstance(evidence_snapshot, dict):
+            raise ValueError("Raw radar evidence snapshot must be a dictionary")
+        try:
+            evidence_snapshot_json = json.dumps(
+                evidence_snapshot, sort_keys=True, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Raw radar evidence snapshot must contain finite JSON values") from None
+        if len(evidence_snapshot_json) > 16000:
+            raise ValueError("Raw radar evidence snapshot exceeds 16000 characters")
+
         bucket = int(numeric["epoch_ts"])
         with self._connection() as conn:
             row = conn.execute(
@@ -2104,8 +2123,8 @@ class PredictionLedger:
                            raw_leadership_state, provisional_quality, raw_effective_control,
                            raw_control_margin, evidence_quality, absorption_detected,
                            reversal_confirmed, reversal_direction, official_brti_fresh,
-                           official_brti_price
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           official_brti_price, evidence_snapshot_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
                        RETURNING observation_bucket
                    )
@@ -2119,6 +2138,7 @@ class PredictionLedger:
                     numeric["raw_control_margin"], numeric["evidence_quality"],
                     bool(absorption_detected), bool(reversal_confirmed),
                     reversal_direction, bool(official_brti_fresh), brti_price,
+                    evidence_snapshot_json,
                 ),
             ).fetchone()
             return bool(row["inserted"])
