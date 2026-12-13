@@ -1,8 +1,8 @@
 """Contract-scoped hysteresis for the live radar display and control input.
 
-The raw radar remains a one-second diagnostic observation. This filter produces
+The raw radar is evaluated on the orchestrator's live cycle. This filter produces
 stable, explicitly time-confirmed provisional leadership and market control.
-It never uses Kalshi odds and fails closed on invalid inputs or contract gaps.
+It never uses Kalshi odds and fails closed on invalid inputs or long data gaps.
 """
 from __future__ import annotations
 
@@ -35,7 +35,8 @@ class RadarLeadershipStabilityFilter:
     CONTROL_ENTRY_CONFIRM_SECONDS = 4.0
     CONTROL_REVERSAL_CONFIRM_SECONDS = 6.0
     CONTROL_NEUTRAL_RELEASE_SECONDS = 3.0
-    RESET_GAP_SECONDS = 5.0
+    # Normal persisted evaluation gaps are about 7s (p99 about 10s); reset on longer outages.
+    RESET_GAP_SECONDS = 12.0
 
     MIN_PROVISIONAL_QUALITY = 0.35
     MIN_CONTROL_QUALITY = 0.55
