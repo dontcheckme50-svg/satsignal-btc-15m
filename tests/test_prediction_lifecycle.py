@@ -665,7 +665,7 @@ def test_official_contract_persists_orchestrator_price_response_and_absorption_e
     assert "absorption" in evidence
     assert isinstance(evidence["absorption"], dict)
     assert evidence["absorption"]["status"] in {
-        "READY", "INSUFFICIENT_HISTORY", "UNAVAILABLE"
+        "READY", "INSUFFICIENT_HISTORY", "STALE_INPUTS", "UNAVAILABLE"
     }
 
     with ledger._connection() as conn:
