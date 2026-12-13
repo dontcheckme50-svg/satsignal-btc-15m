@@ -151,8 +151,8 @@ def test_replay_exposes_quality_absorption_and_state_transition_diagnostics():
     # An unresolved absorption event explicitly clears an otherwise-ready control.
     after[1]["absorption_detected"] = True
     # Force an observation gap beyond the filter reset threshold.
-    after[3]["epoch_ts"] += 13.0
-    after[4]["epoch_ts"] += 13.0
+    for row in after[3:]:
+        row["epoch_ts"] += 13.0
 
     result = evaluate_radar_leadership_replay(rows)
     diagnostics = result["contract_results"][0]["diagnostics"]
