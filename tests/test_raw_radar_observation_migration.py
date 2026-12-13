@@ -80,7 +80,7 @@ def test_raw_radar_migration_executes_idempotently_against_postgres_test_databas
 
     assert row is not None and row[0] is True
     assert api_role_privileges == (False, False, False, False)
-    assert [item[0] for item in columns] == [
+    expected_base_columns = [
         "contract_ticker",
         "observation_bucket",
         "epoch_ts",
@@ -100,3 +100,8 @@ def test_raw_radar_migration_executes_idempotently_against_postgres_test_databas
         "official_brti_fresh",
         "official_brti_price",
     ]
+    # Later additive migrations may have already run in this shared CI database.
+    # Verify the original migration's columns and order without rejecting
+    # legitimate columns appended by subsequent migrations.
+    actual_columns = [item[0] for item in columns]
+    assert actual_columns[:len(expected_base_columns)] == expected_base_columns

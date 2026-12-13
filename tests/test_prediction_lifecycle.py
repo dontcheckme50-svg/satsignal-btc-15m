@@ -629,3 +629,53 @@ def test_early_engine_checkpoint_is_persisted_through_live_orchestrator_path(tmp
                 "DELETE FROM early_engine_checkpoints WHERE contract_ticker = ?",
                 (contract.ticker,),
             )
+
+
+
+def test_official_contract_persists_orchestrator_price_response_and_absorption_evidence():
+    class CapturingLedger(PredictionLedger):
+        def __init__(self):
+            super().__init__()
+            self.raw_radar_calls = []
+
+        def record_radar_leadership_raw_observation(self, **kwargs):
+            self.raw_radar_calls.append(kwargs)
+            return super().record_radar_leadership_raw_observation(**kwargs)
+
+    ledger = CapturingLedger()
+    now = 1_800_000_100.0
+    price = 90025.5
+    contract = _official_contract("KXBTC15M-ORCHESTRATOR-EVIDENCE", now)
+    hub = _ready_hub(contract, now, price=price)
+    orchestrator = PredictorOrchestrator(hub, ledger)
+
+    snapshot = orchestrator.evaluate_once(now=now)
+
+    assert snapshot is not None
+    assert len(ledger.raw_radar_calls) == 1
+    captured = ledger.raw_radar_calls[0]
+    evidence = captured["evidence_snapshot"]
+    assert captured["contract_ticker"] == contract.ticker
+    assert evidence["live_price"] == price
+    assert "trade_delta_60s" in evidence
+    assert "buying_pressure_pct" in evidence
+    assert "selling_pressure_pct" in evidence
+    assert "evidence_families" in evidence
+    assert isinstance(evidence["evidence_families"], dict)
+    assert "absorption" in evidence
+    assert isinstance(evidence["absorption"], dict)
+    assert evidence["absorption"]["status"] in {
+        "READY", "INSUFFICIENT_HISTORY", "STALE_INPUTS", "UNAVAILABLE"
+    }
+
+    with ledger._connection() as conn:
+        row = conn.execute(
+            "SELECT evidence_snapshot_json FROM radar_leadership_raw_observations "
+            "WHERE contract_ticker = ?",
+            (contract.ticker,),
+        ).fetchone()
+    assert row is not None
+    import json
+    persisted = json.loads(row["evidence_snapshot_json"])
+    assert persisted == evidence
+    assert persisted["live_price"] == price

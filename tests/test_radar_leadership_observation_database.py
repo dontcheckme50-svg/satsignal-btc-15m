@@ -3,7 +3,7 @@ from uuid import uuid4
 from app.database import PredictionLedger
 
 
-def _record_raw_sample(ledger, ticker, epoch_ts, *, margin=-48.0):
+def _record_raw_sample(ledger, ticker, epoch_ts, *, margin=-48.0, evidence_snapshot=None):
     return ledger.record_radar_leadership_raw_observation(
         contract_ticker=ticker,
         epoch_ts=epoch_ts,
@@ -22,6 +22,19 @@ def _record_raw_sample(ledger, ticker, epoch_ts, *, margin=-48.0):
         reversal_direction="WAIT",
         official_brti_fresh=True,
         official_brti_price=89900.0,
+        evidence_snapshot=evidence_snapshot or {
+            "live_price": 89950.0,
+            "momentum_score": -0.42,
+            "evidence_families": {
+                "price_response": {
+                    "signal": "DOWN",
+                    "score": -0.42,
+                    "quality": 0.88,
+                    "evaluated_at": epoch_ts,
+                }
+            },
+            "absorption": {"classification": "BUYER_ABSORPTION"},
+        },
     )
 
 
@@ -71,6 +84,10 @@ def test_raw_radar_samples_are_one_per_second_and_join_only_verified_primary_set
     assert rows[0]["raw_leadership_state"] == "REVERSAL_PENDING_DOWN"
     assert rows[0]["official_brti_fresh"] is True
     assert rows[0]["official_brti_price"] == 89900.0
+    assert rows[0]["evidence_snapshot"]["live_price"] == 89950.0
+    assert rows[0]["evidence_snapshot"]["momentum_score"] == -0.42
+    assert rows[0]["evidence_snapshot"]["evidence_families"]["price_response"]["signal"] == "DOWN"
+    assert rows[0]["evidence_snapshot"]["absorption"]["classification"] == "BUYER_ABSORPTION"
 
     # A raw sample without an immutable PRIMARY_10M checkpoint and verified
     # Kalshi settlement must not enter the replay cohort.
@@ -112,3 +129,40 @@ def test_raw_radar_sample_rejects_fresh_brti_without_price():
         assert "Fresh official BRTI requires its observed price" in str(exc)
     else:
         raise AssertionError("Fresh official BRTI without a price must be rejected")
+
+
+
+def test_raw_radar_evidence_snapshot_rejects_non_finite_values_and_oversize_payloads():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-RAW-EVIDENCE-" + uuid4().hex[:12]
+    base = {
+        "contract_ticker": ticker,
+        "epoch_ts": 1_796_106_901.0,
+        "seconds_remaining": 580.0,
+        "strike_price": 90000.0,
+        "close_timestamp": 1_796_107_480.0,
+        "radar_status": "READY",
+        "raw_provisional_leader": "WAIT",
+        "raw_leadership_state": "NO_CLEAR_LEADER",
+        "provisional_quality": 0.0,
+        "raw_effective_control": "WAIT",
+        "raw_control_margin": 0.0,
+        "evidence_quality": 0.0,
+        "absorption_detected": False,
+        "reversal_confirmed": False,
+        "reversal_direction": "WAIT",
+        "official_brti_fresh": False,
+        "official_brti_price": None,
+    }
+    for snapshot, expected in [
+        ({"momentum_score": float("nan")}, "finite JSON values"),
+        ({"oversized": "x" * 16001}, "exceeds 16000 characters"),
+    ]:
+        try:
+            ledger.record_radar_leadership_raw_observation(
+                **base, evidence_snapshot=snapshot
+            )
+        except ValueError as exc:
+            assert expected in str(exc)
+        else:
+            raise AssertionError("Invalid evidence snapshot must be rejected")
