@@ -195,12 +195,45 @@ def test_contract_rollover_resets_control_and_requires_a_fresh_entry_window():
     assert result.control_state == "ENTRY_PENDING_DOWN"
 
 
-def test_long_observation_gap_resets_previous_stable_control():
+def test_observed_seven_second_cycle_gap_preserves_stable_control():
     filt = RadarLeadershipStabilityFilter()
     _stabilise_up(filt)
 
     result = _step(
         filt, 111.0, ticker="contract-a",
+        control=Signal.UP, margin=60.0,
+    )
+
+    assert result.effective_control == Signal.UP
+    assert result.control_state == "STABLE_UP"
+
+
+def test_sustained_opposite_evidence_across_observed_cycle_gaps_confirms_reversal():
+    filt = RadarLeadershipStabilityFilter()
+    _stabilise_up(filt)
+
+    pending = _step(
+        filt, 111.0, ticker="contract-a",
+        control=Signal.DOWN, margin=-80.0,
+    )
+    assert pending.effective_control == Signal.UP
+    assert pending.control_candidate == Signal.DOWN
+    assert pending.control_state == "REVERSAL_PENDING_DOWN"
+
+    result = _step(
+        filt, 118.0, ticker="contract-a",
+        control=Signal.DOWN, margin=-80.0,
+    )
+    assert result.effective_control == Signal.DOWN
+    assert result.control_state == "STABLE_DOWN"
+
+
+def test_gap_longer_than_twelve_seconds_resets_previous_stable_control():
+    filt = RadarLeadershipStabilityFilter()
+    _stabilise_up(filt)
+
+    result = _step(
+        filt, 117.0, ticker="contract-a",
         control=Signal.DOWN, margin=-60.0,
     )
 
