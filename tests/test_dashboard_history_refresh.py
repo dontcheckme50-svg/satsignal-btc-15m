@@ -57,6 +57,7 @@ async def test_dashboard_history_refresh_is_throttled_and_runs_on_contract_chang
     orchestrator.evaluate_once = fake_evaluate_once
     orchestrator._publish_scoreboard_snapshot = lambda evaluated, *args, **kwargs: evaluated
     monkeypatch.setattr(orchestrator.executor, "evaluate_and_execute", fake_execute)
+    orchestrator._schedule_settlement_reconciliation = lambda *args, **kwargs: None
 
     await orchestrator.run()
 
