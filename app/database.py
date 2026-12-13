@@ -2193,6 +2193,12 @@ class PredictionLedger:
                 "primary_checkpoint_epoch_ts", "settled_at_epoch",
             ):
                 item[name] = float(item[name])
+            try:
+                item["evidence_snapshot"] = json.loads(
+                    item.pop("evidence_snapshot_json") or "{}"
+                )
+            except (TypeError, ValueError):
+                item["evidence_snapshot"] = {}
             result.append(item)
         return result
 
