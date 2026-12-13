@@ -99,4 +99,5 @@ def test_raw_radar_migration_executes_idempotently_against_postgres_test_databas
         "reversal_direction",
         "official_brti_fresh",
         "official_brti_price",
+        "evidence_snapshot_json",
     ]
