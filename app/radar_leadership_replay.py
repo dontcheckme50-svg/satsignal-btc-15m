@@ -92,6 +92,23 @@ def _evaluate_contract(rows: list[dict]) -> dict:
     final_stable = Signal.WAIT
     final_snapshot = None
     samples_after_checkpoint = 0
+    diagnostics = {
+        "observations_after_checkpoint": 0,
+        "filter_reset_events": 0,
+        "long_gap_reset_events": 0,
+        "input_quality_rejections": 0,
+        "ready_but_below_filter_quality": 0,
+        "unconfirmed_absorption_clears": 0,
+        "confirmed_reversal_inputs": 0,
+        "control_states": {},
+        "control_state_transitions": [],
+        "candidate_directions": {"UP": 0, "DOWN": 0, "WAIT": 0},
+        "max_observation_gap_seconds": 0.0,
+        "observations_with_gap_over_12s": 0,
+    }
+    previous_epoch = None
+    previous_state = None
+    filter_reset_gap = RadarLeadershipStabilityFilter.RESET_GAP_SECONDS
 
     for row in ordered:
         epoch = _finite(row.get("epoch_ts"), "epoch_ts")
@@ -101,6 +118,23 @@ def _evaluate_contract(rows: list[dict]) -> dict:
         # Replay pre-checkpoint observations too: the production radar filter
         # is contract-scoped and already carries state into PRIMARY_10M.
         after_checkpoint = epoch > checkpoint_epoch
+        gap = None if previous_epoch is None else max(0.0, epoch - previous_epoch)
+        reset_reason = (
+            "INITIAL_OR_CONTRACT_RESET" if previous_epoch is None
+            else "TIME_REWIND" if epoch < previous_epoch
+            else "LONG_GAP" if gap is not None and gap > filter_reset_gap
+            else None
+        )
+        if gap is not None and after_checkpoint:
+            diagnostics["max_observation_gap_seconds"] = round(
+                max(diagnostics["max_observation_gap_seconds"], gap), 3
+            )
+            if gap > filter_reset_gap:
+                diagnostics["observations_with_gap_over_12s"] += 1
+        if reset_reason and after_checkpoint:
+            diagnostics["filter_reset_events"] += 1
+            if reset_reason == "LONG_GAP":
+                diagnostics["long_gap_reset_events"] += 1
         raw_control = _signal(row.get("raw_effective_control"))
         evidence_quality = _finite(row.get("evidence_quality"), "evidence_quality")
         # Match RadarLeadershipEngine._stabilize_report's production readiness
@@ -109,6 +143,26 @@ def _evaluate_contract(rows: list[dict]) -> dict:
             str(row.get("radar_status") or "").upper() == "READY"
             and evidence_quality >= 0.45
         )
+        if after_checkpoint:
+            diagnostics["observations_after_checkpoint"] += 1
+            if not ready or evidence_quality < RadarLeadershipStabilityFilter.MIN_CONTROL_QUALITY:
+                diagnostics["input_quality_rejections"] += 1
+            if ready and evidence_quality < RadarLeadershipStabilityFilter.MIN_CONTROL_QUALITY:
+                diagnostics["ready_but_below_filter_quality"] += 1
+            if (
+                ready
+                and evidence_quality >= RadarLeadershipStabilityFilter.MIN_CONTROL_QUALITY
+                and bool(row.get("absorption_detected"))
+                and not bool(row.get("reversal_confirmed"))
+            ):
+                diagnostics["unconfirmed_absorption_clears"] += 1
+            if (
+                ready and evidence_quality >= RadarLeadershipStabilityFilter.MIN_CONTROL_QUALITY
+                and bool(row.get("reversal_confirmed"))
+                and _signal(row.get("reversal_direction")) in DIRECTIONAL
+            ):
+                diagnostics["confirmed_reversal_inputs"] += 1
+
         if after_checkpoint and first_raw_opposition is None and ready and raw_control == (
             Signal.DOWN if checkpoint_signal == Signal.UP else Signal.UP
         ):
@@ -134,10 +188,34 @@ def _evaluate_contract(rows: list[dict]) -> dict:
             reversal_confirmed=bool(row.get("reversal_confirmed")),
             reversal_direction=_signal(row.get("reversal_direction")),
         )
+        previous_epoch = epoch
         if not after_checkpoint:
             continue
 
         samples_after_checkpoint += 1
+        state = snapshot.control_state
+        diagnostics["control_states"][state] = (
+            diagnostics["control_states"].get(state, 0) + 1
+        )
+        candidate = snapshot.control_candidate.value
+        diagnostics["candidate_directions"][candidate] += 1
+        if state != previous_state:
+            diagnostics["control_state_transitions"].append({
+                "epoch_ts": epoch,
+                "from": previous_state,
+                "to": state,
+                "candidate": candidate,
+                "raw_signal": raw_control.value,
+                "raw_margin": round(_finite(row.get("raw_control_margin"), "raw_control_margin"), 3),
+                "smoothed_margin": round(filter_engine._smoothed_margin, 3),
+                "evidence_quality": round(evidence_quality, 4),
+                "ready": ready,
+                "absorption_detected": bool(row.get("absorption_detected")),
+                "reversal_confirmed": bool(row.get("reversal_confirmed")),
+                "gap_seconds": round(gap, 3) if gap is not None else None,
+                "reset_reason": reset_reason,
+            })
+            previous_state = state
         final_raw = raw_control if ready else Signal.WAIT
         final_stable = snapshot.effective_control
         final_snapshot = snapshot
@@ -156,6 +234,7 @@ def _evaluate_contract(rows: list[dict]) -> dict:
             "raw_final_correct": None,
             "stable_final_correct": None,
             "samples_after_checkpoint": 0,
+            "diagnostics": diagnostics,
             "last_observation_age_seconds": None,
             "reversal_delay_seconds": None,
             "reversal_detected": False,
@@ -195,6 +274,7 @@ def _evaluate_contract(rows: list[dict]) -> dict:
             if final_stable in DIRECTIONAL else None
         ),
         "samples_after_checkpoint": samples_after_checkpoint,
+        "diagnostics": diagnostics,
         "last_observation_age_seconds": round(last_age, 3),
         "reversal_delay_seconds": reversal_delay,
         "reversal_detected": first_stable_reversal is not None,
