@@ -129,3 +129,40 @@ def test_raw_radar_sample_rejects_fresh_brti_without_price():
         assert "Fresh official BRTI requires its observed price" in str(exc)
     else:
         raise AssertionError("Fresh official BRTI without a price must be rejected")
+
+
+
+def test_raw_radar_evidence_snapshot_rejects_non_finite_values_and_oversize_payloads():
+    ledger = PredictionLedger()
+    ticker = "KXBTC15M-RAW-EVIDENCE-" + uuid4().hex[:12]
+    base = {
+        "contract_ticker": ticker,
+        "epoch_ts": 1_796_106_901.0,
+        "seconds_remaining": 580.0,
+        "strike_price": 90000.0,
+        "close_timestamp": 1_796_107_480.0,
+        "radar_status": "READY",
+        "raw_provisional_leader": "WAIT",
+        "raw_leadership_state": "NO_CLEAR_LEADER",
+        "provisional_quality": 0.0,
+        "raw_effective_control": "WAIT",
+        "raw_control_margin": 0.0,
+        "evidence_quality": 0.0,
+        "absorption_detected": False,
+        "reversal_confirmed": False,
+        "reversal_direction": "WAIT",
+        "official_brti_fresh": False,
+        "official_brti_price": None,
+    }
+    for snapshot, expected in [
+        ({"momentum_score": float("nan")}, "finite JSON values"),
+        ({"oversized": "x" * 16001}, "exceeds 16000 characters"),
+    ]:
+        try:
+            ledger.record_radar_leadership_raw_observation(
+                **base, evidence_snapshot=snapshot
+            )
+        except ValueError as exc:
+            assert expected in str(exc)
+        else:
+            raise AssertionError("Invalid evidence snapshot must be rejected")
