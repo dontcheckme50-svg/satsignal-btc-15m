@@ -49,7 +49,7 @@ async def test_dashboard_history_refresh_is_throttled_and_runs_on_contract_chang
 
     async def controlled_sleep(_seconds):
         clock["now"] += 1.0
-        if cycles["count"] >= 18:
+        if cycles["count"] >= 25:
             orchestrator.stop()
 
     monkeypatch.setattr("app.orchestrator.time.time", lambda: clock["now"])
@@ -60,7 +60,7 @@ async def test_dashboard_history_refresh_is_throttled_and_runs_on_contract_chang
 
     await orchestrator.run()
 
-    # First cycle, contract rollover, and the 15-second interval each refresh once.
+    # First cycle, contract rollover, and 15 seconds after rollover each refresh once.
     assert calls == {
         "scoreboard": 3,
         "predictions": 3,
