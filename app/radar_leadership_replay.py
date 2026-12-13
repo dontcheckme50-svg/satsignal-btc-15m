@@ -16,6 +16,10 @@ from app.radar_stability import RadarLeadershipStabilityFilter
 
 DIRECTIONAL = {Signal.UP, Signal.DOWN}
 
+# Final settlement scoring requires a near-close observation; this is distinct
+# from the longer gap the live hysteresis filter tolerates between evaluations.
+MAX_FINAL_OBSERVATION_AGE_SECONDS = 5.0
+
 
 def _signal(value: Any) -> Signal:
     try:
@@ -167,7 +171,7 @@ def _evaluate_contract(rows: list[dict]) -> dict:
         "last epoch",
     )
     last_age = max(0.0, close_timestamp - last_epoch)
-    fresh_at_close = last_age <= RadarLeadershipStabilityFilter.RESET_GAP_SECONDS
+    fresh_at_close = last_age <= MAX_FINAL_OBSERVATION_AGE_SECONDS
     if not fresh_at_close:
         final_raw = Signal.WAIT
         final_stable = Signal.WAIT
