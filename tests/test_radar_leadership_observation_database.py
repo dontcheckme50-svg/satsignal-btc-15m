@@ -3,7 +3,7 @@ from uuid import uuid4
 from app.database import PredictionLedger
 
 
-def _record_raw_sample(ledger, ticker, epoch_ts, *, margin=-48.0):
+def _record_raw_sample(ledger, ticker, epoch_ts, *, margin=-48.0, evidence_snapshot=None):
     return ledger.record_radar_leadership_raw_observation(
         contract_ticker=ticker,
         epoch_ts=epoch_ts,
@@ -22,6 +22,19 @@ def _record_raw_sample(ledger, ticker, epoch_ts, *, margin=-48.0):
         reversal_direction="WAIT",
         official_brti_fresh=True,
         official_brti_price=89900.0,
+        evidence_snapshot=evidence_snapshot or {
+            "live_price": 89950.0,
+            "momentum_score": -0.42,
+            "evidence_families": {
+                "price_response": {
+                    "signal": "DOWN",
+                    "score": -0.42,
+                    "quality": 0.88,
+                    "evaluated_at": epoch_ts,
+                }
+            },
+            "absorption": {"classification": "BUYER_ABSORPTION"},
+        },
     )
 
 
@@ -71,6 +84,10 @@ def test_raw_radar_samples_are_one_per_second_and_join_only_verified_primary_set
     assert rows[0]["raw_leadership_state"] == "REVERSAL_PENDING_DOWN"
     assert rows[0]["official_brti_fresh"] is True
     assert rows[0]["official_brti_price"] == 89900.0
+    assert rows[0]["evidence_snapshot"]["live_price"] == 89950.0
+    assert rows[0]["evidence_snapshot"]["momentum_score"] == -0.42
+    assert rows[0]["evidence_snapshot"]["evidence_families"]["price_response"]["signal"] == "DOWN"
+    assert rows[0]["evidence_snapshot"]["absorption"]["classification"] == "BUYER_ABSORPTION"
 
     # A raw sample without an immutable PRIMARY_10M checkpoint and verified
     # Kalshi settlement must not enter the replay cohort.
