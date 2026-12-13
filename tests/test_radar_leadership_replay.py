@@ -110,6 +110,8 @@ def test_replay_marks_contract_stale_when_last_raw_sample_is_too_old():
     result = evaluate_radar_leadership_replay(rows)
 
     contract = result["contract_results"][0]
+    # A wider filter reset gap must not make an 11-second-old close sample fresh.
+    assert contract["last_observation_age_seconds"] == 11.0
     assert contract["status"] == "STALE_FINAL_OBSERVATION"
     assert contract["raw_final_signal"] == "WAIT"
     assert contract["stable_final_signal"] == "WAIT"
