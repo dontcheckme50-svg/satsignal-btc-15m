@@ -989,6 +989,27 @@ class PredictorOrchestrator:
                     ),
                     official_brti_fresh=bool(brti_is_fresh),
                     official_brti_price=official_brti_price if brti_is_fresh else None,
+                    evidence_snapshot={
+                        "live_price": ev.live_price,
+                        "buying_pressure_pct": ev.buying_pressure_pct,
+                        "selling_pressure_pct": ev.selling_pressure_pct,
+                        "trade_delta_60s": ev.trade_delta_60s,
+                        "trade_count_60s": ev.trade_count_60s,
+                        "trade_volume_60s": ev.trade_volume_60s,
+                        "flow_sample_quality": ev.flow_sample_quality,
+                        "momentum_score": ev.momentum_score,
+                        "momentum_30s_available": ev.momentum_30s_available,
+                        "momentum_120s_available": ev.momentum_120s_available,
+                        "orderbook_imbalance": ev.orderbook_imbalance,
+                        "large_order_bias": ev.large_order_bias,
+                        "structure_bias": ev.structure_bias,
+                        "structure_history_sufficient": ev.structure_history_sufficient,
+                        "evidence_families": {
+                            name: family.model_dump(mode="json")
+                            for name, family in (ev.evidence_families or {}).items()
+                        },
+                        "absorption": absorption_reversal.model_dump(mode="json"),
+                    },
                 )
             except Exception:
                 logger.exception(
