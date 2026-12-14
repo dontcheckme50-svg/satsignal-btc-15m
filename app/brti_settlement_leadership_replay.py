@@ -189,6 +189,57 @@ def _score(rows: list[dict]) -> dict:
     }
 
 
+
+def _bucket_for(row: dict, feature: str) -> str | None:
+    value = row.get(feature)
+    if value is None or not _finite(value):
+        return None
+    number = float(value)
+    if feature == "lead_cushion_ratio":
+        if number < 0.25: return "<0.25"
+        if number < 0.50: return "0.25-<0.50"
+        if number < 0.75: return "0.50-<0.75"
+        if number < 1.00: return "0.75-<1.00"
+        return ">=1.00"
+    if feature == "side_persistence_seconds":
+        if number < 60: return "<60s"
+        if number < 180: return "60-<180s"
+        if number < 300: return "180-<300s"
+        if number < 600: return "300-<600s"
+        return ">=600s"
+    if feature == "side_changes":
+        if number < 1: return "0"
+        if number < 2: return "1"
+        if number < 3: return "2"
+        return "3+"
+    if feature == "lead_trend":
+        return str(value)
+    return None
+
+
+_FEATURE_BUCKETS = {
+    "lead_cushion_ratio": ("<0.25", "0.25-<0.50", "0.50-<0.75", "0.75-<1.00", ">=1.00"),
+    "side_persistence_seconds": ("<60s", "60-<180s", "180-<300s", "300-<600s", ">=600s"),
+    "side_changes": ("0", "1", "2", "3+"),
+    "lead_trend": ("STRENGTHENING", "WEAKENING", "SIDE_CHANGED", "UNCHANGED", "BUILDING_HISTORY"),
+}
+
+
+def _feature_analysis(rows: list[dict]) -> dict:
+    """Fixed, predeclared descriptive buckets; no thresholds are fitted."""
+    result = {}
+    for feature, labels in _FEATURE_BUCKETS.items():
+        buckets = {}
+        for label in labels:
+            subset = [row for row in rows if _bucket_for(row, feature) == label]
+            buckets[label] = _score(subset)
+        result[feature] = {
+            "bucket_definitions": list(labels),
+            "buckets": buckets,
+        }
+    return result
+
+
 def evaluate_brti_settlement_leadership_replay(
     rows: Iterable[dict], holdout_fraction: float = 0.20
 ) -> dict:
@@ -215,10 +266,17 @@ def evaluate_brti_settlement_leadership_replay(
             if result is not None:
                 result["contract_ticker"] = ticker
                 checkpoint_rows.append(result)
+        train_rows = [row for row in checkpoint_rows if row["contract_ticker"] in train]
+        holdout_rows = [row for row in checkpoint_rows if row["contract_ticker"] in holdout]
         per_checkpoint[name] = {
             "all": _score(checkpoint_rows),
-            "train": _score([row for row in checkpoint_rows if row["contract_ticker"] in train]),
-            "holdout": _score([row for row in checkpoint_rows if row["contract_ticker"] in holdout]),
+            "train": _score(train_rows),
+            "holdout": _score(holdout_rows),
+            "feature_analysis": {
+                "method": "FIXED_DESCRIPTIVE_BUCKETS_NO_FITTED_THRESHOLDS",
+                "train": _feature_analysis(train_rows),
+                "holdout": _feature_analysis(holdout_rows),
+            },
         }
         evaluated.extend(checkpoint_rows)
 
@@ -248,6 +306,8 @@ def evaluate_brti_settlement_leadership_replay(
             "The reported leader is the official BRTI side of strike, not an independent prediction. Accuracy describes settlement alignment, not incremental edge over BRTI.",
             "Persistence and side-change counts reflect observed snapshots only and depend on the recorded cadence.",
             "Expected remaining move is read from the saved snapshot payload; no future data is used.",
+            "Feature buckets are descriptive reliability slices of the same BRTI-side baseline, not independent predictions or proof of incremental edge.",
+            "Feature bucket boundaries are fixed in code and are not fitted on the holdout.",
             "No probabilities, trade authorizations, threshold tuning, or production decisions are produced.",
         ],
     }
