@@ -3417,3 +3417,19 @@ def test_confirmed_opposing_radar_reversal_withholds_final_action_without_rewrit
     assert guarded.up_probability == baseline.up_probability
     assert guarded.down_probability == baseline.down_probability
     assert guarded.directional_signal == baseline.directional_signal
+
+
+
+def test_dashboard_explains_radar_leadership_without_changing_decision_logic():
+    from app.main import DASHBOARD_HTML
+
+    assert 'id="radar-who-leading"' in DASHBOARD_HTML
+    assert 'id="radar-why-leading"' in DASHBOARD_HTML
+    assert 'id="radar-price-confirmation"' in DASHBOARD_HTML
+    assert 'id="radar-absorption-impact"' in DASHBOARD_HTML
+    assert 'id="radar-strike-location"' in DASHBOARD_HTML
+    assert 'id="radar-evidence-health"' in DASHBOARD_HTML
+    assert "CONFIRMED CONTROL" in DASHBOARD_HTML
+    assert "DEVELOPING ONLY" in DASHBOARD_HTML
+    assert "comparison only" in DASHBOARD_HTML
+    assert "UNAVAILABLE — no substitute" in DASHBOARD_HTML
