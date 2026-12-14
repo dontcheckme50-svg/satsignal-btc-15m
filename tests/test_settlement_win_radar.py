@@ -74,9 +74,12 @@ def test_win_radar_classifies_lead_cushion_without_changing_direction_or_probabi
             volatility_annualized=0.25,
         )
 
-    fragile = analyze_at(100001.0)
-    contested = analyze_at(100004.0)
-    strong = analyze_at(100010.0)
+    # At 300s remaining and 25% annualized volatility, the expected
+    # one-sigma move is roughly $76; choose distances on both sides of
+    # the 0.25x and 0.75x classification boundaries.
+    fragile = analyze_at(100010.0)
+    contested = analyze_at(100035.0)
+    strong = analyze_at(100070.0)
 
     assert fragile.status == contested.status == strong.status == "READY"
     assert fragile.signal == contested.signal == strong.signal == Signal.UP
