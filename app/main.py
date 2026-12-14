@@ -568,6 +568,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale">Hypothesis snapshots vs verified Kalshi settlement: <span id="ar-scored">Awaiting settlements</span></div>
       <div class="rationale">Confirmed reversal snapshots vs verified Kalshi settlement: <span id="ar-confirmed-scored">Awaiting settlements</span></div>
       <div class="rationale">SATSIGNAL direction is decided from its own validated evidence: official BRTI vs strike, time remaining, volatility, trade flow, price response, structure, absorption and independent venue evidence. Kalshi YES/NO odds are displayed only as an external comparison; they cannot choose, veto, or rewrite SATSIGNAL's direction. Agreement is confirmation; disagreement is a warning to review, not a command to follow Kalshi. Provisional leadership, stale feeds, and incomplete evidence cannot create a direction. Official BRTI, feed-health, and settlement safeguards remain in force.</div>
+      <div class="divider"></div>
+      <h3>Who Is Winning? — Evidence Explanation</h3>
+      <div class="kv"><span>Current leader read</span><span id="radar-who-leading">NO CLEAR LEADER</span></div>
+      <div class="kv"><span>Why the radar reads this way</span><span id="radar-why-leading">Waiting for evidence.</span></div>
+      <div class="kv"><span>Actual price response</span><span id="radar-price-confirmation">WAITING</span></div>
+      <div class="kv"><span>Absorption / reversal impact</span><span id="radar-absorption-impact">UNKNOWN</span></div>
+      <div class="kv"><span>BTC price vs official strike</span><span id="radar-strike-location">--</span></div>
+      <div class="kv"><span>Evidence readiness</span><span id="radar-evidence-health">WAITING</span></div>
       <div class="kv"><span>Dominant aggressor</span><span id="radar-aggressor">WAIT</span></div>
       <div class="kv"><span>Developing leader (early read)</span><span id="radar-developing-leader">WAIT</span></div>
       <div class="kv"><span>Early read / raw quality</span><span id="radar-leadership-state">NO CLEAR LEADER</span></div>
@@ -1096,6 +1104,47 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       + (crossSources ? " · " + crossSources : "");
     document.getElementById("radar-control-rationale").textContent =
       leadership.rationale || "Waiting for early trade/price evidence; confirmed control remains separate.";
+    // Plain-language explanation only: these fields describe existing radar
+    // outputs and do not feed back into prediction, stability, or trade logic.
+    const validSide = (side) => side === "UP" || side === "DOWN";
+    const leaderRead = validSide(control) ? control : validSide(developing) ? developing : "WAIT";
+    const leaderKind = validSide(control) ? "CONFIRMED CONTROL"
+      : validSide(developing) ? "DEVELOPING ONLY" : "NO CLEAR LEADER";
+    document.getElementById("radar-who-leading").textContent = leaderKind + " · " + leaderRead;
+    const marginValue = Number(leadership.control_margin);
+    const upScore = Number(leadership.up_control_score);
+    const downScore = Number(leadership.down_control_score);
+    const whyParts = [];
+    if (validSide(leadership.dominant_aggressor)) whyParts.push("Aggressive flow: " + leadership.dominant_aggressor);
+    if (Number.isFinite(upScore) && Number.isFinite(downScore)) whyParts.push("UP/DOWN control scores: " + upScore.toFixed(1) + " / " + downScore.toFixed(1));
+    if (Number.isFinite(marginValue)) whyParts.push("smoothed margin: " + (marginValue > 0 ? "+" : "") + marginValue.toFixed(1));
+    whyParts.push("cross-venue: " + (leadership.cross_venue_signal || "WAIT") + " (" + (leadership.cross_venue_status || "UNAVAILABLE") + ")");
+    whyParts.push("Kalshi quote: " + (leadership.kalshi_market_signal || "WAIT") + " (" + (leadership.kalshi_market_status || "UNAVAILABLE") + "; comparison only)");
+    document.getElementById("radar-why-leading").textContent = whyParts.join(" · ");
+    const momentumValue = Number(d.evidence.momentum_score);
+    const momentumSide = Number.isFinite(momentumValue)
+      ? momentumValue > 0 ? "UP" : momentumValue < 0 ? "DOWN" : "FLAT"
+      : "UNAVAILABLE";
+    const structureSide = d.evidence.structure_bias || "UNKNOWN";
+    const alignedBps = ar.aligned_response_bps;
+    document.getElementById("radar-price-confirmation").textContent =
+      "Momentum: " + momentumSide + (Number.isFinite(momentumValue) ? " (" + momentumValue.toFixed(1) + ")" : "")
+      + " · Structure: " + structureSide
+      + " · Aggressor-aligned response: " + priceFmt(alignedBps);
+    document.getElementById("radar-absorption-impact").textContent =
+      (ar.classification || leadership.absorption_state || "UNKNOWN")
+      + " · bias " + (ar.directional_bias || "WAIT")
+      + (ar.reversal_confirmed ? " · REVERSAL CONFIRMED" : ar.reversal_watch ? " · REVERSAL WATCH" : " · not confirmed");
+    const spotDistance = d.evidence.distance_from_strike;
+    const brtiDistanceForRead = d.evidence.brti_distance_from_strike;
+    document.getElementById("radar-strike-location").textContent =
+      fmtUSD(d.evidence.live_price) + " vs " + fmtUSD(d.contract.strike_price)
+      + " · spot " + (spotDistance == null ? "--" : (Number(spotDistance) > 0 ? "+" : "") + Number(spotDistance).toFixed(2))
+      + " · official BRTI " + (brtiDistanceForRead == null ? "UNAVAILABLE — no substitute" : (Number(brtiDistanceForRead) > 0 ? "+" : "") + Number(brtiDistanceForRead).toFixed(2));
+    document.getElementById("radar-evidence-health").textContent =
+      (leadership.status || "UNKNOWN") + " · quality " + Math.round(Number(leadership.evidence_quality || 0) * 100)
+      + "% · early sample " + Math.round(Number(leadership.provisional_quality || 0) * 100) + "%";
+
     const winRadar = d.settlement_win_radar || {};
     const winStatus = winRadar.status || "WARMING";
     const winSignal = winRadar.signal || "WAIT";
