@@ -69,6 +69,76 @@ def classify_leadership(row: dict) -> str | None:
     return "CONFLICTING"
 
 
+def audit_strong_leadership_gates(rows: list[dict]) -> dict:
+    """Describe which fixed STRONG conditions are available at each checkpoint.
+
+    Gate counts are independent; the funnel is sequential and uses the same
+    fixed thresholds as classify_leadership. This is diagnostic only and does
+    not fit or change thresholds.
+    """
+    directional = [row for row in rows if row.get("leader") in ("UP", "DOWN")]
+    valid = []
+    invalid = 0
+    for row in directional:
+        try:
+            cushion = float(row["lead_cushion_ratio"])
+            persistence = float(row["side_persistence_seconds"])
+            changes = float(row["side_changes"])
+            trend = row["lead_trend"]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            invalid += 1
+            continue
+        if (
+            not all(math.isfinite(value) for value in (cushion, persistence, changes))
+            or cushion < 0 or persistence < 0 or changes < 0
+            or trend not in VALID_TRENDS
+        ):
+            invalid += 1
+            continue
+        valid.append((row, {
+            "cushion_gte_1": cushion >= 1.0,
+            "persistence_gte_300s": persistence >= 300.0,
+            "side_changes_lte_1": changes <= 1,
+            "trend_supportive": trend in ("STRENGTHENING", "UNCHANGED"),
+        }))
+
+    gate_order = (
+        "cushion_gte_1",
+        "persistence_gte_300s",
+        "side_changes_lte_1",
+        "trend_supportive",
+    )
+    independent = {}
+    for gate in gate_order:
+        selected = [row for row, gates in valid if gates[gate]]
+        score = _score(selected)
+        independent[gate] = {
+            "directional_calls": score["directional_calls"],
+            "accuracy_pct": score["directional_accuracy_pct"],
+            "accuracy_ci_95_pct": score["accuracy_ci_95_pct"],
+        }
+
+    funnel = {}
+    selected = list(valid)
+    for gate in gate_order:
+        selected = [(row, gates) for row, gates in selected if gates[gate]]
+        score = _score([row for row, _ in selected])
+        funnel["after_" + gate] = {
+            "directional_calls": score["directional_calls"],
+            "accuracy_pct": score["directional_accuracy_pct"],
+            "accuracy_ci_95_pct": score["accuracy_ci_95_pct"],
+        }
+
+    return {
+        "method": "FIXED_STRONG_RULE_GATE_AUDIT_NO_THRESHOLD_FITTING",
+        "directional_rows": len(directional),
+        "feature_valid_rows": len(valid),
+        "feature_invalid_rows": invalid,
+        "independent_gate_passes": independent,
+        "sequential_funnel": funnel,
+    }
+
+
 def _combined_split(rows: list[dict]) -> dict:
     baseline = _score(rows)
     baseline_accuracy = baseline["directional_accuracy_pct"]
@@ -102,6 +172,7 @@ def _combined_split(rows: list[dict]) -> dict:
     return {
         "baseline": baseline,
         "groups": groups,
+        "strong_gate_audit": audit_strong_leadership_gates(rows),
         "unclassified_rows": unclassified,
         "classified_directional_calls": classified_calls,
         "classification_coverage_pct": (
