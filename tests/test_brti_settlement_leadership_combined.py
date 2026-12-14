@@ -177,3 +177,30 @@ def test_combined_replay_accepts_compact_database_extracted_expected_move():
     assert report["accepted_contracts"] == 2
     assert report["accepted_snapshots"] == 10
     assert report["rejected_snapshots_or_contract_rows"] == 0
+
+def test_strong_gate_audit_explains_checkpoint_persistence_ceiling():
+    rows = [
+        {
+            "leader": "UP", "correct": True, "lead_cushion_ratio": 1.2,
+            "side_persistence_seconds": 299.0, "side_changes": 0,
+            "lead_trend": "STRENGTHENING", "seconds_remaining": 600.0,
+        },
+        {
+            "leader": "DOWN", "correct": True, "lead_cushion_ratio": 1.1,
+            "side_persistence_seconds": 280.0, "side_changes": 0,
+            "lead_trend": "UNCHANGED", "seconds_remaining": 610.0,
+        },
+    ]
+
+    audit = audit_strong_leadership_gates(rows)
+    diagnostics = audit["persistence_diagnostics"]
+
+    assert diagnostics["elapsed_since_contract_open_seconds"]["max"] == 300.0
+    assert diagnostics["persistence_seconds"]["max"] == 299.0
+    assert diagnostics["persistence_buckets"] == {
+        "<60s": 0,
+        "60-<180s": 0,
+        "180-<300s": 2,
+        ">=300s": 0,
+    }
+    assert diagnostics["persistence_exceeds_elapsed_rows"] == 0
