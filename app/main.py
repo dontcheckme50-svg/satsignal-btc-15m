@@ -488,6 +488,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>DOWN win probability</span><span id="win-radar-down">50.0%</span></div>
       <div class="kv"><span>Official BRTI / strike</span><span id="win-radar-prices">--</span></div>
       <div class="kv"><span>Distance / expected remaining move</span><span id="win-radar-risk">--</span></div>
+      <div class="kv"><span>Lead cushion / strength</span><span id="win-radar-cushion">--</span></div>
       <div class="kv"><span>BRTI trend (15s / 60s)</span><span id="win-radar-trend">--</span></div>
       <div class="kv"><span>Evidence quality</span><span id="win-radar-quality">--</span></div>
       <div class="rationale" id="win-radar-rationale">Waiting for official BRTI history for this contract.</div>
@@ -1112,6 +1113,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("win-radar-risk").textContent =
       (winRadar.distance_from_strike == null ? "--" : (Number(winRadar.distance_from_strike) >= 0 ? "+" : "") + winNum(winRadar.distance_from_strike))
       + " / " + winNum(winRadar.expected_remaining_move);
+    document.getElementById("win-radar-cushion").textContent =
+      winRadar.settlement_cushion_ratio == null ? "UNAVAILABLE" : winNum(winRadar.settlement_cushion_ratio, 2) + "x / " + (winRadar.lead_strength || "UNAVAILABLE");
     document.getElementById("win-radar-trend").textContent =
       winNum(winRadar.trend_15s_bps, 3) + " / " + winNum(winRadar.trend_60s_bps, 3) + " bps";
     document.getElementById("win-radar-quality").textContent =
