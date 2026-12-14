@@ -11,6 +11,8 @@ import statistics
 from collections import defaultdict
 from typing import Any, Iterable
 
+from app.brti_settlement_leadership_shadow import BRTISettlementLeadershipShadow
+
 OFFICIAL_PREFIX = "KXBTC15M"
 OFFICIAL_SETTLEMENT_SOURCE = "KALSHI_VERIFIED"
 CHECKPOINTS = {"10m": 600.0, "7m": 420.0, "5m": 300.0, "3m": 180.0, "1m": 60.0}
@@ -90,50 +92,21 @@ def _normalise(rows: Iterable[dict]) -> tuple[dict[str, list[dict]], int]:
 
 
 def _analyze_stored_path(*, now, contract_open_ts, strike_price, official_brti_price, expected_remaining_move, observations):
-    """Replay descriptive path math without importing the unmerged shadow PR."""
-    deduped = {}
-    for ts, price in observations:
-        if _finite(ts) and _finite(price) and float(price) > 0 and contract_open_ts <= float(ts) <= now:
-            deduped[float(ts)] = float(price)
-    samples = sorted(deduped.items())
-    unavailable = {"status":"WAIT","leader":"WAIT","lead_cushion_ratio":None,"side_persistence_seconds":None,"side_changes":None,"lead_change_60s":None,"lead_trend":"UNAVAILABLE"}
-    if not samples or samples[-1][0] < now - 5.0:
-        return unavailable
-    if abs(samples[-1][1] - official_brti_price) / official_brti_price * 10000.0 > 0.10:
-        return unavailable
-    distance = official_brti_price - strike_price
-    leader = "UP" if distance > 0 else "DOWN" if distance < 0 else "WAIT"
-    changes, previous = 0, None
-    for _, price in samples:
-        side = "UP" if price > strike_price else "DOWN" if price < strike_price else "WAIT"
-        if side != "WAIT":
-            if previous is not None and side != previous:
-                changes += 1
-            previous = side
-    persistence_start = now
-    for ts, price in reversed(samples):
-        side = "UP" if price > strike_price else "DOWN" if price < strike_price else "WAIT"
-        if side != leader:
-            break
-        persistence_start = ts
-    prior = [item for item in samples if item[0] <= now - 60.0]
-    if prior:
-        prior_distance = prior[-1][1] - strike_price
-        prior_leader = "UP" if prior_distance > 0 else "DOWN" if prior_distance < 0 else "WAIT"
-        lead_change = abs(distance) - abs(prior_distance)
-        trend = "SIDE_CHANGED" if leader != prior_leader else "STRENGTHENING" if lead_change > 0 else "WEAKENING" if lead_change < 0 else "UNCHANGED"
-    else:
-        lead_change, trend = None, "BUILDING_HISTORY"
-    return {
-        "status": "READY" if leader != "WAIT" else "AT_STRIKE",
-        "leader": leader,
-        "lead_cushion_ratio": round(abs(distance) / expected_remaining_move, 4),
-        "side_persistence_seconds": round(max(0.0, now - persistence_start), 2),
-        "side_changes": changes,
-        "lead_change_60s": round(lead_change, 4) if lead_change is not None else None,
-        "lead_trend": trend,
-    }
+    """Run the same isolated leadership logic used by the live shadow diagnostic.
 
+    Stored snapshots do not preserve source-tick age. The replay therefore
+    supplies age=0 only as an explicit simulation assumption; freshness
+    validation remains NOT_TESTED in the report.
+    """
+    return BRTISettlementLeadershipShadow().analyze(
+        now=now,
+        contract_open_ts=contract_open_ts,
+        strike_price=strike_price,
+        official_brti_price=official_brti_price,
+        official_brti_age_seconds=0.0,
+        expected_remaining_move=expected_remaining_move,
+        brti_observations=observations,
+    )
 
 def _evaluate_checkpoint(contract_rows: list[dict], target_remaining: float) -> dict | None:
     # Only use a snapshot at or before the target checkpoint. A later snapshot
