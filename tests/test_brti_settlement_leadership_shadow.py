@@ -34,7 +34,7 @@ def test_shadow_counts_side_changes_and_current_persistence():
         brti_observations=[(100.0, 99.0), (120.0, 101.0), (140.0, 99.5), (160.0, 101.0), (180.0, 101.5), (200.0, 102.0)],
     )
     assert report["side_changes"] == 3
-    assert report["side_persistence_seconds"] == pytest.approx(60.0)
+    assert report["side_persistence_seconds"] == pytest.approx(40.0)
 
 
 def test_shadow_reports_down_lead():
