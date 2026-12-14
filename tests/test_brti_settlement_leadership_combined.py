@@ -163,3 +163,17 @@ def test_strong_gate_audit_reports_independent_gates_and_sequential_funnel():
 def test_replay_rejects_invalid_holdout_fraction():
     with pytest.raises(ValueError):
         evaluate_combined_brti_leadership_replay([], holdout_fraction=1.0)
+
+
+def test_combined_replay_accepts_compact_database_extracted_expected_move():
+    rows = (
+        _contract("KXBTC15M-A", 1000, outcome="UP", side="UP")
+        + _contract("KXBTC15M-B", 2000, outcome="DOWN", side="DOWN")
+    )
+    for row in rows:
+        row["expected_remaining_move"] = row["payload"].pop("expected_remaining_move")
+
+    report = evaluate_combined_brti_leadership_replay(rows)
+    assert report["accepted_contracts"] == 2
+    assert report["accepted_snapshots"] == 10
+    assert report["rejected_snapshots_or_contract_rows"] == 0
