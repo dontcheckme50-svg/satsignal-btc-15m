@@ -254,3 +254,50 @@ def test_integrity_guard_warns_on_unverified_coinbase_without_misreporting_worke
     assert health["integrity_guard"]["status"] == "WARNING"
     assert "trade_stream_integrity" in issues
     assert "order_book_depth" in issues
+
+
+def test_runtime_health_reports_trade_bar_age_and_specific_stale_reason():
+    orchestrator = _health_only_orchestrator()
+    now = time.time()
+    orchestrator.last_cycle_success_ts = now
+    orchestrator.latest_snapshot = object()
+    orchestrator.hub.trades = [(now - 2.0, 90000.0, 0.01, False)]
+    orchestrator.hub.bars_1s = [(int(now - 9.0), 90000.0, 0.01)]
+    orchestrator.hub.last_spot_ts = now
+    orchestrator.hub.last_book_ts = now
+    orchestrator.hub.last_kalshi_ts = now
+    orchestrator.hub.last_brti_ts = now
+    orchestrator.hub.brti_status = "LIVE"
+    orchestrator.hub.official_brti_price = 90010.0
+    orchestrator.active_contract = ContractInfo(
+        ticker="KXBTC15M-STALE-TRADE-BARS",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+
+    health = orchestrator.get_runtime_health()
+
+    assert health["latest_trade_age_seconds"] < 5.0
+    assert health["latest_trade_bar_age_seconds"] >= 5.0
+    assert health["trade_bar_fresh"] is False
+    assert "TRADE_BARS_STALE_OR_UNAVAILABLE" in health["market_data_block_reasons"]
+    assert health["radar_input_health"]["trade_bars"]["fresh"] is False
+    assert health["evidence_freshness_threshold_seconds"] == 5.0
+
+
+def test_runtime_health_reports_fresh_trade_bars_independently_of_trade_stream_integrity():
+    orchestrator = _health_only_orchestrator()
+    now = time.time()
+    orchestrator.hub.trades = [(now - 1.0, 90000.0, 0.01, False)]
+    orchestrator.hub.bars_1s = [(int(now), 90000.0, 0.01)]
+
+    health = orchestrator.get_runtime_health()
+
+    assert health["trade_bar_fresh"] is True
+    assert health["radar_input_health"]["trades"]["fresh"] is True
+    assert health["trade_stream_integrity_ok"] is False
