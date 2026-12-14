@@ -84,7 +84,8 @@ def test_shadow_ignores_future_observations_and_uses_latest_nonfuture_tick():
         ],
     )
     assert report["leader"] == "UP"
-    assert report["lead_trend"] == "BUILDING_HISTORY"
+    # The 140s sample is exactly 60s before now and is valid comparison history.
+    assert report["lead_trend"] == "STRENGTHENING"
 
 
 def test_shadow_waits_when_latest_contract_path_sample_is_too_old():
