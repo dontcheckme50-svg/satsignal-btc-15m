@@ -192,6 +192,8 @@ def _score(rows: list[dict]) -> dict:
 
 def _bucket_for(row: dict, feature: str) -> str | None:
     value = row.get(feature)
+    if feature == "lead_trend":
+        return str(value) if value in _FEATURE_BUCKETS["lead_trend"] else None
     if value is None or not _finite(value):
         return None
     number = float(value)
@@ -223,8 +225,6 @@ def _bucket_for(row: dict, feature: str) -> str | None:
         if number < 3:
             return "2"
         return "3+"
-    if feature == "lead_trend":
-        return str(value)
     return None
 
 
