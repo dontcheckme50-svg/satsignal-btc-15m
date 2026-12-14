@@ -91,3 +91,39 @@ def test_replay_does_not_emit_probabilities_or_trade_authorization():
 def test_replay_rejects_invalid_holdout_fraction():
     with pytest.raises(ValueError):
         evaluate_brti_settlement_leadership_replay([], holdout_fraction=1.0)
+
+
+
+def test_replay_reports_fixed_feature_buckets_separately_for_holdout():
+    rows = (
+        _contract("KXBTC15M-A", 1000, outcome="UP")
+        + _contract("KXBTC15M-B", 2000, outcome="DOWN", side="DOWN")
+        + _contract("KXBTC15M-C", 3000, outcome="UP")
+        + _contract("KXBTC15M-D", 4000, outcome="DOWN", side="DOWN")
+    )
+    report = evaluate_brti_settlement_leadership_replay(rows)
+    ten = report["checkpoint_metrics"]["10m"]
+    analysis = ten["feature_analysis"]
+    assert analysis["method"] == "FIXED_DESCRIPTIVE_BUCKETS_NO_FITTED_THRESHOLDS"
+    holdout_cushion = analysis["holdout"]["lead_cushion_ratio"]["buckets"]
+    assert holdout_cushion["0.25-<0.50"]["contracts_available"] == 1
+    assert holdout_cushion["0.25-<0.50"]["directional_accuracy_pct"] == 100.0
+    assert analysis["holdout"]["side_changes"]["buckets"]["0"]["contracts_available"] == 1
+    assert analysis["holdout"]["lead_trend"]["buckets"]["BUILDING_HISTORY"]["contracts_available"] == 1
+    assert analysis["train"]["lead_cushion_ratio"]["buckets"]["0.25-<0.50"]["contracts_available"] == 3
+
+
+def test_feature_analysis_keeps_all_feature_buckets_and_does_not_claim_edge():
+    rows = _contract("KXBTC15M-A", 1000)
+    report = evaluate_brti_settlement_leadership_replay(rows)
+    ten = report["checkpoint_metrics"]["10m"]
+    assert set(ten["feature_analysis"]["holdout"]) == {
+        "lead_cushion_ratio",
+        "side_persistence_seconds",
+        "side_changes",
+        "lead_trend",
+    }
+    assert any(
+        "not independent predictions" in item
+        for item in report["interpretation_limits"]
+    )
