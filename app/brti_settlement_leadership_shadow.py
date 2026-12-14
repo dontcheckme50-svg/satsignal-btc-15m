@@ -90,25 +90,32 @@ class BRTISettlementLeadershipShadow:
         leader = "UP" if distance > 0 else "DOWN" if distance < 0 else "WAIT"
         ratio = abs(distance) / float(expected_remaining_move)
 
+        # Count flips and measure the current-side run from all valid samples
+        # in this contract, even when a full 60-second comparison is not yet
+        # available. The 60-second trend remains unavailable until its own
+        # historical comparison point exists.
+        side_changes = 0
+        previous_side = None
+        for _, price in samples:
+            side = "UP" if price > strike else "DOWN" if price < strike else "WAIT"
+            if side != "WAIT":
+                if previous_side is not None and side != previous_side:
+                    side_changes += 1
+                previous_side = side
+
+        persistence_start = float(now)
+        for ts, price in reversed(samples):
+            side = "UP" if price > strike else "DOWN" if price < strike else "WAIT"
+            if side != leader:
+                break
+            persistence_start = ts
+        persistence = max(0.0, float(now) - persistence_start)
+
         prior = [item for item in samples if item[0] <= float(now) - self.COMPARISON_LOOKBACK_SECONDS]
         prior_sample = prior[-1] if prior else None
         if prior_sample:
             prior_distance = prior_sample[1] - strike
             prior_leader = "UP" if prior_distance > 0 else "DOWN" if prior_distance < 0 else "WAIT"
-            side_changes = 0
-            previous_side = None
-            for _, price in samples:
-                side = "UP" if price > strike else "DOWN" if price < strike else "WAIT"
-                if side != "WAIT":
-                    if previous_side is not None and side != previous_side:
-                        side_changes += 1
-                    previous_side = side
-            persistence_start = float(now)
-            for ts, price in reversed(samples):
-                side = "UP" if price > strike else "DOWN" if price < strike else "WAIT"
-                if side != leader:
-                    break
-                persistence_start = ts
             lead_change = abs(distance) - abs(prior_distance)
             if leader != prior_leader:
                 trend = "SIDE_CHANGED"
@@ -118,12 +125,9 @@ class BRTISettlementLeadershipShadow:
                 trend = "WEAKENING"
             else:
                 trend = "UNCHANGED"
-            persistence = max(0.0, float(now) - persistence_start)
         else:
-            side_changes = None
             lead_change = None
             trend = "BUILDING_HISTORY"
-            persistence = None
 
         if leader == "WAIT":
             rationale = "Official BRTI is exactly at the strike; neither side leads."
