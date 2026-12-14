@@ -83,7 +83,9 @@ def test_combined_replay_preserves_chronological_holdout_and_research_limits():
     report = evaluate_combined_brti_leadership_replay(rows, holdout_fraction=0.25)
 
     assert report["accepted_contracts"] == 4
-    assert report["rejected_snapshots_or_contract_rows"] == 5
+    # Rejections count invalid source rows, not the five snapshots that a
+    # hypothetical five-row invalid contract would contain.
+    assert report["rejected_snapshots_or_contract_rows"] == 1
     assert report["train_contracts"] == 3
     assert report["holdout_contracts"] == 1
     assert report["research_only"] is True
