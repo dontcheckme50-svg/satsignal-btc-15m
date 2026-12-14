@@ -7,6 +7,7 @@ orchestrator code and does not change any production decision.
 from __future__ import annotations
 
 import math
+import statistics
 from typing import Iterable
 
 from app.brti_settlement_leadership_replay import (
@@ -69,6 +70,13 @@ def classify_leadership(row: dict) -> str | None:
     return "CONFLICTING"
 
 
+def _finite_number(value) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def audit_strong_leadership_gates(rows: list[dict]) -> dict:
     """Describe which fixed STRONG conditions are available at each checkpoint.
 
@@ -129,6 +137,34 @@ def audit_strong_leadership_gates(rows: list[dict]) -> dict:
             "accuracy_ci_95_pct": score["accuracy_ci_95_pct"],
         }
 
+    persistence_values = [float(row["side_persistence_seconds"]) for row, _ in valid]
+    elapsed_values = [
+        900.0 - float(row["seconds_remaining"])
+        for row, _ in valid
+        if _finite_number(row.get("seconds_remaining"))
+    ]
+    persistence_buckets = {
+        "<60s": sum(value < 60.0 for value in persistence_values),
+        "60-<180s": sum(60.0 <= value < 180.0 for value in persistence_values),
+        "180-<300s": sum(180.0 <= value < 300.0 for value in persistence_values),
+        ">=300s": sum(value >= 300.0 for value in persistence_values),
+    }
+
+    def distribution(values):
+        ordered_values = sorted(values)
+        return {
+            "count": len(ordered_values),
+            "min": round(ordered_values[0], 2) if ordered_values else None,
+            "median": round(statistics.median(ordered_values), 2) if ordered_values else None,
+            "max": round(ordered_values[-1], 2) if ordered_values else None,
+        }
+
+    persistence_elapsed_pairs = [
+        (float(row["side_persistence_seconds"]), 900.0 - float(row["seconds_remaining"]))
+        for row, _ in valid
+        if _finite_number(row.get("seconds_remaining"))
+    ]
+
     return {
         "method": "FIXED_STRONG_RULE_GATE_AUDIT_NO_THRESHOLD_FITTING",
         "directional_rows": len(directional),
@@ -136,6 +172,16 @@ def audit_strong_leadership_gates(rows: list[dict]) -> dict:
         "feature_invalid_rows": invalid,
         "independent_gate_passes": independent,
         "sequential_funnel": funnel,
+        "persistence_diagnostics": {
+            "persistence_seconds": distribution(persistence_values),
+            "persistence_buckets": persistence_buckets,
+            "elapsed_since_contract_open_seconds": distribution(elapsed_values),
+            "persistence_exceeds_elapsed_rows": sum(
+                persistence > elapsed + 0.01
+                for persistence, elapsed in persistence_elapsed_pairs
+            ),
+            "note": "Elapsed time is derived from the 15-minute contract duration and checkpoint seconds_remaining. It is an upper bound on possible observed same-side persistence; stored-snapshot cadence can make actual persistence shorter.",
+        },
     }
 
 
