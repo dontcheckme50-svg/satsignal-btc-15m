@@ -145,13 +145,31 @@ def _evaluate_checkpoint(contract_rows: list[dict], target_remaining: float) -> 
     }
 
 
+def _wilson_interval(correct: int, total: int, z: float = 1.96) -> list[float] | None:
+    """Return a two-sided Wilson 95% interval for a binomial accuracy rate."""
+    if total <= 0:
+        return None
+    proportion = correct / total
+    denominator = 1.0 + z * z / total
+    centre = (proportion + z * z / (2.0 * total)) / denominator
+    margin = (
+        z * math.sqrt(proportion * (1.0 - proportion) / total + z * z / (4.0 * total * total))
+        / denominator
+    )
+    return [round(max(0.0, centre - margin) * 100.0, 2),
+            round(min(1.0, centre + margin) * 100.0, 2)]
+
+
 def _score(rows: list[dict]) -> dict:
     calls = [row for row in rows if row["leader"] in ("UP", "DOWN")]
+    correct = sum(bool(row["correct"]) for row in calls)
+    accuracy = correct / len(calls) * 100.0 if calls else None
     return {
         "contracts_available": len(rows),
         "directional_calls": len(calls),
         "coverage_pct": round(len(calls) / len(rows) * 100.0, 2) if rows else None,
-        "directional_accuracy_pct": round(sum(row["correct"] for row in calls) / len(calls) * 100.0, 2) if calls else None,
+        "directional_accuracy_pct": round(accuracy, 2) if accuracy is not None else None,
+        "accuracy_ci_95_pct": _wilson_interval(correct, len(calls)),
         "median_lead_cushion_ratio": round(statistics.median(row["lead_cushion_ratio"] for row in calls if row["lead_cushion_ratio"] is not None), 4) if any(row["lead_cushion_ratio"] is not None for row in calls) else None,
         "median_side_persistence_seconds": round(statistics.median(row["side_persistence_seconds"] for row in calls if row["side_persistence_seconds"] is not None), 2) if any(row["side_persistence_seconds"] is not None for row in calls) else None,
         "median_observed_side_changes": round(statistics.median(row["side_changes"] for row in calls if row["side_changes"] is not None), 2) if any(row["side_changes"] is not None for row in calls) else None,
@@ -210,15 +228,25 @@ _FEATURE_BUCKETS = {
 
 
 def _feature_analysis(rows: list[dict]) -> dict:
-    """Fixed, predeclared descriptive buckets; no thresholds are fitted."""
+    """Compare fixed feature buckets with the same-split BRTI baseline."""
+    baseline = _score(rows)
+    baseline_accuracy = baseline["directional_accuracy_pct"]
     result = {}
     for feature, labels in _FEATURE_BUCKETS.items():
         buckets = {}
         for label in labels:
             subset = [row for row in rows if _bucket_for(row, feature) == label]
-            buckets[label] = _score(subset)
+            score = _score(subset)
+            bucket_accuracy = score["directional_accuracy_pct"]
+            score["baseline_directional_accuracy_pct"] = baseline_accuracy
+            score["accuracy_delta_vs_baseline_pp"] = (
+                round(bucket_accuracy - baseline_accuracy, 2)
+                if bucket_accuracy is not None and baseline_accuracy is not None else None
+            )
+            buckets[label] = score
         result[feature] = {
             "bucket_definitions": list(labels),
+            "baseline": baseline,
             "buckets": buckets,
         }
     return result
@@ -290,7 +318,8 @@ def evaluate_brti_settlement_leadership_replay(
             "The reported leader is the official BRTI side of strike, not an independent prediction. Accuracy describes settlement alignment, not incremental edge over BRTI.",
             "Persistence and side-change counts reflect observed snapshots only and depend on the recorded cadence.",
             "Expected remaining move is read from the saved snapshot payload; no future data is used.",
-            "Feature buckets are descriptive reliability slices of the same BRTI-side baseline, not independent predictions or proof of incremental edge.",
+            "Feature buckets are descriptive reliability slices of the same BRTI-side baseline. Their accuracy deltas are conditional comparisons, not independent predictions, causal effects, or proof of tradable incremental edge.",
+            "Wilson 95% intervals describe binomial sampling uncertainty for each accuracy estimate; overlapping intervals and small bucket counts must not be interpreted as proof of a difference.",
             "Feature bucket boundaries are fixed in code and are not fitted on the holdout.",
             "No probabilities, trade authorizations, threshold tuning, or production decisions are produced.",
         ],
