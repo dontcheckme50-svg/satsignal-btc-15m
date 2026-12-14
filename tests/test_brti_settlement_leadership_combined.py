@@ -204,3 +204,31 @@ def test_strong_gate_audit_explains_checkpoint_persistence_ceiling():
         ">=300s": 0,
     }
     assert diagnostics["persistence_exceeds_elapsed_rows"] == 0
+
+
+def test_persistence_ratio_diagnostics_are_per_observation_and_do_not_apply_a_cutoff():
+    rows = [
+        {
+            "leader": "UP", "correct": True, "lead_cushion_ratio": 1.2,
+            "side_persistence_seconds": 240.0, "side_changes": 0,
+            "lead_trend": "STRENGTHENING", "seconds_remaining": 600.0,
+        },
+        {
+            "leader": "DOWN", "correct": False, "lead_cushion_ratio": 0.8,
+            "side_persistence_seconds": 120.0, "side_changes": 1,
+            "lead_trend": "UNCHANGED", "seconds_remaining": 600.0,
+        },
+    ]
+
+    audit = audit_strong_leadership_gates(rows)
+    ratio = audit["persistence_diagnostics"]["persistence_ratio"]
+
+    assert ratio["method"] == "CONTINUOUS_PERSISTENCE_OVER_ELAPSED_DESCRIPTIVE_NO_CUTOFF"
+    assert ratio["ratio_definition"] == "side_persistence_seconds / (900 - seconds_remaining)"
+    assert ratio["all"]["count"] == 2
+    assert ratio["all"]["median"] == 0.6
+    assert ratio["correct"]["median"] == 0.8
+    assert ratio["incorrect"]["median"] == 0.4
+    assert ratio["higher_ratio_auc_for_correct_settlement_alignment"] == 1.0
+    assert ratio["ratios_over_1_count"] == 0
+    assert "No threshold is selected" in ratio["note"]
