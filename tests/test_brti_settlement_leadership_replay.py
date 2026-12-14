@@ -1,6 +1,9 @@
 import pytest
 
-from app.brti_settlement_leadership_replay import evaluate_brti_settlement_leadership_replay
+from app.brti_settlement_leadership_replay import (
+    _feature_analysis,
+    evaluate_brti_settlement_leadership_replay,
+)
 
 
 def _row(ticker, epoch, remaining, price, outcome="UP", strike=100.0,
@@ -130,3 +133,36 @@ def test_feature_analysis_keeps_all_feature_buckets_and_does_not_claim_edge():
         "not independent predictions" in item
         for item in report["interpretation_limits"]
     )
+
+
+def test_feature_buckets_report_same_split_baseline_lift_and_wilson_intervals():
+    rows = [
+        {
+            "leader": "UP", "correct": True, "lead_cushion_ratio": 0.5,
+            "side_persistence_seconds": 120.0, "side_changes": 0,
+            "lead_trend": "STRENGTHENING",
+        },
+        {
+            "leader": "DOWN", "correct": False, "lead_cushion_ratio": 0.4,
+            "side_persistence_seconds": 90.0, "side_changes": 1,
+            "lead_trend": "STRENGTHENING",
+        },
+        {
+            "leader": "UP", "correct": True, "lead_cushion_ratio": 0.8,
+            "side_persistence_seconds": 240.0, "side_changes": 2,
+            "lead_trend": "WEAKENING",
+        },
+    ]
+    analysis = _feature_analysis(rows)
+    trend = analysis["lead_trend"]
+    assert trend["baseline"]["directional_calls"] == 3
+    assert trend["baseline"]["directional_accuracy_pct"] == pytest.approx(66.67)
+    strengthening = trend["buckets"]["STRENGTHENING"]
+    assert strengthening["directional_calls"] == 2
+    assert strengthening["directional_accuracy_pct"] == 50.0
+    assert strengthening["baseline_directional_accuracy_pct"] == pytest.approx(66.67)
+    assert strengthening["accuracy_delta_vs_baseline_pp"] == pytest.approx(-16.67)
+    assert strengthening["accuracy_ci_95_pct"] is not None
+    weakening = trend["buckets"]["WEAKENING"]
+    assert weakening["accuracy_delta_vs_baseline_pp"] == pytest.approx(33.33)
+    assert weakening["accuracy_ci_95_pct"] is not None
