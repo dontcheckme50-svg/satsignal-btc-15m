@@ -1,6 +1,6 @@
 import pytest
 
-from app.brtI_settlement_leadership_shadow import BRTISettlementLeadershipShadow
+from app.brti_settlement_leadership_shadow import BRTISettlementLeadershipShadow
 
 
 def _run(**overrides):
