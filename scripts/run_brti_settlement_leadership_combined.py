@@ -17,7 +17,19 @@ def main() -> int:
     # Bypass __init__: this research runner must not initialize schemas/migrate.
     ledger = PredictionLedger.__new__(PredictionLedger)
     ledger.database_url = settings.database_url
-    rows = ledger.get_settlement_win_radar_backtest_rows()
+    # Fetch only the fields consumed by the replay. The full payload_json is
+    # approximately 426 MiB in the current historical dataset; PostgreSQL
+    # extracts the one required value so it is not transferred to Python.
+    with ledger._connection() as conn:
+        rows = conn.execute(
+            """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
+                      brti_price, status, settled, settlement_source, actual_outcome,
+                      payload_json::jsonb ->> 'expected_remaining_move'
+                          AS expected_remaining_move
+               FROM settlement_win_radar_observations
+               WHERE settled = 1
+               ORDER BY epoch_ts ASC, contract_ticker ASC"""
+        ).fetchall()
     report = evaluate_combined_brti_leadership_replay(rows)
     print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     return 0
