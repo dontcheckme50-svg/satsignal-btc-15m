@@ -6,7 +6,7 @@ from app.brti_settlement_leadership_combined import (
 )
 
 
-def _row(ticker, epoch, remaining, price, outcome="UP", strike=100.0):
+def _row(ticker, epoch, remaining, price, outcome="UP", strike=100.0, source="KALSHI_VERIFIED"):
     return {
         "contract_ticker": ticker,
         "epoch_ts": float(epoch),
@@ -14,7 +14,7 @@ def _row(ticker, epoch, remaining, price, outcome="UP", strike=100.0):
         "strike_price": float(strike),
         "brti_price": float(price),
         "actual_outcome": outcome,
-        "settlement_source": "KALSHI_VERIFIED",
+        "settlement_source": source,
         "settled": 1,
         "status": "READY",
         "payload": {"expected_remaining_move": 5.0},
