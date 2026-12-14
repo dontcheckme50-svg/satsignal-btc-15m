@@ -160,6 +160,9 @@ class PredictorOrchestrator:
         self.last_absorption_logged_ticker: Optional[str] = None
         self.latest_snapshot: Optional[DashboardSnapshot] = None
         self.latest_baseline_z_prob: Optional[float] = None
+        # Dashboard history is intentionally refreshed less often than live evidence.
+        self._last_dashboard_history_refresh_ts: Optional[float] = None
+        self._last_dashboard_history_refresh_ticker: Optional[str] = None
         self._listeners: List[Callable[[DashboardSnapshot], None]] = []
         self._running = False
         # Runtime health telemetry: failures are isolated and the loop remains alive.
@@ -1831,36 +1834,48 @@ class PredictorOrchestrator:
                 except Exception as exc:
                     self.last_execution_error = f"{type(exc).__name__}: {exc}"
                     logger.exception("SATSignal execution evaluation failed; prediction worker continues")
-                try:
-                    # These ledger reads can block on PostgreSQL too; do not run them
-                    # on the event loop after the evaluation has completed.
-                    (
-                        scoreboard, recent_predictions, recent_trades,
-                        checkpoint_rows, checkpoint_scoreboard_rows,
-                    ) = await asyncio.gather(
-                        asyncio.to_thread(self.ledger.get_scoreboard),
-                        asyncio.to_thread(self.ledger.get_recent_predictions, limit=20),
-                        asyncio.to_thread(self.ledger.get_recent_trades, limit=15),
-                        asyncio.to_thread(
-                            self.ledger.get_checkpoint_predictions,
-                            contract_ticker=snap.contract.ticker, limit=10,
-                        ),
-                        asyncio.to_thread(self.ledger.get_checkpoint_scoreboard),
-                    )
-                    checkpoint_predictions = [
-                        CheckpointPrediction(**row) for row in checkpoint_rows
-                    ]
-                    checkpoint_scoreboard = [
-                        CheckpointScoreboard(**row) for row in checkpoint_scoreboard_rows
-                    ]
-                    # Publish a replacement object; API readers may be
-                    # serializing the previous snapshot concurrently.
-                    snap = self._publish_scoreboard_snapshot(
-                        snap, scoreboard, recent_predictions, recent_trades,
-                        checkpoint_predictions, checkpoint_scoreboard,
-                    )
-                except Exception:
-                    logger.exception("Could not refresh scoreboard/history for snapshot")
+                history_now = time.time()
+                history_ticker = snap.contract.ticker
+                history_due = (
+                    self._last_dashboard_history_refresh_ts is None
+                    or self._last_dashboard_history_refresh_ticker != history_ticker
+                    or history_now - self._last_dashboard_history_refresh_ts >= 15.0
+                )
+                if history_due:
+                    # Throttle failed reads too; a database outage must not turn
+                    # every live prediction cycle into another five-query burst.
+                    self._last_dashboard_history_refresh_ts = history_now
+                    self._last_dashboard_history_refresh_ticker = history_ticker
+                    try:
+                        # History is independent of the live decision cadence.
+                        # Keep PostgreSQL work off the event loop.
+                        (
+                            scoreboard, recent_predictions, recent_trades,
+                            checkpoint_rows, checkpoint_scoreboard_rows,
+                        ) = await asyncio.gather(
+                            asyncio.to_thread(self.ledger.get_scoreboard),
+                            asyncio.to_thread(self.ledger.get_recent_predictions, limit=20),
+                            asyncio.to_thread(self.ledger.get_recent_trades, limit=15),
+                            asyncio.to_thread(
+                                self.ledger.get_checkpoint_predictions,
+                                contract_ticker=history_ticker, limit=10,
+                            ),
+                            asyncio.to_thread(self.ledger.get_checkpoint_scoreboard),
+                        )
+                        checkpoint_predictions = [
+                            CheckpointPrediction(**row) for row in checkpoint_rows
+                        ]
+                        checkpoint_scoreboard = [
+                            CheckpointScoreboard(**row) for row in checkpoint_scoreboard_rows
+                        ]
+                        # Publish a replacement object; API readers may be
+                        # serializing the previous snapshot concurrently.
+                        snap = self._publish_scoreboard_snapshot(
+                            snap, scoreboard, recent_predictions, recent_trades,
+                            checkpoint_predictions, checkpoint_scoreboard,
+                        )
+                    except Exception:
+                        logger.exception("Could not refresh scoreboard/history for snapshot")
                 for cb in list(self._listeners):
                     try:
                         cb(snap)
