@@ -180,8 +180,64 @@ def audit_strong_leadership_gates(rows: list[dict]) -> dict:
                 persistence > elapsed + 0.01
                 for persistence, elapsed in persistence_elapsed_pairs
             ),
+            "persistence_ratio": _persistence_ratio_diagnostics(valid),
             "note": "Elapsed time is derived from the 15-minute contract duration and checkpoint seconds_remaining. It is an upper bound on possible observed same-side persistence; stored-snapshot cadence can make actual persistence shorter.",
         },
+    }
+
+
+def _persistence_ratio_diagnostics(valid_rows: list[tuple[dict, dict]]) -> dict:
+    """Describe persistence/elapsed ratios without selecting a threshold.
+
+    Ratios are calculated per observation. This is descriptive research only:
+    no ratio cutoff is fitted, selected, or applied to classification.
+    """
+    observations = []
+    for row, _ in valid_rows:
+        if not _finite_number(row.get("seconds_remaining")):
+            continue
+        elapsed = 900.0 - float(row["seconds_remaining"])
+        persistence = float(row["side_persistence_seconds"])
+        if elapsed <= 0:
+            continue
+        observations.append({
+            "ratio": persistence / elapsed,
+            "correct": bool(row.get("correct")),
+        })
+
+    def distribution(values):
+        ordered = sorted(values)
+        return {
+            "count": len(ordered),
+            "min": round(ordered[0], 4) if ordered else None,
+            "p25": round(statistics.quantiles(ordered, n=4, method="inclusive")[0], 4) if len(ordered) >= 2 else (round(ordered[0], 4) if ordered else None),
+            "median": round(statistics.median(ordered), 4) if ordered else None,
+            "p75": round(statistics.quantiles(ordered, n=4, method="inclusive")[2], 4) if len(ordered) >= 2 else (round(ordered[0], 4) if ordered else None),
+            "max": round(ordered[-1], 4) if ordered else None,
+        }
+
+    correct = [item["ratio"] for item in observations if item["correct"]]
+    incorrect = [item["ratio"] for item in observations if not item["correct"]]
+
+    # Mann-Whitney rank AUC: probability a correct observation has a higher
+    # ratio than an incorrect one, with half credit for ties.
+    auc = None
+    if correct and incorrect:
+        wins = sum(
+            1.0 if good > bad else 0.5 if good == bad else 0.0
+            for good in correct for bad in incorrect
+        )
+        auc = round(wins / (len(correct) * len(incorrect)), 4)
+
+    return {
+        "method": "CONTINUOUS_PERSISTENCE_OVER_ELAPSED_DESCRIPTIVE_NO_CUTOFF",
+        "ratio_definition": "side_persistence_seconds / (900 - seconds_remaining)",
+        "all": distribution([item["ratio"] for item in observations]),
+        "correct": distribution(correct),
+        "incorrect": distribution(incorrect),
+        "higher_ratio_auc_for_correct_settlement_alignment": auc,
+        "ratios_over_1_count": sum(item["ratio"] > 1.0001 for item in observations),
+        "note": "Ratios are computed per observation. AUC is descriptive ranking separation, not causal evidence or proof of tradable edge. No threshold is selected or applied.",
     }
 
 
