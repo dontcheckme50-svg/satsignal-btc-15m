@@ -76,6 +76,10 @@ def _combined_split(rows: list[dict]) -> dict:
     unclassified = 0
 
     for row in rows:
+        # WAIT/AT_STRIKE rows are not directional baseline calls; keep them
+        # out of both the classified-call numerator and unclassified count.
+        if row.get("leader") not in ("UP", "DOWN"):
+            continue
         group = classify_leadership(row)
         if group is None:
             unclassified += 1
