@@ -580,6 +580,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="kv"><span>Cross-venue 15s flow consensus</span><span id="radar-cross-venue">WAIT</span></div>
       <div class="kv"><span>Fresh venues / median delta ratio</span><span id="radar-cross-venue-quality">--</span></div>
       <div class="kv"><span>UP / DOWN control score</span><span id="radar-control-scores">--</span></div>
+      <div class="divider"></div>
+      <h4>Who Is Winning — Evidence Explanation</h4>
+      <div class="kv"><span>Current assessment</span><span id="radar-who-winning">NO CONFIRMED LEADER</span></div>
+      <div class="kv"><span>BTC spot vs Kalshi strike</span><span id="radar-price-position">--</span></div>
+      <div class="kv"><span>Official BRTI vs strike</span><span id="radar-brti-position">--</span></div>
+      <div class="kv"><span>Aggressive flow evidence</span><span id="radar-flow-evidence">--</span></div>
+      <div class="kv"><span>Price response / absorption</span><span id="radar-price-response-evidence">--</span></div>
+      <div class="kv"><span>Independent venue check</span><span id="radar-venue-evidence">--</span></div>
+      <div class="rationale" id="radar-why-summary">Waiting for fresh evidence. A developing leader is not confirmed control.</div>
       <div class="kv"><span>Control margin / sample quality</span><span id="radar-control-quality">--</span></div>
       <div class="rationale" id="radar-control-rationale">Waiting for verified trade flow and price response.</div>
     </div>
@@ -1096,6 +1105,56 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       + (crossSources ? " · " + crossSources : "");
     document.getElementById("radar-control-rationale").textContent =
       leadership.rationale || "Waiting for early trade/price evidence; confirmed control remains separate.";
+    // Display-only explanation; it does not calculate or alter any signal.
+    const finiteNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
+    const sideOfStrike = (value) => !finiteNumber(value) ? "UNAVAILABLE"
+      : Number(value) > 0 ? "ABOVE STRIKE" : Number(value) < 0 ? "BELOW STRIKE" : "AT STRIKE";
+    const spotDistance = d.evidence?.distance_from_strike;
+    const brtiDistance = d.evidence?.brti_distance_from_strike;
+    document.getElementById("radar-price-position").textContent =
+      finiteNumber(spotDistance) ? sideOfStrike(spotDistance) + " · " + (Number(spotDistance) > 0 ? "+" : "") + Number(spotDistance).toFixed(2) : "UNAVAILABLE";
+    document.getElementById("radar-brti-position").textContent =
+      finiteNumber(brtiDistance) ? sideOfStrike(brtiDistance) + " · " + (Number(brtiDistance) > 0 ? "+" : "") + Number(brtiDistance).toFixed(2) : "UNAVAILABLE — no substitute";
+    const buyPct = Number(d.evidence?.buying_pressure_pct);
+    const sellPct = Number(d.evidence?.selling_pressure_pct);
+    const delta60 = d.evidence?.trade_delta_60s;
+    document.getElementById("radar-flow-evidence").textContent =
+      (leadership.dominant_aggressor || "WAIT") + " · buy/sell "
+      + (Number.isFinite(buyPct) ? buyPct.toFixed(1) : "--") + "/"
+      + (Number.isFinite(sellPct) ? sellPct.toFixed(1) : "--") + "%"
+      + " · delta " + (finiteNumber(delta60) ? (Number(delta60) > 0 ? "+" : "") + Number(delta60).toFixed(4) : "--")
+      + " BTC · CVD " + (d.evidence?.cvd_contract_complete === true ? "COMPLETE" : "PARTIAL — NOT FULLY WEIGHTED");
+    const alignedResponse = ar.aligned_response_bps;
+    const reversalText = ar.reversal_confirmed
+      ? "REVERSAL CONFIRMED " + (ar.reversal_signal || "")
+      : ar.reversal_watch ? "REVERSAL WATCH — NOT CONFIRMED" : "NO CONFIRMED REVERSAL";
+    document.getElementById("radar-price-response-evidence").textContent =
+      (finiteNumber(alignedResponse) ? (Number(alignedResponse) > 0 ? "+" : "") + Number(alignedResponse).toFixed(2) + " bps aligned response" : "PRICE RESPONSE UNAVAILABLE")
+      + " · " + reversalText;
+    const venueSignal = leadership.cross_venue_signal || "WAIT";
+    const venueStatus = leadership.cross_venue_status || "UNAVAILABLE";
+    const venueAgreement = Number(leadership.cross_venue_agreement_ratio || 0);
+    document.getElementById("radar-venue-evidence").textContent =
+      venueSignal + " · " + venueStatus + " · " + Number(leadership.cross_venue_venue_count || 0)
+      + " fresh venues · " + (venueAgreement * 100).toFixed(1) + "% agreement";
+    const controlReady = leadership.status === "READY" && (control === "UP" || control === "DOWN");
+    const developingOnly = !controlReady && (developing === "UP" || developing === "DOWN");
+    const whoEl = document.getElementById("radar-who-winning");
+    whoEl.textContent = controlReady ? "CONFIRMED CONTROL: " + control
+      : developingOnly ? "DEVELOPING LEADER: " + developing + " · NOT CONFIRMED" : "NO CLEAR LEADER";
+    whoEl.className = "badge sig-" + (controlReady ? control : "WAIT");
+    const flowConflict = (buyPct > sellPct && finiteNumber(spotDistance) && Number(spotDistance) < 0)
+      || (sellPct > buyPct && finiteNumber(spotDistance) && Number(spotDistance) > 0);
+    const explanation = [];
+    explanation.push("Spot is " + sideOfStrike(spotDistance).toLowerCase()
+      + "; official BRTI is " + sideOfStrike(brtiDistance).toLowerCase() + ".");
+    explanation.push("Aggressor read is " + (leadership.dominant_aggressor || "WAIT")
+      + (flowConflict ? ", but spot position conflicts with pressure." : "."));
+    explanation.push(reversalText + ".");
+    explanation.push(controlReady ? "Confirmed control is " + control + " under existing stability and quality checks."
+      : developingOnly ? developing + " is only a developing leader; control safeguards have not confirmed it."
+      : "Existing safeguards are withholding confirmed control.");
+    document.getElementById("radar-why-summary").textContent = explanation.join(" ");
     const winRadar = d.settlement_win_radar || {};
     const winStatus = winRadar.status || "WARMING";
     const winSignal = winRadar.signal || "WAIT";
