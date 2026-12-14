@@ -140,6 +140,8 @@ class SettlementWinRadarReport(BaseModel):
     distance_from_strike: Optional[float] = None
     distance_bps: Optional[float] = None
     expected_remaining_move: Optional[float] = None
+    settlement_cushion_ratio: Optional[float] = None
+    lead_strength: str = "UNAVAILABLE"
     z_score: Optional[float] = None
     seconds_remaining: Optional[float] = None
     trend_15s_bps: Optional[float] = None
