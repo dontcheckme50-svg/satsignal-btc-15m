@@ -7,7 +7,9 @@ orchestrator code and does not change any production decision.
 from __future__ import annotations
 
 import math
+import random
 import statistics
+from bisect import bisect_left, bisect_right
 from typing import Iterable
 
 from app.brti_settlement_leadership_replay import (
@@ -221,13 +223,33 @@ def _persistence_ratio_diagnostics(valid_rows: list[tuple[dict, dict]]) -> dict:
 
     # Mann-Whitney rank AUC: probability a correct observation has a higher
     # ratio than an incorrect one, with half credit for ties.
-    auc = None
-    if correct and incorrect:
-        wins = sum(
-            1.0 if good > bad else 0.5 if good == bad else 0.0
-            for good in correct for bad in incorrect
+    def rank_auc(good_values, bad_values):
+        if not good_values or not bad_values:
+            return None
+        ordered_bad = sorted(bad_values)
+        rank_wins = sum(
+            (bisect_left(ordered_bad, value) + bisect_right(ordered_bad, value)) / 2.0
+            for value in good_values
         )
-        auc = round(wins / (len(correct) * len(incorrect)), 4)
+        return rank_wins / (len(good_values) * len(bad_values))
+
+    auc = rank_auc(correct, incorrect)
+    auc_ci = None
+    bootstrap_replicates = 1000
+    if correct and incorrect:
+        rng = random.Random(20261214)
+        bootstrap_aucs = []
+        for _ in range(bootstrap_replicates):
+            sampled_correct = rng.choices(correct, k=len(correct))
+            sampled_incorrect = rng.choices(incorrect, k=len(incorrect))
+            bootstrap_aucs.append(rank_auc(sampled_correct, sampled_incorrect))
+        bootstrap_aucs.sort()
+        lower_index = int(0.025 * (bootstrap_replicates - 1))
+        upper_index = int(0.975 * (bootstrap_replicates - 1))
+        auc_ci = [
+            round(bootstrap_aucs[lower_index], 4),
+            round(bootstrap_aucs[upper_index], 4),
+        ]
 
     return {
         "method": "CONTINUOUS_PERSISTENCE_OVER_ELAPSED_DESCRIPTIVE_NO_CUTOFF",
@@ -235,7 +257,10 @@ def _persistence_ratio_diagnostics(valid_rows: list[tuple[dict, dict]]) -> dict:
         "all": distribution([item["ratio"] for item in observations]),
         "correct": distribution(correct),
         "incorrect": distribution(incorrect),
-        "higher_ratio_auc_for_correct_settlement_alignment": auc,
+        "higher_ratio_auc_for_correct_settlement_alignment": round(auc, 4) if auc is not None else None,
+        "higher_ratio_auc_bootstrap_ci_95": auc_ci,
+        "auc_bootstrap_replicates": bootstrap_replicates if correct and incorrect else 0,
+        "auc_bootstrap_seed": 20261214,
         "ratios_over_1_count": sum(item["ratio"] > 1.0001 for item in observations),
         "note": "Ratios are computed per observation. AUC is descriptive ranking separation, not causal evidence or proof of tradable edge. No threshold is selected or applied.",
     }
