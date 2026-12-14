@@ -99,7 +99,10 @@ def test_replay_reports_fixed_feature_buckets_separately_for_holdout():
         _contract("KXBTC15M-A", 1000, outcome="UP")
         + _contract("KXBTC15M-B", 2000, outcome="DOWN", side="DOWN")
         + _contract("KXBTC15M-C", 3000, outcome="UP")
-        + _contract("KXBTC15M-D", 4000, outcome="DOWN", side="DOWN")
+        # The latest contract deliberately has only its 10m checkpoint row.
+        # With no earlier observation 60s before that checkpoint, its trend
+        # must be BUILDING_HISTORY rather than inferred from later snapshots.
+        + [_row("KXBTC15M-D", 4300, 600, 98, outcome="DOWN")]
     )
     report = evaluate_brti_settlement_leadership_replay(rows)
     ten = report["checkpoint_metrics"]["10m"]
