@@ -1,6 +1,7 @@
 import pytest
 
 from app.brti_settlement_leadership_combined import (
+    audit_strong_leadership_gates,
     classify_leadership,
     evaluate_combined_brti_leadership_replay,
 )
@@ -99,6 +100,64 @@ def test_combined_replay_preserves_chronological_holdout_and_research_limits():
     }
     assert "accuracy_delta_vs_baseline_pp" in ten["holdout"]["groups"]["STRONG"]
     assert "not independent predictions" in " ".join(report["interpretation_limits"])
+
+
+def test_strong_gate_audit_reports_independent_gates_and_sequential_funnel():
+    rows = [
+        {
+            "leader": "UP", "correct": True, "lead_cushion_ratio": 1.2,
+            "side_persistence_seconds": 360, "side_changes": 0,
+            "lead_trend": "STRENGTHENING",
+        },
+        {
+            "leader": "UP", "correct": False, "lead_cushion_ratio": 0.8,
+            "side_persistence_seconds": 360, "side_changes": 0,
+            "lead_trend": "STRENGTHENING",
+        },
+        {
+            "leader": "DOWN", "correct": True, "lead_cushion_ratio": 1.2,
+            "side_persistence_seconds": 200, "side_changes": 0,
+            "lead_trend": "STRENGTHENING",
+        },
+        {
+            "leader": "UP", "correct": True, "lead_cushion_ratio": 1.2,
+            "side_persistence_seconds": 360, "side_changes": 2,
+            "lead_trend": "STRENGTHENING",
+        },
+        {
+            "leader": "DOWN", "correct": True, "lead_cushion_ratio": 1.2,
+            "side_persistence_seconds": 360, "side_changes": 0,
+            "lead_trend": "WEAKENING",
+        },
+        {
+            "leader": "WAIT", "correct": False, "lead_cushion_ratio": 0.1,
+            "side_persistence_seconds": 10, "side_changes": 9,
+            "lead_trend": "WEAKENING",
+        },
+    ]
+
+    audit = audit_strong_leadership_gates(rows)
+    assert audit["directional_rows"] == 5
+    assert audit["feature_valid_rows"] == 5
+    assert audit["feature_invalid_rows"] == 0
+    assert {
+        key: value["directional_calls"]
+        for key, value in audit["independent_gate_passes"].items()
+    } == {
+        "cushion_gte_1": 4,
+        "persistence_gte_300s": 4,
+        "side_changes_lte_1": 4,
+        "trend_supportive": 4,
+    }
+    assert {
+        key: value["directional_calls"]
+        for key, value in audit["sequential_funnel"].items()
+    } == {
+        "after_cushion_gte_1": 4,
+        "after_persistence_gte_300s": 3,
+        "after_side_changes_lte_1": 2,
+        "after_trend_supportive": 1,
+    }
 
 
 def test_replay_rejects_invalid_holdout_fraction():
