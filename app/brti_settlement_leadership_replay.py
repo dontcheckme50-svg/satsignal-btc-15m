@@ -196,21 +196,32 @@ def _bucket_for(row: dict, feature: str) -> str | None:
         return None
     number = float(value)
     if feature == "lead_cushion_ratio":
-        if number < 0.25: return "<0.25"
-        if number < 0.50: return "0.25-<0.50"
-        if number < 0.75: return "0.50-<0.75"
-        if number < 1.00: return "0.75-<1.00"
+        if number < 0.25:
+            return "<0.25"
+        if number < 0.50:
+            return "0.25-<0.50"
+        if number < 0.75:
+            return "0.50-<0.75"
+        if number < 1.00:
+            return "0.75-<1.00"
         return ">=1.00"
     if feature == "side_persistence_seconds":
-        if number < 60: return "<60s"
-        if number < 180: return "60-<180s"
-        if number < 300: return "180-<300s"
-        if number < 600: return "300-<600s"
+        if number < 60:
+            return "<60s"
+        if number < 180:
+            return "60-<180s"
+        if number < 300:
+            return "180-<300s"
+        if number < 600:
+            return "300-<600s"
         return ">=600s"
     if feature == "side_changes":
-        if number < 1: return "0"
-        if number < 2: return "1"
-        if number < 3: return "2"
+        if number < 1:
+            return "0"
+        if number < 2:
+            return "1"
+        if number < 3:
+            return "2"
         return "3+"
     if feature == "lead_trend":
         return str(value)
