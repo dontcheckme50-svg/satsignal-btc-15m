@@ -230,5 +230,8 @@ def test_persistence_ratio_diagnostics_are_per_observation_and_do_not_apply_a_cu
     assert ratio["correct"]["median"] == 0.8
     assert ratio["incorrect"]["median"] == 0.4
     assert ratio["higher_ratio_auc_for_correct_settlement_alignment"] == 1.0
+    assert ratio["higher_ratio_auc_bootstrap_ci_95"] == [1.0, 1.0]
+    assert ratio["auc_bootstrap_replicates"] == 1000
+    assert ratio["auc_bootstrap_seed"] == 20261214
     assert ratio["ratios_over_1_count"] == 0
     assert "No threshold is selected" in ratio["note"]
