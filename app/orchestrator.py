@@ -1651,6 +1651,9 @@ class PredictorOrchestrator:
         else:
             market_state = {
                 "live_price": getattr(self.hub, "live_price", None),
+                "trades": list(getattr(self.hub, "trades", []) or []),
+                "bars_1s": list(getattr(self.hub, "bars_1s", []) or []),
+                "trade_stream_source": getattr(self.hub, "trade_stream_source", "UNKNOWN"),
                 "active_spot_source": getattr(self.hub, "active_spot_source", "NONE"),
                 "last_spot_ts": getattr(self.hub, "last_spot_ts", None),
                 "last_book_ts": getattr(self.hub, "last_book_ts", None),
@@ -1666,6 +1669,18 @@ class PredictorOrchestrator:
         spot_age = safe_age_seconds(market_state.get("last_spot_ts"), now)
         book_age = safe_age_seconds(market_state.get("last_book_ts"), now)
         kalshi_age = safe_age_seconds(market_state.get("last_kalshi_ts"), now)
+        # Report the exact timestamp ages used by the evidence engine. A live
+        # spot quote does not prove that timestamped trade bars are arriving.
+        trade_rows = market_state.get("trades") or []
+        bar_rows = market_state.get("bars_1s") or []
+        latest_trade_ts = max((float(row[0]) for row in trade_rows if row and row[0] is not None), default=None)
+        latest_trade_bar_ts = max((float(row[0]) for row in bar_rows if row and row[0] is not None), default=None)
+        trade_age = safe_age_seconds(latest_trade_ts, now)
+        trade_bar_age = safe_age_seconds(latest_trade_bar_ts, now)
+        trade_bar_fresh = (
+            trade_bar_age is not None
+            and 0.0 <= trade_bar_age <= settings.stale_feed_threshold_sec
+        )
         spot_fresh = spot_age is not None and 0.0 <= spot_age <= settings.stale_feed_threshold_sec
         active_spot_source = market_state.get("active_spot_source") or "NONE"
         book_source_matches = bool(
@@ -1698,6 +1713,22 @@ class PredictorOrchestrator:
             spot_fresh and book_fresh and kalshi_fresh
             and brti_fresh and official_contract_active
         )
+        input_block_reasons = []
+        if not spot_fresh:
+            input_block_reasons.append("SPOT_STALE_OR_UNAVAILABLE")
+        if not trade_bar_fresh:
+            input_block_reasons.append("TRADE_BARS_STALE_OR_UNAVAILABLE")
+        if not book_fresh:
+            input_block_reasons.append(
+                "ORDER_BOOK_SOURCE_MISMATCH" if not book_source_matches
+                else "ORDER_BOOK_STALE_OR_UNAVAILABLE"
+            )
+        if not kalshi_fresh:
+            input_block_reasons.append("KALSHI_CONTRACT_QUOTE_STALE_OR_UNAVAILABLE")
+        if not brti_fresh:
+            input_block_reasons.append("OFFICIAL_BRTI_STALE_OR_UNAVAILABLE")
+        if not official_contract_active:
+            input_block_reasons.append("OFFICIAL_CONTRACT_NOT_ACTIVE")
         integrity_guard = RuntimeIntegrityGuard.evaluate({
             "cycle_age_seconds": cycle_age,
             "last_cycle_error": self.last_cycle_error,
@@ -1760,6 +1791,22 @@ class PredictorOrchestrator:
             "market_data_health": "READY" if market_data_ready else "DEGRADED",
             "market_data_ready": market_data_ready,
             "spot_age_seconds": None if spot_age is None else round(spot_age, 2),
+            "latest_trade_age_seconds": None if trade_age is None else round(trade_age, 2),
+            "latest_trade_bar_age_seconds": None if trade_bar_age is None else round(trade_bar_age, 2),
+            "trade_bar_fresh": trade_bar_fresh,
+            "trade_stream_source": market_state.get("trade_stream_source", "UNKNOWN"),
+            "trade_stream_integrity_ok": bool(market_state.get("trade_stream_integrity_ok", False)),
+            "evidence_freshness_threshold_seconds": settings.stale_feed_threshold_sec,
+            "market_data_block_reasons": input_block_reasons,
+            "radar_input_health": {
+                "spot": {"age_seconds": None if spot_age is None else round(spot_age, 2), "fresh": spot_fresh},
+                "trades": {"age_seconds": None if trade_age is None else round(trade_age, 2), "fresh": trade_age is not None and 0.0 <= trade_age <= settings.stale_feed_threshold_sec},
+                "trade_bars": {"age_seconds": None if trade_bar_age is None else round(trade_bar_age, 2), "fresh": trade_bar_fresh},
+                "order_book": {"age_seconds": None if book_age is None else round(book_age, 2), "fresh": book_fresh, "source_matches_spot": book_source_matches},
+                "kalshi": {"age_seconds": None if kalshi_age is None else round(kalshi_age, 2), "fresh": kalshi_fresh},
+                "official_brti": {"age_seconds": None if brti_age is None else round(brti_age, 2), "fresh": brti_fresh, "status": brti_status},
+                "cycle": {"age_seconds": cycle_age, "duration_seconds": self.last_cycle_duration_sec},
+            },
             "order_book_age_seconds": None if book_age is None else round(book_age, 2),
             "order_book_source_matches_spot": book_source_matches,
             "kalshi_age_seconds": None if kalshi_age is None else round(kalshi_age, 2),
