@@ -70,3 +70,5 @@ async def test_dashboard_history_refresh_is_throttled_and_runs_on_contract_chang
         "checkpoint_scoreboard": 3,
     }
     assert orchestrator._last_dashboard_history_refresh_ticker == "KXBTC15M-SECOND"
+
+# Retargeted to current main after radar stability integration.
