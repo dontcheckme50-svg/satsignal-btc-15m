@@ -24,6 +24,31 @@ ws_send_tasks: dict[WebSocket, asyncio.Task] = {}
 START_TIME = time.time()
 logger = logging.getLogger(__name__)
 
+# Process-local diagnostics for the read-only BRTI research replay.
+# This state is separate from prediction decisions and persistent market data.
+_BRTI_BACKTEST_DIAGNOSTICS: dict = {
+    "status": "idle",
+    "stage": "not_started",
+    "run_id": None,
+    "started_at": None,
+    "updated_at": None,
+    "finished_at": None,
+    "rows_loaded": None,
+    "load_seconds": None,
+    "evaluation_seconds": None,
+    "total_seconds": None,
+    "eligible_contracts": None,
+    "holdout_contracts": None,
+    "error_type": None,
+    "error_message": None,
+}
+
+
+def _update_brti_backtest_diagnostics(**updates) -> None:
+    _BRTI_BACKTEST_DIAGNOSTICS.update(updates)
+    _BRTI_BACKTEST_DIAGNOSTICS["updated_at"] = iso_now()
+
+
 
 
 def broadcast_snapshot(snap: DashboardSnapshot) -> None:
@@ -207,6 +232,15 @@ async def get_checkpoint_comparison_backtest():
     return evaluate_checkpoint_comparison(rows)
 
 
+@app.get("/api/brti-reversal-gate/backtest/diagnostics")
+async def get_brti_reversal_gate_backtest_diagnostics():
+    """Return the latest in-process status of the read-only BRTI research replay."""
+    return {
+        "diagnostics_scope": "process_local_latest_run",
+        **_BRTI_BACKTEST_DIAGNOSTICS,
+    }
+
+
 @app.get("/api/brti-reversal-gate/backtest")
 async def get_brti_reversal_gate_backtest(
     min_persistence: int = Query(2, ge=1, le=10),
@@ -214,8 +248,27 @@ async def get_brti_reversal_gate_backtest(
 ):
     """Research-only replay; thresholds are adjustable for offline sensitivity analysis."""
     request_started = time.perf_counter()
+    run_id = str(time.time_ns())
+    _update_brti_backtest_diagnostics(
+        status="running",
+        stage="database_loading",
+        run_id=run_id,
+        started_at=iso_now(),
+        finished_at=None,
+        rows_loaded=None,
+        load_seconds=None,
+        evaluation_seconds=None,
+        total_seconds=None,
+        eligible_contracts=None,
+        holdout_contracts=None,
+        error_type=None,
+        error_message=None,
+        min_persistence=min_persistence,
+        max_gap_seconds=max_gap_seconds,
+    )
     logger.info(
-        "BRTI reversal backtest started min_persistence=%s max_gap_seconds=%s",
+        "BRTI reversal backtest started run_id=%s min_persistence=%s max_gap_seconds=%s",
+        run_id,
         min_persistence,
         max_gap_seconds,
     )
@@ -223,34 +276,63 @@ async def get_brti_reversal_gate_backtest(
         load_started = time.perf_counter()
         rows = await asyncio.to_thread(ledger.get_brti_reversal_gate_backtest_rows)
         load_seconds = time.perf_counter() - load_started
+        _update_brti_backtest_diagnostics(
+            stage="evaluation_pending",
+            rows_loaded=len(rows),
+            load_seconds=round(load_seconds, 3),
+        )
         logger.info(
-            "BRTI reversal backtest rows_loaded=%d load_seconds=%.3f",
+            "BRTI reversal backtest rows_loaded run_id=%s rows=%d load_seconds=%.3f",
+            run_id,
             len(rows),
             load_seconds,
         )
 
+        _update_brti_backtest_diagnostics(stage="evaluating")
         evaluation_started = time.perf_counter()
-        result = evaluate_brti_reversal_gate(
+        result = await asyncio.to_thread(
+            evaluate_brti_reversal_gate,
             rows,
             min_persistence=min_persistence,
             max_gap_seconds=max_gap_seconds,
         )
         evaluation_seconds = time.perf_counter() - evaluation_started
+        total_seconds = time.perf_counter() - request_started
+        _update_brti_backtest_diagnostics(
+            status="completed",
+            stage="completed",
+            evaluation_seconds=round(evaluation_seconds, 3),
+            total_seconds=round(total_seconds, 3),
+            eligible_contracts=result.get("eligible_contracts_for_split"),
+            holdout_contracts=result.get("holdout", {}).get("eligible_contracts"),
+            finished_at=iso_now(),
+        )
         logger.info(
-            "BRTI reversal backtest completed rows=%d eligible_contracts=%s "
+            "BRTI reversal backtest completed run_id=%s rows=%d eligible_contracts=%s "
             "holdout_contracts=%s load_seconds=%.3f evaluation_seconds=%.3f total_seconds=%.3f",
+            run_id,
             len(rows),
             result.get("eligible_contracts_for_split"),
             result.get("holdout", {}).get("eligible_contracts"),
             load_seconds,
             evaluation_seconds,
-            time.perf_counter() - request_started,
+            total_seconds,
         )
         return result
-    except Exception:
+    except Exception as exc:
+        total_seconds = time.perf_counter() - request_started
+        _update_brti_backtest_diagnostics(
+            status="failed",
+            stage="failed",
+            total_seconds=round(total_seconds, 3),
+            error_type=type(exc).__name__,
+            error_message=str(exc)[:1000],
+            finished_at=iso_now(),
+        )
         logger.exception(
-            "BRTI reversal backtest failed after %.3f seconds",
-            time.perf_counter() - request_started,
+            "BRTI reversal backtest failed run_id=%s after %.3f seconds",
+            run_id,
+            total_seconds,
         )
         raise
 
