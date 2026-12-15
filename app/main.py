@@ -1145,7 +1145,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const sideOfStrike = (value) => !finiteNumber(value) ? "UNAVAILABLE"
       : Number(value) > 0 ? "ABOVE STRIKE" : Number(value) < 0 ? "BELOW STRIKE" : "AT STRIKE";
     const spotDistance = d.evidence?.distance_from_strike;
-    const brtiDistance = d.evidence?.brti_distance_from_strike;
     document.getElementById("radar-price-position").textContent =
       finiteNumber(spotDistance) ? sideOfStrike(spotDistance) + " · " + (Number(spotDistance) > 0 ? "+" : "") + Number(spotDistance).toFixed(2) : "UNAVAILABLE";
     document.getElementById("radar-brti-position").textContent =
