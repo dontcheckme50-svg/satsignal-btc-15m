@@ -3463,3 +3463,58 @@ def test_prediction_observation_preserves_official_brti_source_and_receipt_timin
     assert eligibility["brti_received_timestamp_epoch"] == pytest.approx(now - 0.2)
     assert eligibility["brti_age_seconds"] == pytest.approx(0.5)
     assert eligibility["brti_source_to_receipt_delay_seconds"] == pytest.approx(0.3)
+
+
+def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
+    ledger = PredictionLedger()
+    timestamp_iso = "2026-11-17 00:00:00 UTC"
+    epoch_ts = 1794873600.0
+    valid_verified = "KXBTC15M-26NOV170000-00"
+    valid_proxy = "KXBTC15M-26NOV170015-15"
+    malformed_verified = "KXBTC15M-TEST-VERIFIED"
+
+    def add_records(ticker):
+        ledger.record_forecast_lock({
+            "contract_ticker": ticker, "timestamp_iso": timestamp_iso,
+            "epoch_ts": epoch_ts, "signal": "UP", "confidence": 75.0,
+            "up_prob": 0.75, "down_prob": 0.25,
+            "forecast_mode": "OFFICIAL_BRTI", "strike_price": 90000.0,
+            "btc_price_at_lock": 90010.0,
+        })
+        ledger.record_early_engine_checkpoint(
+            contract_ticker=ticker, timestamp_iso=timestamp_iso,
+            epoch_ts=epoch_ts, seconds_remaining=600.0,
+            strike_price=90000.0, signal="UP", confidence=75.0,
+            up_prob=0.75, down_prob=0.25,
+        )
+
+    for ticker in (valid_verified, valid_proxy, malformed_verified):
+        add_records(ticker)
+
+    ledger.settle_contract(valid_verified, 90020.0, official_result="UP",
+                           settlement_source="KALSHI_VERIFIED")
+    ledger.settle_contract(valid_proxy, 90020.0, official_result=None,
+                           settlement_source="SPOT_CLOSE_PROXY")
+    ledger.settle_contract(malformed_verified, 90020.0, official_result="UP",
+                           settlement_source="KALSHI_VERIFIED")
+
+    # Simulate legacy proxy-graded rows to prove source and ticker filters both apply.
+    with ledger._connection() as conn:
+        conn.execute(
+            """UPDATE early_engine_checkpoints
+               SET settled = 1, settlement_source = 'SPOT_CLOSE_PROXY',
+                   settlement_price = 90020.0, actual_outcome = 'UP', won = 1
+               WHERE contract_ticker = ?""", (valid_proxy,),
+        )
+        conn.execute(
+            """UPDATE early_engine_checkpoints
+               SET settled = 1, settlement_source = 'KALSHI_VERIFIED',
+                   settlement_price = 90020.0, actual_outcome = 'UP', won = 1
+               WHERE contract_ticker = ?""", (malformed_verified,),
+        )
+
+    scoreboard = ledger.get_scoreboard()
+    assert scoreboard.forecast_scored == 1
+    assert scoreboard.forecast_brti_scored == 1
+    assert scoreboard.early_checkpoint_scored == 1
+    assert scoreboard.early_checkpoint_wins == 1
