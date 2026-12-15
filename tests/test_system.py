@@ -2731,7 +2731,12 @@ def test_coinbase_last_match_and_heartbeat_trade_ids_are_parsed_strictly():
     assert hub._coinbase_heartbeat_gap_state(10, 11, None) == (11, False)
     assert hub._coinbase_heartbeat_gap_state(10, 11, 11) == (11, True)
     assert hub._coinbase_heartbeat_gap_state(10, 10, 11) == (None, False)
-    assert hub._coinbase_heartbeat_gap_state(11, 10, None) == (None, True)
+    # A delayed heartbeat behind the match stream is channel reordering, not a gap.
+    assert hub._coinbase_heartbeat_gap_state(11, 10, None) == (None, False)
+    # Once matches catch up to a pending heartbeat, the next heartbeat gets a fresh grace window.
+    assert hub._coinbase_heartbeat_gap_state(11, 12, 11) == (12, False)
+    # If the previously reported trade is still missing at the next heartbeat, fail closed.
+    assert hub._coinbase_heartbeat_gap_state(10, 12, 11) == (11, True)
 
 
 def test_binance_agg_trade_parser_requires_boolean_buyer_maker_flag():
