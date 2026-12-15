@@ -1382,7 +1382,26 @@ class PredictorOrchestrator:
                     "official_contract_fresh": bool(official_contract_fresh),
                     "kalshi_age_seconds": None if kalshi_age is None else round(kalshi_age, 3),
                     "official_brti_fresh": bool(brti_is_fresh),
+                    # Preserve source and local receipt clocks independently.
+                    # This is historical observability only; it does not alter
+                    # freshness gates or any forecast/decision path.
+                    "brti_source_timestamp_epoch": (
+                        float(market_state["last_brti_ts"])
+                        if market_state.get("last_brti_ts") else None
+                    ),
+                    "brti_received_timestamp_epoch": (
+                        float(market_state["last_brti_received_ts"])
+                        if market_state.get("last_brti_received_ts") else None
+                    ),
                     "brti_age_seconds": None if brti_age is None else round(brti_age, 3),
+                    "brti_source_to_receipt_delay_seconds": (
+                        round(
+                            float(market_state["last_brti_received_ts"])
+                            - float(market_state["last_brti_ts"]), 6
+                        )
+                        if market_state.get("last_brti_received_ts")
+                        and market_state.get("last_brti_ts") else None
+                    ),
                     "research_inputs_fresh": bool(research_inputs_fresh),
                     "engine_inputs_fresh": bool(engine_inputs_fresh),
                 },
