@@ -1734,12 +1734,18 @@ class PredictionLedger:
                              AND ABS(kalshi_yes_probability - 0.5) >= 0.05
                              AND ((kalshi_yes_probability > 0.5) = (actual_outcome = 'UP'))
                        ) AS market_wins
-                   FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"""
+                   FROM forecast_locks
+                   WHERE settled = 1 AND won IS NOT NULL
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'"""
             ).fetchone()
             early_stats = conn.execute(
                 """SELECT COUNT(*) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL) AS n,
                           COALESCE(SUM(won) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL), 0) AS wins
-                   FROM early_engine_checkpoints WHERE settled = 1"""
+                   FROM early_engine_checkpoints
+                   WHERE settled = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'"""
             ).fetchone()
             trade_stats = conn.execute(
                 "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
