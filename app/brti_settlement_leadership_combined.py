@@ -19,7 +19,7 @@ from app.brti_settlement_leadership_replay import (
     _score,
 )
 
-GROUPS = ("STRONG", "WEAK", "UNSTABLE", "CONFLICTING")
+GROUPS = ("STRONG", "WEAK", "UNSTABLE", "CONFLICTING", "CHECKPOINT_LIMITED")
 VALID_TRENDS = {"STRENGTHENING", "WEAKENING", "SIDE_CHANGED", "UNCHANGED", "BUILDING_HISTORY"}
 
 
@@ -66,6 +66,23 @@ def classify_leadership(row: dict) -> str | None:
         trend == "WEAKENING" or changes >= 2
     ):
         return "WEAK"
+
+    # At the 10m checkpoint, elapsed contract time is at most 300s.
+    # A 300s same-side persistence requirement therefore cannot be met by
+    # the observed path at that checkpoint. Keep otherwise-strong observations
+    # in a separate bucket rather than mislabeling them as conflicting.
+    elapsed = None
+    if _finite_number(row.get("seconds_remaining")):
+        elapsed = 900.0 - float(row["seconds_remaining"])
+    if (
+        cushion >= 1.0
+        and persistence < 300.0
+        and changes <= 1
+        and trend in ("STRENGTHENING", "UNCHANGED")
+        and elapsed is not None
+        and elapsed <= 300.0
+    ):
+        return "CHECKPOINT_LIMITED"
 
     # Remaining valid observations do not show a coherent strong or weak
     # pattern. Keep them visible as mixed/conflicting rather than overstate.
@@ -361,7 +378,8 @@ def evaluate_combined_brti_leadership_replay(
             "UNSTABLE": "side_changes >= 3 OR lead_trend == SIDE_CHANGED",
             "STRONG": "cushion >= 1.00 AND persistence >= 300s AND side_changes <= 1 AND trend in STRENGTHENING/UNCHANGED",
             "WEAK": "cushion < 0.50 AND persistence < 180s AND (trend == WEAKENING OR side_changes >= 2)",
-            "CONFLICTING": "valid directional rows not meeting the fixed STRONG, WEAK, or UNSTABLE rules",
+            "CONFLICTING": "valid directional rows not meeting STRONG, WEAK, UNSTABLE, or CHECKPOINT_LIMITED rules",
+            "CHECKPOINT_LIMITED": "cushion >= 1.00 AND side_changes <= 1 AND supportive trend, but persistence < 300s while elapsed contract time <= 300s",
             "UNCLASSIFIED": "one or more required features unavailable or invalid",
         },
         "checkpoint_metrics": checkpoint_results,
