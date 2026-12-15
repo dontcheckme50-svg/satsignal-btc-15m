@@ -110,6 +110,8 @@ def test_replay_marks_contract_stale_when_last_raw_sample_is_too_old():
     result = evaluate_radar_leadership_replay(rows)
 
     contract = result["contract_results"][0]
+    # A wider filter reset gap must not make an 11-second-old close sample fresh.
+    assert contract["last_observation_age_seconds"] == 11.0
     assert contract["status"] == "STALE_FINAL_OBSERVATION"
     assert contract["raw_final_signal"] == "WAIT"
     assert contract["stable_final_signal"] == "WAIT"
@@ -130,3 +132,43 @@ def test_replay_rejects_mixed_settlement_truth_for_one_contract():
         assert "inconsistent checkpoint or settlement join" in str(exc)
     else:
         raise AssertionError("Mixed settlement truth must be rejected")
+
+
+
+def test_replay_exposes_quality_absorption_and_state_transition_diagnostics():
+    rows = _contract_rows(
+        "KXBTC15M-REPLAY-DIAGNOSTICS",
+        checkpoint_signal="UP",
+        actual_outcome="UP",
+        settled_at=4000.0,
+    )
+    checkpoint_epoch = rows[0]["primary_checkpoint_epoch_ts"]
+    after = [row for row in rows if row["epoch_ts"] > checkpoint_epoch]
+
+    # This sample passes the production READY gate but fails the filter's
+    # stricter 0.55 control-quality floor.
+    after[0]["evidence_quality"] = 0.50
+    # An unresolved absorption event explicitly clears an otherwise-ready control.
+    after[1]["absorption_detected"] = True
+    # Force an observation gap beyond the filter reset threshold.
+    for row in after[3:]:
+        row["epoch_ts"] += 13.0
+
+    result = evaluate_radar_leadership_replay(rows)
+    diagnostics = result["contract_results"][0]["diagnostics"]
+
+    assert diagnostics["observations_after_checkpoint"] > 0
+    assert diagnostics["ready_but_below_filter_quality"] == 1
+    assert diagnostics["unconfirmed_absorption_clears"] == 1
+    assert diagnostics["long_gap_reset_events"] >= 1
+    assert diagnostics["observations_with_gap_over_12s"] >= 1
+    assert diagnostics["control_states"]
+    assert diagnostics["control_state_transitions"]
+    assert any(
+        transition["to"] == "WAIT_INPUT_QUALITY"
+        for transition in diagnostics["control_state_transitions"]
+    )
+    assert any(
+        transition["to"] == "WAIT_ABSORPTION_UNCONFIRMED"
+        for transition in diagnostics["control_state_transitions"]
+    )
