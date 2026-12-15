@@ -230,6 +230,16 @@ class SettlementWinRadarEngine:
         up_probability = min(0.999, max(0.001, self._normal_cdf(z_score)))
         down_probability = 1.0 - up_probability
         expected_move = current * sigma_sqrt_t
+        settlement_cushion_ratio = abs(distance) / expected_move if expected_move > 0 else None
+        if settlement_cushion_ratio is None or not math.isfinite(settlement_cushion_ratio):
+            lead_strength = "UNAVAILABLE"
+            settlement_cushion_ratio = None
+        elif settlement_cushion_ratio < 0.25:
+            lead_strength = "FRAGILE"
+        elif settlement_cushion_ratio < 0.75:
+            lead_strength = "CONTESTED"
+        else:
+            lead_strength = "STRONG"
 
         # Trend is shown separately as context. It cannot artificially move
         # settlement probability across the decision threshold.
@@ -262,7 +272,10 @@ class SettlementWinRadarEngine:
                 f"points over 50%). BRTI is {abs(distance):.2f} "
                 f"({'above' if distance >= 0 else 'below'} strike), estimated "
                 f"remaining one-standard-deviation move is {expected_move:.2f}, "
-                f"and {seconds_remaining:.0f}s remain. Data quality is "
+                f"and {seconds_remaining:.0f}s remain. The current lead cushion is "
+                f"{settlement_cushion_ratio:.2f}x the expected move ({lead_strength}). "
+                "This is a distance-to-risk description, not a calibrated survival probability. "
+                f"Data quality is "
                 f"{quality * 100.0:.0f}%; probability is uncalibrated until "
                 "scored against verified settlements. This is a forecast, not "
                 "a trade-entry authorization."
@@ -276,6 +289,8 @@ class SettlementWinRadarEngine:
             confidence=round(confidence, 1),
             **base_values,
             expected_remaining_move=round(expected_move, 2),
+            settlement_cushion_ratio=round(settlement_cushion_ratio, 4) if settlement_cushion_ratio is not None else None,
+            lead_strength=lead_strength,
             z_score=round(z_score, 4),
             trend_15s_bps=round(trend_15, 3) if trend_15 is not None else None,
             trend_60s_bps=round(trend_60, 3) if trend_60 is not None else None,
