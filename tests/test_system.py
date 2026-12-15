@@ -3467,6 +3467,7 @@ def test_prediction_observation_preserves_official_brti_source_and_receipt_timin
 
 def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
     ledger = PredictionLedger()
+    baseline = ledger.get_scoreboard()
     timestamp_iso = "2026-11-17 00:00:00 UTC"
     epoch_ts = 1794873600.0
     valid_verified = _kalshi_test_ticker()
@@ -3514,7 +3515,7 @@ def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
         )
 
     scoreboard = ledger.get_scoreboard()
-    assert scoreboard.forecast_scored == 1
-    assert scoreboard.forecast_brti_scored == 1
-    assert scoreboard.early_checkpoint_scored == 1
-    assert scoreboard.early_checkpoint_wins == 1
+    assert scoreboard.forecast_scored - baseline.forecast_scored == 1
+    assert scoreboard.forecast_brti_scored - baseline.forecast_brti_scored == 1
+    assert scoreboard.early_checkpoint_scored - baseline.early_checkpoint_scored == 1
+    assert scoreboard.early_checkpoint_wins - baseline.early_checkpoint_wins == 1
