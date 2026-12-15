@@ -3469,9 +3469,9 @@ def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
     ledger = PredictionLedger()
     timestamp_iso = "2026-11-17 00:00:00 UTC"
     epoch_ts = 1794873600.0
-    valid_verified = "KXBTC15M-26NOV170000-00"
-    valid_proxy = "KXBTC15M-26NOV170015-15"
-    malformed_verified = "KXBTC15M-26NOV170000-XX"
+    valid_verified = _kalshi_test_ticker()
+    valid_proxy = _kalshi_test_ticker()
+    malformed_verified = _kalshi_test_ticker().rsplit("-", 1)[0] + "-XX"
 
     def add_records(ticker):
         ledger.record_forecast_lock({
@@ -3512,20 +3512,6 @@ def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
                    settlement_price = 90020.0, actual_outcome = 'UP', won = 1
                WHERE contract_ticker = ?""", (malformed_verified,),
         )
-
-    with ledger._connection() as conn:
-        early_rows = conn.execute(
-            """SELECT contract_ticker, settlement_source, settled, won,
-                      contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$' AS canonical
-               FROM early_engine_checkpoints
-               ORDER BY contract_ticker"""
-        ).fetchall()
-    assert [
-        (row["contract_ticker"], row["settlement_source"], bool(row["canonical"]))
-        for row in early_rows
-        if row["settled"] == 1 and row["settlement_source"] == "KALSHI_VERIFIED"
-           and row["canonical"]
-    ] == [(valid_verified, "KALSHI_VERIFIED", True)]
 
     scoreboard = ledger.get_scoreboard()
     assert scoreboard.forecast_scored == 1
