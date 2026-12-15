@@ -91,7 +91,7 @@ def test_postgres_ledger_lock_settlement_and_scoreboard():
 
 
 def test_postgres_engine_backtest_rows_join_only_verified_official_settlements():
-    ticker = "KXBTC15M-BT-" + uuid.uuid4().hex[:12]
+    ticker = f"KXBTC15M-20NOV261213-{uuid.uuid4().int % 100:02d}"
     ledger = PredictionLedger()
     close_ts = 1795176300.0
     prediction = PredictionRecord(
@@ -157,6 +157,23 @@ def test_postgres_engine_backtest_rows_join_only_verified_official_settlements()
     assert all(row["actual_outcome"] == "UP" for row in matching)
     assert all(row["locked_strike_price"] == 90000.0 for row in matching)
     assert all(row["payload"]["contract"]["ticker"] == ticker for row in matching)
+
+    # A verified label alone must not admit a malformed/non-exchange ticker.
+    malformed_ticker = "KXBTC15M-BT-MALFORMED"
+    malformed_payload = {
+        "contract": {"ticker": malformed_ticker},
+        "final": {"signal": "UP"},
+    }
+    ledger.record_prediction_observation(
+        malformed_ticker, epoch_ts=1795176003.0,
+        seconds_remaining=297.0, payload=malformed_payload,
+    )
+    ledger.settle_contract(
+        malformed_ticker, settlement_price=None,
+        official_result="UP", settlement_source="KALSHI_VERIFIED",
+    )
+    rows = ledger.get_engine_observation_backtest_rows()
+    assert all(row["contract_ticker"] != malformed_ticker for row in rows)
 
 
 def test_postgres_verified_settlement_includes_contract_without_directional_lock():
