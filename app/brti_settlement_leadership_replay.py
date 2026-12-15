@@ -61,7 +61,7 @@ def _normalise(rows: Iterable[dict]) -> tuple[dict[str, list[dict]], int]:
             continue
         epoch, remaining, strike, price = (float(raw[key]) for key in numeric)
         payload = _payload(raw)
-        expected = payload.get("expected_remaining_move")
+        expected = raw.get("expected_remaining_move", payload.get("expected_remaining_move"))
         if epoch <= 0 or remaining < 0 or strike <= 0 or price <= 0 or not _finite(expected) or float(expected) <= 0:
             rejected += 1
             continue
