@@ -1,4 +1,4 @@
-import asyncio, time
+import asyncio, logging, time
 from contextlib import asynccontextmanager
 from typing import Optional, Set
 import uvicorn
@@ -22,6 +22,7 @@ active_clients: Set[WebSocket] = set()
 pending_ws_payloads: dict[WebSocket, str] = {}
 ws_send_tasks: dict[WebSocket, asyncio.Task] = {}
 START_TIME = time.time()
+logger = logging.getLogger(__name__)
 
 
 
@@ -212,12 +213,46 @@ async def get_brti_reversal_gate_backtest(
     max_gap_seconds: float = Query(60.0, gt=0, le=300),
 ):
     """Research-only replay; thresholds are adjustable for offline sensitivity analysis."""
-    rows = await asyncio.to_thread(ledger.get_brti_reversal_gate_backtest_rows)
-    return evaluate_brti_reversal_gate(
-        rows,
-        min_persistence=min_persistence,
-        max_gap_seconds=max_gap_seconds,
+    request_started = time.perf_counter()
+    logger.info(
+        "BRTI reversal backtest started min_persistence=%s max_gap_seconds=%s",
+        min_persistence,
+        max_gap_seconds,
     )
+    try:
+        load_started = time.perf_counter()
+        rows = await asyncio.to_thread(ledger.get_brti_reversal_gate_backtest_rows)
+        load_seconds = time.perf_counter() - load_started
+        logger.info(
+            "BRTI reversal backtest rows_loaded=%d load_seconds=%.3f",
+            len(rows),
+            load_seconds,
+        )
+
+        evaluation_started = time.perf_counter()
+        result = evaluate_brti_reversal_gate(
+            rows,
+            min_persistence=min_persistence,
+            max_gap_seconds=max_gap_seconds,
+        )
+        evaluation_seconds = time.perf_counter() - evaluation_started
+        logger.info(
+            "BRTI reversal backtest completed rows=%d eligible_contracts=%s "
+            "holdout_contracts=%s load_seconds=%.3f evaluation_seconds=%.3f total_seconds=%.3f",
+            len(rows),
+            result.get("eligible_contracts_for_split"),
+            result.get("holdout", {}).get("eligible_contracts"),
+            load_seconds,
+            evaluation_seconds,
+            time.perf_counter() - request_started,
+        )
+        return result
+    except Exception:
+        logger.exception(
+            "BRTI reversal backtest failed after %.3f seconds",
+            time.perf_counter() - request_started,
+        )
+        raise
 
 
 @app.get("/api/early-direction-persistence/backtest")
