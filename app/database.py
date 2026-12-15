@@ -564,6 +564,10 @@ class PredictionLedger:
             rec.timestamp_iso, rec.epoch_ts, context="prediction input"
         )
         with self._connection() as conn:
+            # PostgreSQL can round DOUBLE PRECISION text readback when
+            # extra_float_digits is left at its default. Match the exact
+            # round-trip setting already used by the historical replay reads.
+            conn.execute("SET LOCAL extra_float_digits = 3")
             cur = conn.execute(
                 """INSERT INTO predictions (
                     contract_ticker, timestamp_iso, epoch_ts, strike_price,
