@@ -3455,4 +3455,3 @@ def test_prediction_observation_preserves_official_brti_source_and_receipt_timin
     assert eligibility["brti_received_timestamp_epoch"] == pytest.approx(now - 0.2)
     assert eligibility["brti_age_seconds"] == pytest.approx(0.5)
     assert eligibility["brti_source_to_receipt_delay_seconds"] == pytest.approx(0.3)
-
