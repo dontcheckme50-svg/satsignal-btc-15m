@@ -161,8 +161,22 @@ class StructureHoldEngine:
         ):
             flow_sign = 1.0 if radar_leadership.effective_control == Signal.UP else -1.0
             score += 0.20 * flow_sign * self._clip(radar_leadership.evidence_quality, 0.0, 1.0)
+        # Radar Leadership is computed from this same absorption report.
+        # When its confirmed-control contribution is already applied above,
+        # do not add the underlying absorption event a second time.
+        radar_absorption_already_counted = bool(
+            radar_leadership is not None
+            and radar_leadership.status == "READY"
+            and radar_leadership.effective_control in (Signal.UP, Signal.DOWN)
+            and radar_leadership.evidence_quality >= 0.60
+            and radar_leadership.reversal_confirmed
+            and absorption is not None
+            and absorption.reversal_confirmed
+            and absorption.directional_bias == radar_leadership.effective_control
+        )
         if (
-            absorption is not None
+            not radar_absorption_already_counted
+            and absorption is not None
             and absorption.status == "READY"
             and absorption.absorption_detected
             and absorption.reversal_confirmed
