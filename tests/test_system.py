@@ -168,6 +168,13 @@ def test_http_dashboard_and_health_endpoints():
     assert client.get("/").status_code == 200
     dashboard = client.get("/").text
     assert "SATSIGNAL BTC 15M" in dashboard
+    assert 'id="radar-who-winning"' in dashboard
+    assert 'id="radar-price-position"' in dashboard
+    assert 'id="radar-brti-position"' in dashboard
+    assert 'id="radar-flow-evidence"' in dashboard
+    assert 'id="radar-price-response-evidence"' in dashboard
+    assert 'id="radar-venue-evidence"' in dashboard
+    assert "Display-only explanation" in dashboard
     assert 'id="system-health"' in dashboard
     assert 'id="market-health"' in dashboard
     assert 'fetchOrchestratorHealth' in dashboard
