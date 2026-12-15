@@ -69,6 +69,20 @@ def test_classifies_mixed_evidence_as_conflicting():
     assert classify_leadership(row) == "CONFLICTING"
 
 
+def test_10m_strong_candidate_is_checkpoint_limited_not_conflicting():
+    row = {
+        "leader": "UP", "lead_cushion_ratio": 1.2,
+        "side_persistence_seconds": 299.0, "side_changes": 0,
+        "lead_trend": "STRENGTHENING", "seconds_remaining": 600.0,
+    }
+    assert classify_leadership(row) == "CHECKPOINT_LIMITED"
+
+    # At 7m, 480 seconds have elapsed; the 300s persistence requirement
+    # is attainable, so a candidate missing that gate remains conflicting.
+    later = {**row, "seconds_remaining": 420.0}
+    assert classify_leadership(later) == "CONFLICTING"
+
+
 def test_missing_features_are_reported_unclassified():
     assert classify_leadership({"leader": "UP"}) is None
 
@@ -96,7 +110,7 @@ def test_combined_replay_preserves_chronological_holdout_and_research_limits():
     ten = report["checkpoint_metrics"]["10m"]
     assert ten["holdout"]["baseline"]["directional_calls"] == 1
     assert set(ten["holdout"]["groups"]) == {
-        "STRONG", "WEAK", "UNSTABLE", "CONFLICTING"
+        "STRONG", "WEAK", "UNSTABLE", "CONFLICTING", "CHECKPOINT_LIMITED"
     }
     assert "accuracy_delta_vs_baseline_pp" in ten["holdout"]["groups"]["STRONG"]
     assert "not independent predictions" in " ".join(report["interpretation_limits"])
