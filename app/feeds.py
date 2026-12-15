@@ -714,12 +714,20 @@ class MarketDataHub:
         """Allow one heartbeat for cross-channel delivery; fail on a persistent gap."""
         if last_match_trade_id is None:
             return None, False
-        if heartbeat_trade_id < last_match_trade_id:
-            return pending_heartbeat_trade_id, True
-        if heartbeat_trade_id == last_match_trade_id:
+        # The trade and heartbeat channels can be delivered out of order.
+        # If the match stream has caught up to this heartbeat (or passed it),
+        # there is no outstanding gap to confirm.
+        if heartbeat_trade_id <= last_match_trade_id:
             return None, False
-        if pending_heartbeat_trade_id is None:
+        # A prior heartbeat's lead is resolved once matches reach its trade ID.
+        # A newer heartbeat may then establish a fresh one-heartbeat grace window.
+        if (
+            pending_heartbeat_trade_id is None
+            or last_match_trade_id >= pending_heartbeat_trade_id
+        ):
             return heartbeat_trade_id, False
+        # The previous heartbeat was still ahead of the match stream when this
+        # heartbeat arrived: the missing trade is now confirmed.
         return pending_heartbeat_trade_id, True
 
     @classmethod
