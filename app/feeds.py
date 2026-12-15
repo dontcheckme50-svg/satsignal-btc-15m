@@ -152,7 +152,8 @@ class MarketDataHub:
         self.last_kalshi_ws_heartbeat_ts: float = 0.0
         self.kalshi_status_detail: str = "Initializing..."
         self.official_brti_price: Optional[float] = None
-        self.last_brti_ts: float = 0.0
+        self.last_brti_ts: float = 0.0  # Official source timestamp, not local receipt time.
+        self.last_brti_received_ts: float = 0.0  # Local wall-clock time when the source tick was accepted.
         # Timestamped official BRTI-only history; never populated from spot proxies.
         self.brti_history: Deque[Tuple[float, float]] = deque(maxlen=12000)
         self.brti_status: str = "UNAVAILABLE"
@@ -279,6 +280,7 @@ class MarketDataHub:
                 "last_kalshi_ws_heartbeat_ts": self.last_kalshi_ws_heartbeat_ts,
                 "official_brti_price": self.official_brti_price,
                 "last_brti_ts": self.last_brti_ts,
+                "last_brti_received_ts": self.last_brti_received_ts,
                 "brti_status": self.brti_status,
                 "trade_stream_source": self.trade_stream_source,
                 "trade_stream_connected_since_ts": self.trade_stream_connected_since_ts,
@@ -2038,6 +2040,7 @@ class MarketDataHub:
                                 continue
                             self.official_brti_price = value
                             self.last_brti_ts = source_ts
+                            self.last_brti_received_ts = now
                             self._record_official_brti_tick(value, source_ts)
                             self.brti_status = "LIVE"
                             self._last_brti_source_ts = source_ts
@@ -2165,6 +2168,7 @@ class MarketDataHub:
                                                 continue
                                             self.official_brti_price = value
                                             self.last_brti_ts = source_ts
+                                            self.last_brti_received_ts = time.time()
                                             self._record_official_brti_tick(value, source_ts)
                                             self.brti_status = "LIVE"
                                             label = "5Hz" if channel == "cfbenchmarks_value_5hz" else "1Hz fallback"
