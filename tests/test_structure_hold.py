@@ -198,3 +198,55 @@ def test_unqualified_structure_does_not_force_early_direction():
         ev, weakness, _contract(), structure_hold=structure
     )
     assert report.signal == Signal.WAIT
+
+
+
+def test_structure_hold_does_not_count_same_confirmed_absorption_twice():
+    path = _path(slope=0.8)
+    absorption = AbsorptionReversalReport(
+        status="READY", classification="BEARISH_ABSORPTION",
+        directional_bias=Signal.DOWN, reversal_signal=Signal.DOWN,
+        absorption_detected=True, reversal_confirmed=True,
+        confidence=80.0, strength=80.0, trade_sample_quality=0.90,
+    )
+    radar = RadarLeadershipReport(
+        status="READY", effective_control=Signal.DOWN,
+        reversal_confirmed=True, evidence_quality=0.80,
+    )
+    engine = StructureHoldEngine()
+    kwargs = dict(
+        now=1600.0, contract=_contract(), brti_observations=path,
+        official_brti_price=path[-1][1], official_brti_age_sec=0.2,
+    )
+    baseline = engine.analyze(**kwargs)
+    radar_only = engine.analyze(**kwargs, radar_leadership=radar)
+    both = engine.analyze(**kwargs, radar_leadership=radar, absorption=absorption)
+    absorption_only = engine.analyze(**kwargs, absorption=absorption)
+
+    # The radar score already includes this same confirmed absorption event.
+    assert both.score == radar_only.score
+    # The absorption report still contributes when no radar contribution exists.
+    assert absorption_only.score < baseline.score
+
+
+def test_structure_hold_keeps_independent_absorption_when_radar_is_not_confirmed():
+    path = _path(slope=0.8)
+    absorption = AbsorptionReversalReport(
+        status="READY", directional_bias=Signal.DOWN,
+        absorption_detected=True, reversal_confirmed=True,
+        confidence=80.0,
+    )
+    radar = RadarLeadershipReport(
+        status="READY", effective_control=Signal.DOWN,
+        reversal_confirmed=False, evidence_quality=0.80,
+    )
+    kwargs = dict(
+        now=1600.0, contract=_contract(), brti_observations=path,
+        official_brti_price=path[-1][1], official_brti_age_sec=0.2,
+    )
+    engine = StructureHoldEngine()
+    absorption_only = engine.analyze(**kwargs, absorption=absorption)
+    with_unconfirmed_radar = engine.analyze(
+        **kwargs, radar_leadership=radar, absorption=absorption
+    )
+    assert with_unconfirmed_radar.score == absorption_only.score
