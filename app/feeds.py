@@ -1548,6 +1548,38 @@ class MarketDataHub:
             return None
         return number if 0.0 <= number <= 1.0 else None
 
+    @classmethod
+    def _validated_kalshi_market_quotes(cls, market):
+        """Return usable quote fields from a REST row or merged snapshot, or None."""
+        if not isinstance(market, dict):
+            return None
+        fields = ("yes_bid_dollars", "yes_ask_dollars", "no_bid_dollars", "no_ask_dollars")
+        quotes = {}
+        for field in fields:
+            if field not in market or market.get(field) in (None, ""):
+                continue
+            value = cls._quote_dollars(market.get(field))
+            if value is None:
+                return None
+            quotes[field] = value
+        has_yes_pair = {"yes_bid_dollars", "yes_ask_dollars"}.issubset(quotes)
+        has_no_pair = {"no_bid_dollars", "no_ask_dollars"}.issubset(quotes)
+        if not (has_yes_pair or has_no_pair):
+            return None
+        if has_yes_pair and quotes["yes_bid_dollars"] > quotes["yes_ask_dollars"]:
+            return None
+        if has_no_pair and quotes["no_bid_dollars"] > quotes["no_ask_dollars"]:
+            return None
+        return quotes
+
+    @classmethod
+    def _kalshi_quote_event_is_fresh(cls, event_quotes, merged_quotes) -> bool:
+        """Only a complete valid pair in this exact event may refresh quote age."""
+        return (
+            cls._validated_kalshi_market_quotes(event_quotes) is not None
+            and cls._validated_kalshi_market_quotes(merged_quotes) is not None
+        )
+
     async def _kalshi_market_loop(self) -> None:
         params = {"series_ticker": "KXBTC15M", "status": "open", "limit": 100}
         request_timeout = aiohttp.ClientTimeout(
@@ -1596,14 +1628,32 @@ class MarketDataHub:
                                     active_contract_found = bool(candidates)
                                     with self._history_lock:
                                         self.last_kalshi_contract_ts = now
-                                        self.last_kalshi_ts = now  # REST market response includes the current quote snapshot.
                                         if candidates:
                                             close_ts, open_ts, strike, market = min(
                                                 candidates, key=lambda item: item[0]
                                             )
+                                            ticker = market["ticker"]
+                                            previous = self.kalshi_contract
+                                            same_contract = previous is not None and previous.ticker == ticker
+                                            quotes = self._validated_kalshi_market_quotes(market)
+                                            if not same_contract:
+                                                # Quote age belongs to one exact ticker. Never carry it
+                                                # across a 15-minute contract rollover.
+                                                self.last_kalshi_ts = 0.0
+                                            if quotes is not None:
+                                                self.last_kalshi_ts = now
+                                            quote_values = {
+                                                field: getattr(previous, field) if same_contract else None
+                                                for field in (
+                                                    "yes_bid_dollars", "yes_ask_dollars",
+                                                    "no_bid_dollars", "no_ask_dollars",
+                                                )
+                                            }
+                                            if quotes is not None:
+                                                quote_values.update(quotes)
                                             rem = close_ts - now
                                             self.kalshi_contract = ContractInfo(
-                                                ticker=market["ticker"],
+                                                ticker=ticker,
                                                 strike_price=strike,
                                                 strike_source="KALSHI_OFFICIAL",
                                                 open_timestamp=open_ts,
@@ -1611,13 +1661,10 @@ class MarketDataHub:
                                                 seconds_remaining=rem,
                                                 checkpoint_seconds_remaining=rem % settings.checkpoint_interval_sec,
                                                 is_official_kalshi=True,
-                                                yes_bid_dollars=self._quote_dollars(market.get("yes_bid_dollars")),
-                                                yes_ask_dollars=self._quote_dollars(market.get("yes_ask_dollars")),
-                                                no_bid_dollars=self._quote_dollars(market.get("no_bid_dollars")),
-                                                no_ask_dollars=self._quote_dollars(market.get("no_ask_dollars")),
+                                                **quote_values,
                                             )
                                             self.kalshi_status_detail = (
-                                                f"Active official contract: {market['ticker']} via {host}"
+                                                f"Active official contract: {ticker} via {host}"
                                             )
                                         else:
                                             self.kalshi_contract = None
@@ -1701,12 +1748,13 @@ class MarketDataHub:
                 quotes[field] = value
         if not quotes:
             return None
-        if "yes_bid_dollars" in quotes and "yes_ask_dollars" in quotes:
-            if quotes["yes_bid_dollars"] > quotes["yes_ask_dollars"]:
-                return None
-        if "no_bid_dollars" in quotes and "no_ask_dollars" in quotes:
-            if quotes["no_bid_dollars"] > quotes["no_ask_dollars"]:
-                return None
+        supplied_fields = {key for key, value in quotes.items() if value is not None}
+        has_complete_pair = (
+            {"yes_bid_dollars", "yes_ask_dollars"}.issubset(supplied_fields)
+            or {"no_bid_dollars", "no_ask_dollars"}.issubset(supplied_fields)
+        )
+        if has_complete_pair and cls._validated_kalshi_market_quotes(quotes) is None:
+            return None
         return expected_ticker, source_ts, quotes
 
     async def _kalshi_ticker_websocket_loop(self) -> None:
@@ -1800,12 +1848,41 @@ class MarketDataHub:
                                         if current is None or current.ticker != contract.ticker:
                                             break
                                         updates = current.model_dump()
+                                        candidate_quotes = {
+                                            field: updates.get(field)
+                                            for field in (
+                                                "yes_bid_dollars", "yes_ask_dollars",
+                                                "no_bid_dollars", "no_ask_dollars",
+                                            )
+                                        }
+                                        candidate_quotes.update(quotes)
+                                        validated_quotes = self._validated_kalshi_market_quotes(candidate_quotes)
+                                        event_refreshes_freshness = self._kalshi_quote_event_is_fresh(
+                                            quotes, candidate_quotes
+                                        )
+                                        has_complete_pair = (
+                                            {"yes_bid_dollars", "yes_ask_dollars"}.issubset(
+                                                key for key, value in candidate_quotes.items() if value is not None
+                                            )
+                                            or {"no_bid_dollars", "no_ask_dollars"}.issubset(
+                                                key for key, value in candidate_quotes.items() if value is not None
+                                            )
+                                        )
+                                        # Do not overwrite a last-good quote with a crossed merged pair.
+                                        if has_complete_pair and validated_quotes is None:
+                                            continue
                                         updates.update(quotes)
                                         self.kalshi_contract = ContractInfo(**updates)
-                                        self.last_kalshi_ts = source_ts
-                                        self.kalshi_status_detail = (
-                                            f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
-                                        )
+                                        if event_refreshes_freshness:
+                                            self.last_kalshi_ts = source_ts
+                                            self.kalshi_status_detail = (
+                                                f"Active official contract: {contract.ticker}; live ticker WebSocket via {host}"
+                                            )
+                                        else:
+                                            self.kalshi_status_detail = (
+                                                f"Active official contract: {contract.ticker}; "
+                                                "ticker update received but no complete valid quote pair yet"
+                                            )
                                     last_tick_mono = asyncio.get_running_loop().time()
                                     backoff_seconds = 1.0
                                 elif frame.type == aiohttp.WSMsgType.ERROR:
