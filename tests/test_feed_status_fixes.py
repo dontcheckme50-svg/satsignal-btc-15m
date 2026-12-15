@@ -1045,3 +1045,89 @@ async def test_same_contract_quote_less_rest_refresh_preserves_quotes_without_re
     assert hub.kalshi_contract.yes_ask_dollars == pytest.approx(0.47)
     assert hub.last_kalshi_ts == pytest.approx(old_quote_ts)
 
+@pytest.mark.asyncio
+async def test_kalshi_websocket_one_sided_event_updates_display_but_not_freshness(monkeypatch):
+    from types import SimpleNamespace
+    import app.feeds as feeds
+    from app.models import ContractInfo
+
+    monkeypatch.setattr(
+        feeds, "settings",
+        SimpleNamespace(
+            kalshi_key_id="test-key",
+            kalshi_private_key=None,
+            kalshi_private_key_path=None,
+            stale_feed_threshold_sec=5.0,
+        ),
+    )
+    hub = MarketDataHub()
+    now = time.time()
+    hub._running = True
+    old_quote_ts = now - 30.0
+    hub.last_kalshi_ts = old_quote_ts
+    hub.kalshi_contract = ContractInfo(
+        ticker="KXBTC15M-PARTIAL-WS",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+        yes_bid_dollars=0.42,
+        yes_ask_dollars=0.47,
+    )
+    hub.sign_kalshi = lambda *_args: "test-signature"
+    monkeypatch.setattr(hub, "_kalshi_ws_urls", lambda: ["wss://test.invalid/ws"])
+
+    partial_event = {
+        "type": "ticker",
+        "msg": {
+            "market_ticker": "KXBTC15M-PARTIAL-WS",
+            "yes_bid_dollars": 0.45,
+            "ts_ms": int(now * 1000),
+        },
+    }
+
+    class FakeFrame:
+        type = feeds.aiohttp.WSMsgType.TEXT
+        def __init__(self, event):
+            self.data = json.dumps(event)
+
+    class FakeWebSocket:
+        def __init__(self):
+            self.frames = iter([
+                FakeFrame({"type": "subscribed", "msg": {"channel": "ticker"}}),
+                FakeFrame(partial_event),
+                FakeFrame({"type": "unrelated"}),
+            ])
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_args):
+            return False
+        async def send_json(self, _value):
+            return None
+        async def receive(self, timeout=None):
+            event_frame = next(self.frames)
+            if json.loads(event_frame.data).get("type") == "unrelated":
+                # The previous partial update has been processed by the loop.
+                assert hub.last_kalshi_ts == pytest.approx(old_quote_ts)
+                hub._running = False
+            return event_frame
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_args):
+            return False
+        def ws_connect(self, *_args, **_kwargs):
+            return FakeWebSocket()
+
+    monkeypatch.setattr(feeds.aiohttp, "ClientSession", FakeSession)
+    await hub._kalshi_ticker_websocket_loop()
+
+    assert hub.kalshi_contract.yes_bid_dollars == pytest.approx(0.45)
+    assert hub.kalshi_contract.yes_ask_dollars == pytest.approx(0.47)
+    assert hub.last_kalshi_ts == pytest.approx(old_quote_ts)
+    assert "no complete valid quote pair" in hub.kalshi_status_detail
+
