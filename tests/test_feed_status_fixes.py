@@ -1130,4 +1130,3 @@ async def test_kalshi_websocket_one_sided_event_updates_display_but_not_freshnes
     assert hub.kalshi_contract.yes_ask_dollars == pytest.approx(0.47)
     assert hub.last_kalshi_ts == pytest.approx(old_quote_ts)
     assert "no complete valid quote pair" in hub.kalshi_status_detail
-
