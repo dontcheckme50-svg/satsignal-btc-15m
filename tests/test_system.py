@@ -3471,7 +3471,7 @@ def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
     epoch_ts = 1794873600.0
     valid_verified = "KXBTC15M-26NOV170000-00"
     valid_proxy = "KXBTC15M-26NOV170015-15"
-    malformed_verified = "KXBTC15M-TEST-VERIFIED"
+    malformed_verified = "KXBTC15M-26NOV170000-XX"
 
     def add_records(ticker):
         ledger.record_forecast_lock({
