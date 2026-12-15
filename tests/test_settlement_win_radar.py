@@ -60,6 +60,37 @@ def test_win_radar_identifies_down_when_official_brti_is_below_strike():
     assert report.down_probability > report.up_probability
 
 
+def test_win_radar_classifies_lead_cushion_without_changing_direction_or_probability():
+    engine = SettlementWinRadarEngine()
+
+    def analyze_at(price):
+        history = [(float(ts), price) for ts in range(1540, 1601)]
+        return engine.analyze(
+            now=1600.0,
+            contract=_contract(),
+            brti_observations=history,
+            official_brti_price=price,
+            official_brti_age_sec=0.2,
+            volatility_annualized=0.25,
+        )
+
+    # At 300s remaining and 25% annualized volatility, expected move is roughly $76.
+    fragile = analyze_at(100010.0)
+    contested = analyze_at(100035.0)
+    strong = analyze_at(100070.0)
+
+    assert fragile.status == contested.status == strong.status == "READY"
+    assert fragile.signal == contested.signal == strong.signal == Signal.UP
+    assert fragile.lead_strength == "FRAGILE"
+    assert contested.lead_strength == "CONTESTED"
+    assert strong.lead_strength == "STRONG"
+    assert fragile.settlement_cushion_ratio < 0.25
+    assert 0.25 <= contested.settlement_cushion_ratio < 0.75
+    assert strong.settlement_cushion_ratio >= 0.75
+    assert fragile.up_probability < contested.up_probability < strong.up_probability
+    assert "not a calibrated survival probability" in strong.rationale
+
+
 def test_win_radar_has_no_trade_flow_or_order_book_inputs():
     parameters = inspect.signature(SettlementWinRadarEngine.analyze).parameters
     assert "trades" not in parameters
