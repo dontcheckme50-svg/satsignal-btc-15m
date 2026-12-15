@@ -3417,3 +3417,42 @@ def test_confirmed_opposing_radar_reversal_withholds_final_action_without_rewrit
     assert guarded.up_probability == baseline.up_probability
     assert guarded.down_probability == baseline.down_probability
     assert guarded.directional_signal == baseline.directional_signal
+
+
+def test_prediction_observation_preserves_official_brti_source_and_receipt_timing(monkeypatch):
+    from app.orchestrator import PredictorOrchestrator
+
+    now = time.time()
+    contract = _contract(
+        open_timestamp=now - 10.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
+    )
+    hub = MarketDataHub()
+    hub.ingest_trade(now, 90010.0, 0.2, False, "BINANCE_SPOT")
+    hub.ingest_book(now, [(90009.0, 2.0)], [(90011.0, 2.0)], source="BINANCE_SPOT")
+    hub.kalshi_contract = contract
+    hub.last_kalshi_ts = now
+    hub.brti_status = "LIVE"
+    hub.official_brti_price = 90010.0
+    hub.last_brti_ts = now - 0.5
+    hub.last_brti_received_ts = now - 0.2
+
+    ledger = PredictionLedger()
+    captured = {}
+    monkeypatch.setattr(
+        ledger, "record_prediction_observation",
+        lambda **kwargs: captured.update(kwargs),
+    )
+    monkeypatch.setattr(ledger, "record_multi_exchange_reference", lambda **kwargs: None)
+
+    snapshot = PredictorOrchestrator(hub, ledger).evaluate_once(
+        now=now, record_to_db=True
+    )
+
+    assert snapshot is not None
+    eligibility = captured["payload"]["input_eligibility"]
+    assert eligibility["brti_source_timestamp_epoch"] == pytest.approx(now - 0.5)
+    assert eligibility["brti_received_timestamp_epoch"] == pytest.approx(now - 0.2)
+    assert eligibility["brti_age_seconds"] == pytest.approx(0.5)
+    assert eligibility["brti_source_to_receipt_delay_seconds"] == pytest.approx(0.3)
