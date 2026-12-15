@@ -1734,7 +1734,1463 @@ class PredictionLedger:
                              AND ABS(kalshi_yes_probability - 0.5) >= 0.05
                              AND ((kalshi_yes_probability > 0.5) = (actual_outcome = 'UP'))
                        ) AS market_wins
-                   FROM forecast_locks WHERE settled = 1 AND won IS NOT NULL"""
+                   FROM forecast_locks
+                   WHERE settled = 1 AND won IS NOT NULL
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
+            ).fetchone()
+            early_stats = conn.execute(
+                """SELECT COUNT(*) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL) AS n,
+                          COALESCE(SUM(won) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL), 0) AS wins
+                   FROM early_engine_checkpoints
+                   WHERE settled = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}
+            ).fetchone()
+            trade_stats = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
+            ).fetchone()
+
+        def metrics(n, wins):
+            n, wins = int(n or 0), int(wins or 0)
+            return n, wins, n - wins, round(wins / n * 100.0, 2) if n else 0.0
+
+        f_n, f_wins, f_losses, f_acc = metrics(p["final_n"], p["final_wins"])
+        m_n, m_wins, m_losses, m_acc = metrics(p["main_n"], p["main_wins"])
+        e_n, e_wins, e_losses, e_acc = metrics(p["early_n"], p["early_wins"])
+        ec_n, ec_wins, ec_losses, ec_acc = metrics(early_stats["n"], early_stats["wins"])
+        ff_n, ff_wins, ff_losses, ff_acc = metrics(f["n"], f["wins"])
+        fb_n, fb_wins, fb_losses, fb_acc = metrics(f["brti_n"], f["brti_wins"])
+        ft_n, ft_wins, ft_losses, ft_acc = metrics(f["tape_n"], f["tape_wins"])
+        market_n, market_wins, market_losses, market_acc = metrics(f["market_n"], f["market_wins"])
+        realized_pnl = round(float(trade_stats["pnl"] or 0.0), 2)
+        today_pnl = self.get_today_realized_pnl()
+        return Scoreboard(
+            total_predictions=int(p["total"] or 0), pending_predictions=int(p["pending"] or 0),
+            total_settled=f_n,
+            verified_settled_predictions=int(p["verified_settled"] or 0),
+            unverified_settled_predictions=int(p["unverified_settled"] or 0),
+            excluded_non_kalshi_ticker_predictions=int(p["excluded_non_kalshi_tickers"] or 0),
+            final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
+            final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
+            main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
+            early_accuracy_pct=e_acc,
+            early_checkpoint_scored=ec_n, early_checkpoint_wins=ec_wins,
+            early_checkpoint_losses=ec_losses, early_checkpoint_accuracy_pct=ec_acc,
+            forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
+            forecast_accuracy_pct=ff_acc,
+            forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
+            forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
+            forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
+            forecast_tape_losses=ft_losses, forecast_tape_accuracy_pct=ft_acc,
+            kalshi_market_scored=market_n, kalshi_market_wins=market_wins,
+            kalshi_market_losses=market_losses, kalshi_market_accuracy_pct=market_acc,
+            brier_score=round(float(p["brier"]), 4) if p["brier"] is not None else None,
+            waits_issued=int(p["waits"] or 0), trading_mode=settings.trading_mode,
+            bankroll_usd=round(settings.paper_bankroll_usd + realized_pnl, 2),
+            realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"] or 0),
+            daily_loss_locked=(today_pnl <= -abs(settings.max_daily_loss_usd)),
+        )
+
+
+    def get_forecast_calibration(self) -> Dict[str, float]:
+        """Calibrate Engine F only from its own settled, immutable forecast locks.
+
+        F uses an identity calibrator until at least 30 settled official-BRTI
+        research locks exist. Tape-only research locks are scored separately
+        and never contaminate the official-BRTI probability calibrator.
+        """
+        now = time.monotonic()
+        if (
+            self._forecast_calibration_cache is not None
+            and now - self._forecast_calibration_cache_ts < 30.0
+        ):
+            return dict(self._forecast_calibration_cache)
+
+        calibration = {
+            "calibration_slope": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_samples": 0,
+        }
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT up_prob, actual_outcome FROM forecast_locks
+                   WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                     AND actual_outcome IN ('UP', 'DOWN')
+                     AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
+                   ORDER BY epoch_ts DESC LIMIT 500"""
+            ).fetchall()
+
+        if len(rows) < 30:
+            self._forecast_calibration_cache = dict(calibration)
+            self._forecast_calibration_cache_ts = now
+            return calibration
+
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([
+            1.0 if row["actual_outcome"] == "UP" else 0.0
+            for row in rows
+        ], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+
+        calibration["calibration_intercept"] = round(
+            float(np.clip(beta[0], -1.0, 1.0)), 4
+        )
+        calibration["calibration_slope"] = round(
+            float(np.clip(beta[1], 0.25, 2.5)), 4
+        )
+        calibration["calibration_samples"] = len(rows)
+        self._forecast_calibration_cache = dict(calibration)
+        self._forecast_calibration_cache_ts = now
+        return calibration
+
+    def get_engine_weights(self) -> Dict[str, float]:
+        """Return cached engine weights and a settled-outcome probability calibrator.
+
+        Calibration is refreshed every 30 seconds rather than on every one-second
+        prediction cycle, keeping database reads and fitting work bounded.
+        """
+        now = time.monotonic()
+        if self._engine_weights_cache is not None and now - self._engine_weights_cache_ts < 30.0:
+            return dict(self._engine_weights_cache)
+
+        sb = self.get_scoreboard()
+        weights = {
+            "evidence": 1.0,
+            "early": 1.0,
+            "calibration_slope": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_samples": 0,
+        }
+        if sb.total_settled >= 15:
+            weights["evidence"] = round(max(0.6, min(1.4, sb.main_accuracy_pct / 52.0)), 3)
+            weights["early"] = round(max(0.6, min(1.4, sb.early_accuracy_pct / 52.0)), 3)
+
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT up_prob, actual_outcome FROM predictions
+                   WHERE settled = 1 AND is_official_lock = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                     AND final_signal IN ('UP', 'DOWN')
+                     AND actual_outcome IN ('UP', 'DOWN')
+                   ORDER BY epoch_ts DESC LIMIT 500"""
+            ).fetchall()
+        if len(rows) < 30:
+            self._engine_weights_cache = dict(weights)
+            self._engine_weights_cache_ts = now
+            return weights
+
+        # Fit a regularized two-parameter logistic calibration:
+        # calibrated_logit = intercept + slope * logit(model_probability).
+        # The prior (slope=1, intercept=0) prevents small samples from
+        # producing extreme corrections.
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([1.0 if row["actual_outcome"] == "UP" else 0.0 for row in rows], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)  # intercept, slope
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+        weights["calibration_intercept"] = round(float(np.clip(beta[0], -1.0, 1.0)), 4)
+        weights["calibration_slope"] = round(float(np.clip(beta[1], 0.25, 2.5)), 4)
+        weights["calibration_samples"] = len(rows)
+        self._engine_weights_cache = dict(weights)
+        self._engine_weights_cache_ts = now
+        return weights
+
+
+    def get_engine_observation_backtest_rows(self) -> List[dict]:
+        """Load only observations attached to verified, settled official contracts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch, NULL AS locked_strike_price
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch,
+                              p.strike_price AS locked_strike_price
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, s.locked_strike_price
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            raw_payload = item.pop("payload_json") or "{}"
+            try:
+                item["payload"] = json.loads(raw_payload)
+            except (TypeError, ValueError):
+                # Keep malformed historical rows visible to the evaluator as
+                # rejected observations instead of failing the whole endpoint.
+                item["payload"] = None
+            result.append(item)
+        return result
+
+    def get_brti_reversal_gate_backtest_rows(self) -> List[dict]:
+        """Load verified observations with the exact immutable PRIMARY_10M checkpoint."""
+        with self._connection() as conn:
+            # PostgreSQL may default extra_float_digits to 0, rounding DOUBLE PRECISION
+            # values during text conversion. Preserve exact epochs for this research replay.
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   -- Do not filter on o.epoch_ts here: historical rows may
+                   -- contain reduced-precision epochs. The evaluator uses the
+                   -- exact input_eligibility.evaluated_at_ts from payload_json
+                   -- to determine whether each observation follows the checkpoint.
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["epoch_ts"] = float(item["epoch_ts"])
+            item["seconds_remaining"] = float(item["seconds_remaining"])
+            item["primary_checkpoint_epoch_ts"] = float(item["primary_checkpoint_epoch_ts"])
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+
+    def record_radar_leadership_raw_observation(
+        self,
+        *,
+        contract_ticker: str,
+        epoch_ts: float,
+        seconds_remaining: float,
+        strike_price: float,
+        close_timestamp: float,
+        radar_status: str,
+        raw_provisional_leader: str,
+        raw_leadership_state: str,
+        provisional_quality: float,
+        raw_effective_control: str,
+        raw_control_margin: float,
+        evidence_quality: float,
+        absorption_detected: bool,
+        reversal_confirmed: bool,
+        reversal_direction: str,
+        official_brti_fresh: bool,
+        official_brti_price: Optional[float],
+        evidence_snapshot: Optional[dict] = None,
+    ) -> bool:
+        """Persist one immutable raw-radar sample and its research evidence per contract-second."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Raw radar observations require an official BTC 15-minute contract")
+        signals = (raw_provisional_leader, raw_effective_control, reversal_direction)
+        if any(signal not in ("UP", "DOWN", "WAIT") for signal in signals):
+            raise ValueError("Raw radar observation contains an invalid direction")
+        numeric = {
+            "epoch_ts": epoch_ts,
+            "seconds_remaining": seconds_remaining,
+            "strike_price": strike_price,
+            "close_timestamp": close_timestamp,
+            "provisional_quality": provisional_quality,
+            "raw_control_margin": raw_control_margin,
+            "evidence_quality": evidence_quality,
+        }
+        for name, value in numeric.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"Invalid raw radar {name}") from None
+            if not math.isfinite(number):
+                raise ValueError(f"Invalid raw radar {name}")
+            numeric[name] = number
+        if (
+            numeric["epoch_ts"] <= 0
+            or numeric["seconds_remaining"] < 0
+            or numeric["strike_price"] <= 0
+            or numeric["close_timestamp"] <= numeric["epoch_ts"]
+            or not 0.0 <= numeric["provisional_quality"] <= 1.0
+            or not 0.0 <= numeric["evidence_quality"] <= 1.0
+        ):
+            raise ValueError("Raw radar observation is outside valid numeric bounds")
+        if official_brti_fresh:
+            if official_brti_price is None:
+                raise ValueError("Fresh official BRTI requires its observed price")
+            try:
+                brti_price = float(official_brti_price)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("Invalid official BRTI observation price") from None
+            if not math.isfinite(brti_price) or brti_price <= 0:
+                raise ValueError("Invalid official BRTI observation price")
+        else:
+            brti_price = None
+
+        if evidence_snapshot is None:
+            evidence_snapshot = {}
+        if not isinstance(evidence_snapshot, dict):
+            raise ValueError("Raw radar evidence snapshot must be a dictionary")
+        try:
+            evidence_snapshot_json = json.dumps(
+                evidence_snapshot, sort_keys=True, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Raw radar evidence snapshot must contain finite JSON values") from None
+        if len(evidence_snapshot_json) > 16000:
+            raise ValueError("Raw radar evidence snapshot exceeds 16000 characters")
+
+        bucket = int(numeric["epoch_ts"])
+        with self._connection() as conn:
+            row = conn.execute(
+                """WITH inserted AS (
+                       INSERT INTO radar_leadership_raw_observations (
+                           contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                           strike_price, close_timestamp, radar_status, raw_provisional_leader,
+                           raw_leadership_state, provisional_quality, raw_effective_control,
+                           raw_control_margin, evidence_quality, absorption_detected,
+                           reversal_confirmed, reversal_direction, official_brti_fresh,
+                           official_brti_price, evidence_snapshot_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
+                       RETURNING observation_bucket
+                   )
+                   SELECT EXISTS (SELECT 1 FROM inserted) AS inserted""",
+                (
+                    contract_ticker, bucket, numeric["epoch_ts"],
+                    numeric["seconds_remaining"], numeric["strike_price"],
+                    numeric["close_timestamp"], str(radar_status or "UNAVAILABLE"),
+                    raw_provisional_leader, str(raw_leadership_state or "UNAVAILABLE"),
+                    numeric["provisional_quality"], raw_effective_control,
+                    numeric["raw_control_margin"], numeric["evidence_quality"],
+                    bool(absorption_detected), bool(reversal_confirmed),
+                    reversal_direction, bool(official_brti_fresh), brti_price,
+                    evidence_snapshot_json,
+                ),
+            ).fetchone()
+            return bool(row["inserted"])
+
+    def get_radar_leadership_replay_rows(self) -> List[dict]:
+        """Load raw radar samples joined only to immutable official checkpoints and Kalshi settlements."""
+        with self._connection() as conn:
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              NULL::DOUBLE PRECISION AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.*, s.actual_outcome, s.settlement_source,
+                          COALESCE(s.settled_at_epoch, o.close_timestamp) AS settled_at_epoch,
+                          1 AS settled,
+                          cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM radar_leadership_raw_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settled = 1
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            for name in (
+                "epoch_ts", "seconds_remaining", "strike_price", "close_timestamp",
+                "provisional_quality", "raw_control_margin", "evidence_quality",
+                "primary_checkpoint_epoch_ts", "settled_at_epoch",
+            ):
+                item[name] = float(item[name])
+            try:
+                item["evidence_snapshot"] = json.loads(
+                    item.pop("evidence_snapshot_json") or "{}"
+                )
+            except (TypeError, ValueError):
+                item["evidence_snapshot"] = {}
+            result.append(item)
+        return result
+
+    def get_settlement_win_radar_backtest_rows(self) -> List[dict]:
+        """Return compact settled snapshots for offline evaluation; no live data."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
+                          brti_price, up_probability, down_probability, signal, status,
+                          settled, settlement_source, actual_outcome, payload_json
+                   FROM settlement_win_radar_observations
+                   WHERE settled = 1
+                   ORDER BY epoch_ts ASC, contract_ticker ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+"""
+            ).fetchone()
+            early_stats = conn.execute(
+                """SELECT COUNT(*) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL) AS n,
+                          COALESCE(SUM(won) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL), 0) AS wins
+                   FROM early_engine_checkpoints WHERE settled = 1"""
+            ).fetchone()
+            trade_stats = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
+            ).fetchone()
+
+        def metrics(n, wins):
+            n, wins = int(n or 0), int(wins or 0)
+            return n, wins, n - wins, round(wins / n * 100.0, 2) if n else 0.0
+
+        f_n, f_wins, f_losses, f_acc = metrics(p["final_n"], p["final_wins"])
+        m_n, m_wins, m_losses, m_acc = metrics(p["main_n"], p["main_wins"])
+        e_n, e_wins, e_losses, e_acc = metrics(p["early_n"], p["early_wins"])
+        ec_n, ec_wins, ec_losses, ec_acc = metrics(early_stats["n"], early_stats["wins"])
+        ff_n, ff_wins, ff_losses, ff_acc = metrics(f["n"], f["wins"])
+        fb_n, fb_wins, fb_losses, fb_acc = metrics(f["brti_n"], f["brti_wins"])
+        ft_n, ft_wins, ft_losses, ft_acc = metrics(f["tape_n"], f["tape_wins"])
+        market_n, market_wins, market_losses, market_acc = metrics(f["market_n"], f["market_wins"])
+        realized_pnl = round(float(trade_stats["pnl"] or 0.0), 2)
+        today_pnl = self.get_today_realized_pnl()
+        return Scoreboard(
+            total_predictions=int(p["total"] or 0), pending_predictions=int(p["pending"] or 0),
+            total_settled=f_n,
+            verified_settled_predictions=int(p["verified_settled"] or 0),
+            unverified_settled_predictions=int(p["unverified_settled"] or 0),
+            excluded_non_kalshi_ticker_predictions=int(p["excluded_non_kalshi_tickers"] or 0),
+            final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
+            final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
+            main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
+            early_accuracy_pct=e_acc,
+            early_checkpoint_scored=ec_n, early_checkpoint_wins=ec_wins,
+            early_checkpoint_losses=ec_losses, early_checkpoint_accuracy_pct=ec_acc,
+            forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
+            forecast_accuracy_pct=ff_acc,
+            forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
+            forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
+            forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
+            forecast_tape_losses=ft_losses, forecast_tape_accuracy_pct=ft_acc,
+            kalshi_market_scored=market_n, kalshi_market_wins=market_wins,
+            kalshi_market_losses=market_losses, kalshi_market_accuracy_pct=market_acc,
+            brier_score=round(float(p["brier"]), 4) if p["brier"] is not None else None,
+            waits_issued=int(p["waits"] or 0), trading_mode=settings.trading_mode,
+            bankroll_usd=round(settings.paper_bankroll_usd + realized_pnl, 2),
+            realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"] or 0),
+            daily_loss_locked=(today_pnl <= -abs(settings.max_daily_loss_usd)),
+        )
+
+
+    def get_forecast_calibration(self) -> Dict[str, float]:
+        """Calibrate Engine F only from its own settled, immutable forecast locks.
+
+        F uses an identity calibrator until at least 30 settled official-BRTI
+        research locks exist. Tape-only research locks are scored separately
+        and never contaminate the official-BRTI probability calibrator.
+        """
+        now = time.monotonic()
+        if (
+            self._forecast_calibration_cache is not None
+            and now - self._forecast_calibration_cache_ts < 30.0
+        ):
+            return dict(self._forecast_calibration_cache)
+
+        calibration = {
+            "calibration_slope": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_samples": 0,
+        }
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT up_prob, actual_outcome FROM forecast_locks
+                   WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                     AND actual_outcome IN ('UP', 'DOWN')
+                     AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
+                   ORDER BY epoch_ts DESC LIMIT 500"""
+            ).fetchall()
+
+        if len(rows) < 30:
+            self._forecast_calibration_cache = dict(calibration)
+            self._forecast_calibration_cache_ts = now
+            return calibration
+
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([
+            1.0 if row["actual_outcome"] == "UP" else 0.0
+            for row in rows
+        ], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+
+        calibration["calibration_intercept"] = round(
+            float(np.clip(beta[0], -1.0, 1.0)), 4
+        )
+        calibration["calibration_slope"] = round(
+            float(np.clip(beta[1], 0.25, 2.5)), 4
+        )
+        calibration["calibration_samples"] = len(rows)
+        self._forecast_calibration_cache = dict(calibration)
+        self._forecast_calibration_cache_ts = now
+        return calibration
+
+    def get_engine_weights(self) -> Dict[str, float]:
+        """Return cached engine weights and a settled-outcome probability calibrator.
+
+        Calibration is refreshed every 30 seconds rather than on every one-second
+        prediction cycle, keeping database reads and fitting work bounded.
+        """
+        now = time.monotonic()
+        if self._engine_weights_cache is not None and now - self._engine_weights_cache_ts < 30.0:
+            return dict(self._engine_weights_cache)
+
+        sb = self.get_scoreboard()
+        weights = {
+            "evidence": 1.0,
+            "early": 1.0,
+            "calibration_slope": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_samples": 0,
+        }
+        if sb.total_settled >= 15:
+            weights["evidence"] = round(max(0.6, min(1.4, sb.main_accuracy_pct / 52.0)), 3)
+            weights["early"] = round(max(0.6, min(1.4, sb.early_accuracy_pct / 52.0)), 3)
+
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT up_prob, actual_outcome FROM predictions
+                   WHERE settled = 1 AND is_official_lock = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                     AND final_signal IN ('UP', 'DOWN')
+                     AND actual_outcome IN ('UP', 'DOWN')
+                   ORDER BY epoch_ts DESC LIMIT 500"""
+            ).fetchall()
+        if len(rows) < 30:
+            self._engine_weights_cache = dict(weights)
+            self._engine_weights_cache_ts = now
+            return weights
+
+        # Fit a regularized two-parameter logistic calibration:
+        # calibrated_logit = intercept + slope * logit(model_probability).
+        # The prior (slope=1, intercept=0) prevents small samples from
+        # producing extreme corrections.
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([1.0 if row["actual_outcome"] == "UP" else 0.0 for row in rows], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)  # intercept, slope
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+        weights["calibration_intercept"] = round(float(np.clip(beta[0], -1.0, 1.0)), 4)
+        weights["calibration_slope"] = round(float(np.clip(beta[1], 0.25, 2.5)), 4)
+        weights["calibration_samples"] = len(rows)
+        self._engine_weights_cache = dict(weights)
+        self._engine_weights_cache_ts = now
+        return weights
+
+
+    def get_engine_observation_backtest_rows(self) -> List[dict]:
+        """Load only observations attached to verified, settled official contracts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch, NULL AS locked_strike_price
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch,
+                              p.strike_price AS locked_strike_price
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, s.locked_strike_price
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            raw_payload = item.pop("payload_json") or "{}"
+            try:
+                item["payload"] = json.loads(raw_payload)
+            except (TypeError, ValueError):
+                # Keep malformed historical rows visible to the evaluator as
+                # rejected observations instead of failing the whole endpoint.
+                item["payload"] = None
+            result.append(item)
+        return result
+
+    def get_brti_reversal_gate_backtest_rows(self) -> List[dict]:
+        """Load verified observations with the exact immutable PRIMARY_10M checkpoint."""
+        with self._connection() as conn:
+            # PostgreSQL may default extra_float_digits to 0, rounding DOUBLE PRECISION
+            # values during text conversion. Preserve exact epochs for this research replay.
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   -- Do not filter on o.epoch_ts here: historical rows may
+                   -- contain reduced-precision epochs. The evaluator uses the
+                   -- exact input_eligibility.evaluated_at_ts from payload_json
+                   -- to determine whether each observation follows the checkpoint.
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["epoch_ts"] = float(item["epoch_ts"])
+            item["seconds_remaining"] = float(item["seconds_remaining"])
+            item["primary_checkpoint_epoch_ts"] = float(item["primary_checkpoint_epoch_ts"])
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+
+    def record_radar_leadership_raw_observation(
+        self,
+        *,
+        contract_ticker: str,
+        epoch_ts: float,
+        seconds_remaining: float,
+        strike_price: float,
+        close_timestamp: float,
+        radar_status: str,
+        raw_provisional_leader: str,
+        raw_leadership_state: str,
+        provisional_quality: float,
+        raw_effective_control: str,
+        raw_control_margin: float,
+        evidence_quality: float,
+        absorption_detected: bool,
+        reversal_confirmed: bool,
+        reversal_direction: str,
+        official_brti_fresh: bool,
+        official_brti_price: Optional[float],
+        evidence_snapshot: Optional[dict] = None,
+    ) -> bool:
+        """Persist one immutable raw-radar sample and its research evidence per contract-second."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Raw radar observations require an official BTC 15-minute contract")
+        signals = (raw_provisional_leader, raw_effective_control, reversal_direction)
+        if any(signal not in ("UP", "DOWN", "WAIT") for signal in signals):
+            raise ValueError("Raw radar observation contains an invalid direction")
+        numeric = {
+            "epoch_ts": epoch_ts,
+            "seconds_remaining": seconds_remaining,
+            "strike_price": strike_price,
+            "close_timestamp": close_timestamp,
+            "provisional_quality": provisional_quality,
+            "raw_control_margin": raw_control_margin,
+            "evidence_quality": evidence_quality,
+        }
+        for name, value in numeric.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"Invalid raw radar {name}") from None
+            if not math.isfinite(number):
+                raise ValueError(f"Invalid raw radar {name}")
+            numeric[name] = number
+        if (
+            numeric["epoch_ts"] <= 0
+            or numeric["seconds_remaining"] < 0
+            or numeric["strike_price"] <= 0
+            or numeric["close_timestamp"] <= numeric["epoch_ts"]
+            or not 0.0 <= numeric["provisional_quality"] <= 1.0
+            or not 0.0 <= numeric["evidence_quality"] <= 1.0
+        ):
+            raise ValueError("Raw radar observation is outside valid numeric bounds")
+        if official_brti_fresh:
+            if official_brti_price is None:
+                raise ValueError("Fresh official BRTI requires its observed price")
+            try:
+                brti_price = float(official_brti_price)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("Invalid official BRTI observation price") from None
+            if not math.isfinite(brti_price) or brti_price <= 0:
+                raise ValueError("Invalid official BRTI observation price")
+        else:
+            brti_price = None
+
+        if evidence_snapshot is None:
+            evidence_snapshot = {}
+        if not isinstance(evidence_snapshot, dict):
+            raise ValueError("Raw radar evidence snapshot must be a dictionary")
+        try:
+            evidence_snapshot_json = json.dumps(
+                evidence_snapshot, sort_keys=True, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Raw radar evidence snapshot must contain finite JSON values") from None
+        if len(evidence_snapshot_json) > 16000:
+            raise ValueError("Raw radar evidence snapshot exceeds 16000 characters")
+
+        bucket = int(numeric["epoch_ts"])
+        with self._connection() as conn:
+            row = conn.execute(
+                """WITH inserted AS (
+                       INSERT INTO radar_leadership_raw_observations (
+                           contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                           strike_price, close_timestamp, radar_status, raw_provisional_leader,
+                           raw_leadership_state, provisional_quality, raw_effective_control,
+                           raw_control_margin, evidence_quality, absorption_detected,
+                           reversal_confirmed, reversal_direction, official_brti_fresh,
+                           official_brti_price, evidence_snapshot_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
+                       RETURNING observation_bucket
+                   )
+                   SELECT EXISTS (SELECT 1 FROM inserted) AS inserted""",
+                (
+                    contract_ticker, bucket, numeric["epoch_ts"],
+                    numeric["seconds_remaining"], numeric["strike_price"],
+                    numeric["close_timestamp"], str(radar_status or "UNAVAILABLE"),
+                    raw_provisional_leader, str(raw_leadership_state or "UNAVAILABLE"),
+                    numeric["provisional_quality"], raw_effective_control,
+                    numeric["raw_control_margin"], numeric["evidence_quality"],
+                    bool(absorption_detected), bool(reversal_confirmed),
+                    reversal_direction, bool(official_brti_fresh), brti_price,
+                    evidence_snapshot_json,
+                ),
+            ).fetchone()
+            return bool(row["inserted"])
+
+    def get_radar_leadership_replay_rows(self) -> List[dict]:
+        """Load raw radar samples joined only to immutable official checkpoints and Kalshi settlements."""
+        with self._connection() as conn:
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              NULL::DOUBLE PRECISION AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.*, s.actual_outcome, s.settlement_source,
+                          COALESCE(s.settled_at_epoch, o.close_timestamp) AS settled_at_epoch,
+                          1 AS settled,
+                          cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM radar_leadership_raw_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settled = 1
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            for name in (
+                "epoch_ts", "seconds_remaining", "strike_price", "close_timestamp",
+                "provisional_quality", "raw_control_margin", "evidence_quality",
+                "primary_checkpoint_epoch_ts", "settled_at_epoch",
+            ):
+                item[name] = float(item[name])
+            try:
+                item["evidence_snapshot"] = json.loads(
+                    item.pop("evidence_snapshot_json") or "{}"
+                )
+            except (TypeError, ValueError):
+                item["evidence_snapshot"] = {}
+            result.append(item)
+        return result
+
+    def get_settlement_win_radar_backtest_rows(self) -> List[dict]:
+        """Return compact settled snapshots for offline evaluation; no live data."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
+                          brti_price, up_probability, down_probability, signal, status,
+                          settled, settlement_source, actual_outcome, payload_json
+                   FROM settlement_win_radar_observations
+                   WHERE settled = 1
+                   ORDER BY epoch_ts ASC, contract_ticker ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+"""
+            ).fetchone()
+            trade_stats = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(pnl_usd), 0.0) AS pnl FROM trades WHERE status != 'REJECTED'"
+            ).fetchone()
+
+        def metrics(n, wins):
+            n, wins = int(n or 0), int(wins or 0)
+            return n, wins, n - wins, round(wins / n * 100.0, 2) if n else 0.0
+
+        f_n, f_wins, f_losses, f_acc = metrics(p["final_n"], p["final_wins"])
+        m_n, m_wins, m_losses, m_acc = metrics(p["main_n"], p["main_wins"])
+        e_n, e_wins, e_losses, e_acc = metrics(p["early_n"], p["early_wins"])
+        ec_n, ec_wins, ec_losses, ec_acc = metrics(early_stats["n"], early_stats["wins"])
+        ff_n, ff_wins, ff_losses, ff_acc = metrics(f["n"], f["wins"])
+        fb_n, fb_wins, fb_losses, fb_acc = metrics(f["brti_n"], f["brti_wins"])
+        ft_n, ft_wins, ft_losses, ft_acc = metrics(f["tape_n"], f["tape_wins"])
+        market_n, market_wins, market_losses, market_acc = metrics(f["market_n"], f["market_wins"])
+        realized_pnl = round(float(trade_stats["pnl"] or 0.0), 2)
+        today_pnl = self.get_today_realized_pnl()
+        return Scoreboard(
+            total_predictions=int(p["total"] or 0), pending_predictions=int(p["pending"] or 0),
+            total_settled=f_n,
+            verified_settled_predictions=int(p["verified_settled"] or 0),
+            unverified_settled_predictions=int(p["unverified_settled"] or 0),
+            excluded_non_kalshi_ticker_predictions=int(p["excluded_non_kalshi_tickers"] or 0),
+            final_scored=f_n, final_wins=f_wins, final_losses=f_losses,
+            final_accuracy_pct=f_acc, main_scored=m_n, main_wins=m_wins, main_losses=m_losses,
+            main_accuracy_pct=m_acc, early_scored=e_n, early_wins=e_wins, early_losses=e_losses,
+            early_accuracy_pct=e_acc,
+            early_checkpoint_scored=ec_n, early_checkpoint_wins=ec_wins,
+            early_checkpoint_losses=ec_losses, early_checkpoint_accuracy_pct=ec_acc,
+            forecast_scored=ff_n, forecast_wins=ff_wins, forecast_losses=ff_losses,
+            forecast_accuracy_pct=ff_acc,
+            forecast_brti_scored=fb_n, forecast_brti_wins=fb_wins,
+            forecast_brti_losses=fb_losses, forecast_brti_accuracy_pct=fb_acc,
+            forecast_tape_scored=ft_n, forecast_tape_wins=ft_wins,
+            forecast_tape_losses=ft_losses, forecast_tape_accuracy_pct=ft_acc,
+            kalshi_market_scored=market_n, kalshi_market_wins=market_wins,
+            kalshi_market_losses=market_losses, kalshi_market_accuracy_pct=market_acc,
+            brier_score=round(float(p["brier"]), 4) if p["brier"] is not None else None,
+            waits_issued=int(p["waits"] or 0), trading_mode=settings.trading_mode,
+            bankroll_usd=round(settings.paper_bankroll_usd + realized_pnl, 2),
+            realized_pnl_usd=realized_pnl, total_trades=int(trade_stats["cnt"] or 0),
+            daily_loss_locked=(today_pnl <= -abs(settings.max_daily_loss_usd)),
+        )
+
+
+    def get_forecast_calibration(self) -> Dict[str, float]:
+        """Calibrate Engine F only from its own settled, immutable forecast locks.
+
+        F uses an identity calibrator until at least 30 settled official-BRTI
+        research locks exist. Tape-only research locks are scored separately
+        and never contaminate the official-BRTI probability calibrator.
+        """
+        now = time.monotonic()
+        if (
+            self._forecast_calibration_cache is not None
+            and now - self._forecast_calibration_cache_ts < 30.0
+        ):
+            return dict(self._forecast_calibration_cache)
+
+        calibration = {
+            "calibration_slope": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_samples": 0,
+        }
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT up_prob, actual_outcome FROM forecast_locks
+                   WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                     AND actual_outcome IN ('UP', 'DOWN')
+                     AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
+                   ORDER BY epoch_ts DESC LIMIT 500"""
+            ).fetchall()
+
+        if len(rows) < 30:
+            self._forecast_calibration_cache = dict(calibration)
+            self._forecast_calibration_cache_ts = now
+            return calibration
+
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([
+            1.0 if row["actual_outcome"] == "UP" else 0.0
+            for row in rows
+        ], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+
+        calibration["calibration_intercept"] = round(
+            float(np.clip(beta[0], -1.0, 1.0)), 4
+        )
+        calibration["calibration_slope"] = round(
+            float(np.clip(beta[1], 0.25, 2.5)), 4
+        )
+        calibration["calibration_samples"] = len(rows)
+        self._forecast_calibration_cache = dict(calibration)
+        self._forecast_calibration_cache_ts = now
+        return calibration
+
+    def get_engine_weights(self) -> Dict[str, float]:
+        """Return cached engine weights and a settled-outcome probability calibrator.
+
+        Calibration is refreshed every 30 seconds rather than on every one-second
+        prediction cycle, keeping database reads and fitting work bounded.
+        """
+        now = time.monotonic()
+        if self._engine_weights_cache is not None and now - self._engine_weights_cache_ts < 30.0:
+            return dict(self._engine_weights_cache)
+
+        sb = self.get_scoreboard()
+        weights = {
+            "evidence": 1.0,
+            "early": 1.0,
+            "calibration_slope": 1.0,
+            "calibration_intercept": 0.0,
+            "calibration_samples": 0,
+        }
+        if sb.total_settled >= 15:
+            weights["evidence"] = round(max(0.6, min(1.4, sb.main_accuracy_pct / 52.0)), 3)
+            weights["early"] = round(max(0.6, min(1.4, sb.early_accuracy_pct / 52.0)), 3)
+
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT up_prob, actual_outcome FROM predictions
+                   WHERE settled = 1 AND is_official_lock = 1
+                     AND settlement_source = 'KALSHI_VERIFIED'
+                     AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
+                     AND final_signal IN ('UP', 'DOWN')
+                     AND actual_outcome IN ('UP', 'DOWN')
+                   ORDER BY epoch_ts DESC LIMIT 500"""
+            ).fetchall()
+        if len(rows) < 30:
+            self._engine_weights_cache = dict(weights)
+            self._engine_weights_cache_ts = now
+            return weights
+
+        # Fit a regularized two-parameter logistic calibration:
+        # calibrated_logit = intercept + slope * logit(model_probability).
+        # The prior (slope=1, intercept=0) prevents small samples from
+        # producing extreme corrections.
+        x = np.array([
+            math.log(
+                min(0.98, max(0.02, float(row["up_prob"]))) /
+                (1.0 - min(0.98, max(0.02, float(row["up_prob"]))))
+            )
+            for row in rows
+        ], dtype=float)
+        y = np.array([1.0 if row["actual_outcome"] == "UP" else 0.0 for row in rows], dtype=float)
+        beta = np.array([0.0, 1.0], dtype=float)  # intercept, slope
+        ridge = 5.0
+        for _ in range(40):
+            z = np.clip(beta[0] + beta[1] * x, -12.0, 12.0)
+            pred = 1.0 / (1.0 + np.exp(-z))
+            variance = np.maximum(pred * (1.0 - pred), 1e-6)
+            design = np.column_stack((np.ones_like(x), x))
+            gradient = design.T @ (pred - y) + ridge * np.array([beta[0], beta[1] - 1.0])
+            hessian = (design.T * variance) @ design + ridge * np.eye(2)
+            try:
+                step = np.linalg.solve(hessian, gradient)
+            except np.linalg.LinAlgError:
+                break
+            beta -= step
+            if float(np.linalg.norm(step)) < 1e-6:
+                break
+        weights["calibration_intercept"] = round(float(np.clip(beta[0], -1.0, 1.0)), 4)
+        weights["calibration_slope"] = round(float(np.clip(beta[1], 0.25, 2.5)), 4)
+        weights["calibration_samples"] = len(rows)
+        self._engine_weights_cache = dict(weights)
+        self._engine_weights_cache_ts = now
+        return weights
+
+
+    def get_engine_observation_backtest_rows(self) -> List[dict]:
+        """Load only observations attached to verified, settled official contracts."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch, NULL AS locked_strike_price
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch,
+                              p.strike_price AS locked_strike_price
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, s.locked_strike_price
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            raw_payload = item.pop("payload_json") or "{}"
+            try:
+                item["payload"] = json.loads(raw_payload)
+            except (TypeError, ValueError):
+                # Keep malformed historical rows visible to the evaluator as
+                # rejected observations instead of failing the whole endpoint.
+                item["payload"] = None
+            result.append(item)
+        return result
+
+    def get_brti_reversal_gate_backtest_rows(self) -> List[dict]:
+        """Load verified observations with the exact immutable PRIMARY_10M checkpoint."""
+        with self._connection() as conn:
+            # PostgreSQL may default extra_float_digits to 0, rounding DOUBLE PRECISION
+            # values during text conversion. Preserve exact epochs for this research replay.
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              p.epoch_ts AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.contract_ticker, o.epoch_ts, o.seconds_remaining,
+                          o.payload_json, s.actual_outcome, s.settlement_source,
+                          1 AS settled, cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM prediction_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   -- Do not filter on o.epoch_ts here: historical rows may
+                   -- contain reduced-precision epochs. The evaluator uses the
+                   -- exact input_eligibility.evaluated_at_ts from payload_json
+                   -- to determine whether each observation follows the checkpoint.
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["epoch_ts"] = float(item["epoch_ts"])
+            item["seconds_remaining"] = float(item["seconds_remaining"])
+            item["primary_checkpoint_epoch_ts"] = float(item["primary_checkpoint_epoch_ts"])
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+
+    def record_radar_leadership_raw_observation(
+        self,
+        *,
+        contract_ticker: str,
+        epoch_ts: float,
+        seconds_remaining: float,
+        strike_price: float,
+        close_timestamp: float,
+        radar_status: str,
+        raw_provisional_leader: str,
+        raw_leadership_state: str,
+        provisional_quality: float,
+        raw_effective_control: str,
+        raw_control_margin: float,
+        evidence_quality: float,
+        absorption_detected: bool,
+        reversal_confirmed: bool,
+        reversal_direction: str,
+        official_brti_fresh: bool,
+        official_brti_price: Optional[float],
+        evidence_snapshot: Optional[dict] = None,
+    ) -> bool:
+        """Persist one immutable raw-radar sample and its research evidence per contract-second."""
+        if not str(contract_ticker).startswith("KXBTC15M"):
+            raise ValueError("Raw radar observations require an official BTC 15-minute contract")
+        signals = (raw_provisional_leader, raw_effective_control, reversal_direction)
+        if any(signal not in ("UP", "DOWN", "WAIT") for signal in signals):
+            raise ValueError("Raw radar observation contains an invalid direction")
+        numeric = {
+            "epoch_ts": epoch_ts,
+            "seconds_remaining": seconds_remaining,
+            "strike_price": strike_price,
+            "close_timestamp": close_timestamp,
+            "provisional_quality": provisional_quality,
+            "raw_control_margin": raw_control_margin,
+            "evidence_quality": evidence_quality,
+        }
+        for name, value in numeric.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"Invalid raw radar {name}") from None
+            if not math.isfinite(number):
+                raise ValueError(f"Invalid raw radar {name}")
+            numeric[name] = number
+        if (
+            numeric["epoch_ts"] <= 0
+            or numeric["seconds_remaining"] < 0
+            or numeric["strike_price"] <= 0
+            or numeric["close_timestamp"] <= numeric["epoch_ts"]
+            or not 0.0 <= numeric["provisional_quality"] <= 1.0
+            or not 0.0 <= numeric["evidence_quality"] <= 1.0
+        ):
+            raise ValueError("Raw radar observation is outside valid numeric bounds")
+        if official_brti_fresh:
+            if official_brti_price is None:
+                raise ValueError("Fresh official BRTI requires its observed price")
+            try:
+                brti_price = float(official_brti_price)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("Invalid official BRTI observation price") from None
+            if not math.isfinite(brti_price) or brti_price <= 0:
+                raise ValueError("Invalid official BRTI observation price")
+        else:
+            brti_price = None
+
+        if evidence_snapshot is None:
+            evidence_snapshot = {}
+        if not isinstance(evidence_snapshot, dict):
+            raise ValueError("Raw radar evidence snapshot must be a dictionary")
+        try:
+            evidence_snapshot_json = json.dumps(
+                evidence_snapshot, sort_keys=True, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Raw radar evidence snapshot must contain finite JSON values") from None
+        if len(evidence_snapshot_json) > 16000:
+            raise ValueError("Raw radar evidence snapshot exceeds 16000 characters")
+
+        bucket = int(numeric["epoch_ts"])
+        with self._connection() as conn:
+            row = conn.execute(
+                """WITH inserted AS (
+                       INSERT INTO radar_leadership_raw_observations (
+                           contract_ticker, observation_bucket, epoch_ts, seconds_remaining,
+                           strike_price, close_timestamp, radar_status, raw_provisional_leader,
+                           raw_leadership_state, provisional_quality, raw_effective_control,
+                           raw_control_margin, evidence_quality, absorption_detected,
+                           reversal_confirmed, reversal_direction, official_brti_fresh,
+                           official_brti_price, evidence_snapshot_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (contract_ticker, observation_bucket) DO NOTHING
+                       RETURNING observation_bucket
+                   )
+                   SELECT EXISTS (SELECT 1 FROM inserted) AS inserted""",
+                (
+                    contract_ticker, bucket, numeric["epoch_ts"],
+                    numeric["seconds_remaining"], numeric["strike_price"],
+                    numeric["close_timestamp"], str(radar_status or "UNAVAILABLE"),
+                    raw_provisional_leader, str(raw_leadership_state or "UNAVAILABLE"),
+                    numeric["provisional_quality"], raw_effective_control,
+                    numeric["raw_control_margin"], numeric["evidence_quality"],
+                    bool(absorption_detected), bool(reversal_confirmed),
+                    reversal_direction, bool(official_brti_fresh), brti_price,
+                    evidence_snapshot_json,
+                ),
+            ).fetchone()
+            return bool(row["inserted"])
+
+    def get_radar_leadership_replay_rows(self) -> List[dict]:
+        """Load raw radar samples joined only to immutable official checkpoints and Kalshi settlements."""
+        with self._connection() as conn:
+            conn.execute("SET LOCAL extra_float_digits = 3")
+            rows = conn.execute(
+                """WITH verified_settlements AS (
+                       SELECT contract_ticker, actual_outcome, settlement_source,
+                              settled_at_epoch
+                       FROM verified_contract_settlements
+                       WHERE settlement_source = 'KALSHI_VERIFIED'
+                         AND actual_outcome IN ('UP', 'DOWN')
+                       UNION ALL
+                       SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
+                              NULL::DOUBLE PRECISION AS settled_at_epoch
+                       FROM predictions p
+                       WHERE p.is_official_lock = 1
+                         AND p.settled = 1
+                         AND p.settlement_source = 'KALSHI_VERIFIED'
+                         AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND NOT EXISTS (
+                             SELECT 1 FROM verified_contract_settlements s
+                             WHERE s.contract_ticker = p.contract_ticker
+                         )
+                   )
+                   SELECT o.*, s.actual_outcome, s.settlement_source,
+                          COALESCE(s.settled_at_epoch, o.close_timestamp) AS settled_at_epoch,
+                          1 AS settled,
+                          cp.epoch_ts AS primary_checkpoint_epoch_ts,
+                          cp.signal AS primary_checkpoint_signal
+                   FROM radar_leadership_raw_observations o
+                   INNER JOIN verified_settlements s
+                     ON s.contract_ticker = o.contract_ticker
+                   INNER JOIN checkpoint_predictions cp
+                     ON cp.contract_ticker = o.contract_ticker
+                    AND cp.checkpoint_type = 'PRIMARY_10M'
+                    AND cp.signal IN ('UP', 'DOWN')
+                    AND cp.settled = 1
+                    AND cp.settlement_source = 'KALSHI_VERIFIED'
+                    AND cp.actual_outcome = s.actual_outcome
+                   ORDER BY s.settled_at_epoch ASC, o.epoch_ts ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            for name in (
+                "epoch_ts", "seconds_remaining", "strike_price", "close_timestamp",
+                "provisional_quality", "raw_control_margin", "evidence_quality",
+                "primary_checkpoint_epoch_ts", "settled_at_epoch",
+            ):
+                item[name] = float(item[name])
+            try:
+                item["evidence_snapshot"] = json.loads(
+                    item.pop("evidence_snapshot_json") or "{}"
+                )
+            except (TypeError, ValueError):
+                item["evidence_snapshot"] = {}
+            result.append(item)
+        return result
+
+    def get_settlement_win_radar_backtest_rows(self) -> List[dict]:
+        """Return compact settled snapshots for offline evaluation; no live data."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT contract_ticker, epoch_ts, seconds_remaining, strike_price,
+                          brti_price, up_probability, down_probability, signal, status,
+                          settled, settlement_source, actual_outcome, payload_json
+                   FROM settlement_win_radar_observations
+                   WHERE settled = 1
+                   ORDER BY epoch_ts ASC, contract_ticker ASC"""
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = _decode_payload_json(item.pop("payload_json"))
+            result.append(item)
+        return result
+"""
             ).fetchone()
             early_stats = conn.execute(
                 """SELECT COUNT(*) FILTER (WHERE signal IN ('UP','DOWN') AND won IS NOT NULL) AS n,
