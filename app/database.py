@@ -1949,6 +1949,7 @@ class PredictionLedger:
                        FROM verified_contract_settlements
                        WHERE settlement_source = 'KALSHI_VERIFIED'
                          AND actual_outcome IN ('UP', 'DOWN')
+                         AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                        UNION ALL
                        SELECT p.contract_ticker, p.actual_outcome, p.settlement_source,
                               p.epoch_ts AS settled_at_epoch,
@@ -1958,6 +1959,7 @@ class PredictionLedger:
                          AND p.settled = 1
                          AND p.settlement_source = 'KALSHI_VERIFIED'
                          AND p.actual_outcome IN ('UP', 'DOWN')
+                         AND p.contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                          AND NOT EXISTS (
                              SELECT 1 FROM verified_contract_settlements s
                              WHERE s.contract_ticker = p.contract_ticker
