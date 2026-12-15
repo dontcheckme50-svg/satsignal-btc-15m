@@ -3513,6 +3513,20 @@ def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
                WHERE contract_ticker = ?""", (malformed_verified,),
         )
 
+    with ledger._connection() as conn:
+        early_rows = conn.execute(
+            """SELECT contract_ticker, settlement_source, settled, won,
+                      contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$' AS canonical
+               FROM early_engine_checkpoints
+               ORDER BY contract_ticker"""
+        ).fetchall()
+    assert [
+        (row["contract_ticker"], row["settlement_source"], bool(row["canonical"]))
+        for row in early_rows
+        if row["settled"] == 1 and row["settlement_source"] == "KALSHI_VERIFIED"
+           and row["canonical"]
+    ] == [(valid_verified, "KALSHI_VERIFIED", True)]
+
     scoreboard = ledger.get_scoreboard()
     assert scoreboard.forecast_scored == 1
     assert scoreboard.forecast_brti_scored == 1
