@@ -169,6 +169,9 @@ def test_http_dashboard_and_health_endpoints():
     dashboard = client.get("/").text
     assert "SATSIGNAL BTC 15M" in dashboard
     assert 'id="radar-who-winning"' in dashboard
+    # Evidence quality is an uncalibrated diagnostic score, not a probability.
+    assert "Evidence quality" not in dashboard
+    assert 'id="win-radar-quality"' not in dashboard
     assert 'id="radar-price-position"' in dashboard
     assert 'id="radar-brti-position"' in dashboard
     assert 'id="radar-flow-evidence"' in dashboard
