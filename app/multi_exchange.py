@@ -150,6 +150,8 @@ class VenueBook:
                 parsed = float(value)
                 if numeric_unit == "milliseconds":
                     parsed /= 1000.0
+                elif numeric_unit == "microseconds":
+                    parsed /= 1_000_000.0
             elif isinstance(value, str):
                 raw = value.strip()
                 if not raw:
@@ -158,6 +160,8 @@ class VenueBook:
                     parsed = float(raw)
                     if numeric_unit == "milliseconds":
                         parsed /= 1000.0
+                    elif numeric_unit == "microseconds":
+                        parsed /= 1_000_000.0
                 except ValueError:
                     parsed_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
                     if parsed_dt.tzinfo is None:
@@ -171,6 +175,27 @@ class VenueBook:
         if not math.isfinite(parsed) or parsed <= 0 or parsed > now + 0.5:
             return None
         return parsed
+
+    @staticmethod
+    def _bitstamp_book_event_timestamp(payload: dict, *, now: Optional[float] = None, max_age: float = 5.0) -> float:
+        """Require a fresh exchange timestamp for a Bitstamp REST book snapshot."""
+        if not isinstance(payload, dict) or not math.isfinite(max_age) or max_age <= 0:
+            raise ValueError("Malformed Bitstamp book timestamp input")
+        now = time.time() if now is None else float(now)
+        event_ts = None
+        microtimestamp = payload.get("microtimestamp")
+        if microtimestamp is not None:
+            event_ts = VenueBook.parse_exchange_timestamp(microtimestamp, numeric_unit="microseconds")
+        if event_ts is None:
+            event_ts = VenueBook.parse_exchange_timestamp(payload.get("timestamp"))
+        if event_ts is None:
+            raise ValueError("Bitstamp order book is missing a valid exchange timestamp")
+        age = now - event_ts
+        if age < -0.5:
+            raise ValueError("Bitstamp order book timestamp is in the future")
+        if age > max_age:
+            raise ValueError(f"Bitstamp order book snapshot is stale ({age:.3f}s old)")
+        return event_ts
 
     def ingest_trade(
         self, ts: float, price: float, qty: float, side: str,
@@ -825,6 +850,12 @@ class MultiExchangeReference:
                         self.bitstamp.update_state(connected=False)
                         errors.append(f"order_book: {type(book_result).__name__}: {book_result}")
                     elif isinstance(book_result, dict):
+                        try:
+                            book_event_ts = self._bitstamp_book_event_timestamp(book_result, now=now)
+                        except (TypeError, ValueError, OverflowError) as exc:
+                            self.bitstamp.clear_book(error=f"order_book: {exc}", connected=False)
+                            errors.append(f"order_book: {exc}")
+                            book_event_ts = None
                         bids, asks = {}, {}
                         for raw in book_result.get("bids", []):
                             if not isinstance(raw, (list, tuple)) or len(raw) < 2:
@@ -844,10 +875,17 @@ class MultiExchangeReference:
                                 continue
                             if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
                                 asks[price] = qty
-                        if bids and asks and max(bids) < min(asks):
-                            self.bitstamp.update_book(bids, asks, now, health_ts=now)
-                        else:
-                            self.bitstamp.update_state(connected=False)
+                        if book_event_ts is not None and bids and asks and max(bids) < min(asks):
+                            # Base freshness on the exchange snapshot time, not local receipt time.
+                            self.bitstamp.update_book(
+                                bids, asks, book_event_ts,
+                                event_ts=book_event_ts, event_source="BITSTAMP_BOOK_TIMESTAMP",
+                            )
+                        elif book_event_ts is not None:
+                            self.bitstamp.clear_book(
+                                error="order_book: missing, malformed, or crossed BTC/USD book",
+                                connected=False,
+                            )
                             errors.append("order_book: missing, malformed, or crossed BTC/USD book")
                     else:
                         self.bitstamp.update_state(connected=False)
