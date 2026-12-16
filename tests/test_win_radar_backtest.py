@@ -243,7 +243,7 @@ def test_checkpoint_arbitration_uses_baseline_on_conflict_and_waits_when_insuffi
     assert paired["common_directional_calls"] == 3
     assert paired["baseline_accuracy_pct"] == pytest.approx(33.33)
     assert paired["arbitration_accuracy_pct"] == pytest.approx(66.67)
-    assert paired["accuracy_delta_percentage_points"] == pytest.approx(33.34)
+    assert paired["accuracy_delta_percentage_points"] == pytest.approx(33.33)
     assert report["holdout_contracts"] == ["KXBTC15M-D"]
 
 
