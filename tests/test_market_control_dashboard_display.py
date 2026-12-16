@@ -11,7 +11,7 @@ def test_market_control_dashboard_renders_correlated_evidence_families_separatel
     assert 'id="radar-control-persistence-summary"' in source
     for family in ("aggressive_flow", "price_response", "passive_liquidity"):
         assert family in source
-    assert "diagnostic-only evidence-family display" in source
+    assert "Diagnostic-only evidence-family display" in source
     assert "not independent probabilities" in source
 
 
