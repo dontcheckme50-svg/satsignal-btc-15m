@@ -1456,6 +1456,7 @@ class FinalDecisionEngine:
         )
         if z_terminal is None:
             up_prob = down_prob = 0.5
+            pre_calibration_up_prob = 0.5
         else:
             # Probability is based on official-BRTI strike odds plus bounded
             # evidence/absorption drift. Structure Hold is a fast control
@@ -1495,6 +1496,7 @@ class FinalDecisionEngine:
             raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
             shrink = min(0.70, weakness.weakness_score / 130.0)
             up_prob = round(0.5 + (raw_up_prob - 0.5) * (1.0 - shrink), 4)
+            pre_calibration_up_prob = up_prob
 
             calibration_slope = float(np.clip(weights.get("calibration_slope", 1.0), 0.25, 2.5))
             calibration_intercept = float(np.clip(weights.get("calibration_intercept", 0.0), -1.0, 1.0))
@@ -1911,6 +1913,8 @@ class FinalDecisionEngine:
         return FinalDecisionReport(
             signal=final_sig,
             directional_signal=directional_sig,
+            pre_calibration_up_probability=pre_calibration_up_prob,
+            pre_calibration_down_probability=round(1.0 - pre_calibration_up_prob, 4),
             confidence=confidence,
             up_probability=up_prob,
             down_probability=down_prob,
