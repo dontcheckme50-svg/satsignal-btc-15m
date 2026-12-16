@@ -176,6 +176,51 @@ def _score_model(rows: list[dict], model: str) -> dict:
             "observed_up_rate": round(observed_rate, 4) if observed_rate is not None else None,
             "absolute_calibration_gap": round(gap, 4) if gap is not None else None,
         })
+
+    # Contract-balanced reliability: each contract contributes at most one
+    # averaged probability/outcome pair to a bin. Repeated 30-second snapshots
+    # therefore cannot dominate the calibration picture simply by being more
+    # numerous. Snapshot-weighted bins above are retained for continuity.
+    contract_bins = [
+        {"lower": index / 5.0, "upper": (index + 1) / 5.0,
+         "count": 0, "predicted_sum": 0.0, "observed_sum": 0.0}
+        for index in range(5)
+    ]
+    contract_pairs = 0
+    for contract_rows in by_contract.values():
+        probabilities = [
+            (snapshot["up_probability"], 1.0 if row["actual_outcome"] == "UP" else 0.0)
+            for row, snapshot in contract_rows
+            if snapshot["up_probability"] is not None
+        ]
+        if not probabilities:
+            continue
+        contract_pairs += 1
+        mean_probability = sum(pair[0] for pair in probabilities) / len(probabilities)
+        mean_outcome = sum(pair[1] for pair in probabilities) / len(probabilities)
+        bin_index = min(4, int(mean_probability * 5.0))
+        bucket = contract_bins[bin_index]
+        bucket["count"] += 1
+        bucket["predicted_sum"] += mean_probability
+        bucket["observed_sum"] += mean_outcome
+
+    contract_calibration_output = []
+    contract_expected_calibration_error = 0.0
+    for bucket in contract_bins:
+        count = bucket["count"]
+        mean_predicted = bucket["predicted_sum"] / count if count else None
+        observed_rate = bucket["observed_sum"] / count if count else None
+        gap = abs(mean_predicted - observed_rate) if count else None
+        if count and contract_pairs:
+            contract_expected_calibration_error += (count / contract_pairs) * gap
+        contract_calibration_output.append({
+            "lower_bound": bucket["lower"],
+            "upper_bound": bucket["upper"],
+            "contracts": count,
+            "mean_contract_probability_up": round(mean_predicted, 4) if mean_predicted is not None else None,
+            "mean_contract_outcome_up": round(observed_rate, 4) if observed_rate is not None else None,
+            "absolute_calibration_gap": round(gap, 4) if gap is not None else None,
+        })
     return {
         "observations": observations,
         "contracts": len(by_contract),
@@ -185,6 +230,10 @@ def _score_model(rows: list[dict], model: str) -> dict:
         "expected_calibration_error": round(expected_calibration_error, 6)
         if total_probabilities else None,
         "calibration_bins": calibration_output,
+        "contract_balanced_probability_contracts": contract_pairs,
+        "contract_balanced_expected_calibration_error": round(contract_expected_calibration_error, 6)
+        if contract_pairs else None,
+        "contract_balanced_calibration_bins": contract_calibration_output,
         "directional_calls": len(calls),
         "coverage_pct": round(len(calls) / observations * 100.0, 2) if observations else None,
         "directional_accuracy_pct": round(sum(calls) / len(calls) * 100.0, 2) if calls else None,
