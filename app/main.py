@@ -540,13 +540,29 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div><div class="title">SATSIGNAL BTC 15M</div><div class="sub" id="contract-meta">Connecting... | <a class="api-link" href="/docs" target="_blank">API Docs (/docs)</a></div></div>
     <div class="timers"><div class="timer-box"><div class="cp-val" id="cp-countdown">--:--</div><div class="sub">Checkpoint (3m)</div></div><div class="timer-box"><div class="big-val" id="countdown">--:--</div><div class="sub" id="server-time">Settlement</div></div><div class="timer-box"><div class="health-val" id="system-health">CHECKING</div><div class="sub" id="market-health">Market data status</div></div></div>
   </div>
+  <div class="card" id="market-control-summary" style="margin-bottom:12px;border:1px solid #334155;">
+    <h3>MARKET CONTROL — WHO HAS THE EDGE? <span id="mc-status" class="badge sig-WAIT">BUILDING</span></h3>
+    <div class="kv"><span>Evidence control</span><span id="mc-leader">NO CLEAR LEADER</span></div>
+    <div class="kv"><span>Settlement-side estimate (official BRTI)</span><span id="mc-settlement">WAIT · unavailable</span></div>
+    <div class="kv"><span>Trade permission</span><span id="mc-action">WAIT</span></div>
+    <div class="divider"></div>
+    <div class="kv"><span>Official BRTI vs strike</span><span id="mc-brti">--</span></div>
+    <div class="kv"><span>Primary aggressive flow</span><span id="mc-flow">--</span></div>
+    <div class="kv"><span>Cross-venue flow</span><span id="mc-venues">--</span></div>
+    <div class="kv"><span>Confirmed structure</span><span id="mc-structure">--</span></div>
+    <div class="divider"></div>
+    <div class="kv"><span>Why trade is waiting</span><span id="mc-blocker">--</span></div>
+    <div class="rationale" id="mc-explanation">Waiting for current contract evidence.</div>
+    <div class="rationale">Existing readings only; no new score, forecast change, or trade permission. Developing leadership is not confirmed control.</div>
+  </div>
   <div class="grid">
     <div class="card">
       <h3>Final Decision (Engine E) <span id="ws-status" style="color:var(--wait)">CONNECTING</span></h3>
       <div style="display:flex;align-items:center;justify-content:space-between;"><span id="final-badge" class="badge sig-WAIT">WAIT</span><span class="big-val" id="final-conf">50.0%</span></div>
-      <div class="bar-wrap" style="margin-top:12px;"><div class="bar-label"><span style="color:var(--up)">Smoothed UP Probability</span><span id="up-prob">50.0%</span></div><div class="bar-track"><div id="up-bar" class="bar-fill-up" style="width:50%"></div></div></div>
-      <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">Smoothed DOWN Probability</span><span id="down-prob">50.0%</span></div><div class="bar-track"><div id="down-bar" class="bar-fill-down" style="width:50%"></div></div></div>
+      <div class="bar-wrap" style="margin-top:12px;"><div class="bar-label"><span style="color:var(--up)">Stability-smoothed UP (display only)</span><span id="up-prob">50.0%</span></div><div class="bar-track"><div id="up-bar" class="bar-fill-up" style="width:50%"></div></div></div>
+      <div class="bar-wrap"><div class="bar-label"><span style="color:var(--down)">Stability-smoothed DOWN (display only)</span><span id="down-prob">50.0%</span></div><div class="bar-track"><div id="down-bar" class="bar-fill-down" style="width:50%"></div></div></div>
       <div class="kv"><span>Qualified Forecast Direction</span><span id="directional-signal">WAIT</span></div>
+      <div class="kv"><span>Qualified Engine E model probabilities</span><span id="qualified-probabilities">--</span></div>
       <div class="rationale" id="final-rationale">Awaiting initial live market ticks...</div>
     </div>
     <div class="card">
@@ -1271,6 +1287,40 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       : developingOnly ? developing + " is only a developing leader; control safeguards have not confirmed it."
       : "Existing safeguards are withholding confirmed control.");
     document.getElementById("radar-why-summary").textContent = explanation.join(" ");
+    // Display-only market control summary built from existing independent readings.
+    const marketStructure = d.structure_hold || {};
+    const brtiSide = finiteNumber(brtiDistance) ? (Number(brtiDistance) > 0 ? "UP · ABOVE" : Number(brtiDistance) < 0 ? "DOWN · BELOW" : "AT STRIKE") : "UNAVAILABLE";
+    document.getElementById("mc-brti").textContent = brtiSide + (finiteNumber(brtiDistance) ? " · " + (Number(brtiDistance) > 0 ? "+" : "") + Number(brtiDistance).toFixed(2) : "");
+    const marketFlow = leadership.dominant_aggressor || "WAIT";
+    document.getElementById("mc-flow").textContent = marketFlow + " · buy/sell " + (Number.isFinite(buyPct) ? buyPct.toFixed(1) : "--") + "/" + (Number.isFinite(sellPct) ? sellPct.toFixed(1) : "--") + "% · delta " + (finiteNumber(delta60) ? (Number(delta60) > 0 ? "+" : "") + Number(delta60).toFixed(4) : "--") + " BTC";
+    document.getElementById("mc-venues").textContent = (leadership.cross_venue_signal || "WAIT") + " · " + (leadership.cross_venue_status || "UNAVAILABLE") + " · " + Number(leadership.cross_venue_venue_count || 0) + " venues · " + (Number(leadership.cross_venue_agreement_ratio || 0) * 100).toFixed(1) + "% agreement";
+    document.getElementById("mc-structure").textContent = (marketStructure.signal || "WAIT") + " · " + (marketStructure.state || "UNCERTAIN") + " · quality " + (Number(marketStructure.quality || 0) * 100).toFixed(0) + "%";
+    const marketControlReady = leadership.status === "READY" && (control === "UP" || control === "DOWN");
+    const marketDeveloping = !marketControlReady && (developing === "UP" || developing === "DOWN");
+    const marketLeader = marketControlReady ? "CONFIRMED " + control : marketDeveloping ? "DEVELOPING " + developing + " · NOT CONFIRMED" : "NO CLEAR LEADER";
+    const marketLeaderEl = document.getElementById("mc-leader");
+    marketLeaderEl.textContent = marketLeader;
+    marketLeaderEl.className = marketControlReady ? "badge sig-" + control : "badge sig-WAIT";
+    const marketWinRadar = d.settlement_win_radar || {};
+    document.getElementById("mc-settlement").textContent = (marketWinRadar.signal || "WAIT") + " · " + (marketWinRadar.status || "UNAVAILABLE")
+      + (finiteNumber(marketWinRadar.up_probability) && finiteNumber(marketWinRadar.down_probability) ? " · UP " + (Number(marketWinRadar.up_probability) * 100).toFixed(1) + "% / DOWN " + (Number(marketWinRadar.down_probability) * 100).toFixed(1) + "%" : "");
+    const marketAction = d.final?.signal || "WAIT";
+    document.getElementById("mc-action").textContent = marketAction + (marketAction === "WAIT" ? " · NO TRADE PERMISSION" : " · ACTIONABLE UNDER EXISTING SAFEGUARDS");
+    const marketBlockers = [];
+    if (marketAction === "WAIT") marketBlockers.push("Engine E actionability is WAIT");
+    if (leadership.status !== "READY") marketBlockers.push("market control not confirmed (" + (leadership.status || "UNKNOWN") + ")");
+    if (marketWinRadar.status && marketWinRadar.status !== "READY") marketBlockers.push("settlement radar " + marketWinRadar.status);
+    if (marketStructure.state === "UNCERTAIN" || marketStructure.status === "BUILDING_HISTORY") marketBlockers.push("structure not confirmed");
+    if (!marketBlockers.length) marketBlockers.push("No displayed blocker; retain all existing safeguards");
+    document.getElementById("mc-blocker").textContent = marketBlockers.join(" · ");
+    document.getElementById("mc-status").textContent = marketControlReady ? "CONTROL CONFIRMED" : marketDeveloping ? "DEVELOPING ONLY" : "NO CLEAR LEADER";
+    document.getElementById("mc-status").className = "badge sig-" + (marketControlReady ? control : "WAIT");
+    document.getElementById("mc-explanation").textContent = "Evidence direction: " + (d.evidence?.signal || "WAIT") + " · BRTI position: " + brtiSide + " · aggressor: " + marketFlow + " · venue consensus: " + (leadership.cross_venue_signal || "WAIT") + " · structure: " + (marketStructure.signal || "WAIT") + ". Separate readings, not a combined probability.";
+    const qualifiedUp = engineE.up_probability;
+    const qualifiedDown = engineE.down_probability;
+    document.getElementById("qualified-probabilities").textContent = finiteNumber(qualifiedUp) && finiteNumber(qualifiedDown)
+      ? "UP " + (Number(qualifiedUp) * 100).toFixed(1) + "% / DOWN " + (Number(qualifiedDown) * 100).toFixed(1) + "% · Engine E"
+      : "UNAVAILABLE";
     const winRadar = d.settlement_win_radar || {};
     const winStatus = winRadar.status || "WARMING";
     const winSignal = winRadar.signal || "WAIT";
