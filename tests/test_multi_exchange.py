@@ -551,6 +551,28 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
     assert 0 <= snap["last_exchange_event_age_seconds"] < 2
 
 
+def test_bitstamp_book_timestamp_prefers_microseconds_and_rejects_stale_missing_or_future():
+    now = time.time()
+    parsed = MultiExchangeReference._bitstamp_book_event_timestamp(
+        {"timestamp": str(int(now - 4)), "microtimestamp": str(int((now - 0.25) * 1_000_000))},
+        now=now,
+    )
+    assert abs(parsed - (now - 0.25)) < 0.01
+
+    with pytest.raises(ValueError, match="stale"):
+        MultiExchangeReference._bitstamp_book_event_timestamp(
+            {"timestamp": str(int(now - 6))}, now=now,
+        )
+    with pytest.raises(ValueError, match="missing a valid exchange timestamp"):
+        MultiExchangeReference._bitstamp_book_event_timestamp(
+            {"bids": [], "asks": []}, now=now,
+        )
+    with pytest.raises(ValueError, match="in the future"):
+        MultiExchangeReference._bitstamp_book_event_timestamp(
+            {"microtimestamp": str(int((now + 2) * 1_000_000))}, now=now,
+        )
+
+
 @pytest.mark.asyncio
 async def test_bitstamp_order_book_survives_independent_ticker_endpoint_failure(monkeypatch):
     reference = MultiExchangeReference()
@@ -776,6 +798,8 @@ async def test_bitstamp_order_book_recovers_after_transient_poll_failure(monkeyp
                 if book_attempts == 1:
                     return FakeResponse(error=RuntimeError("temporary order-book outage"))
                 return FakeResponse({
+                    "timestamp": str(int(time.time())),
+                    "microtimestamp": str(int(time.time() * 1_000_000)),
                     "bids": [["90000", "1.2"], ["89999", "2.0"]],
                     "asks": [["90010", "1.4"], ["90011", "2.0"]],
                 })
