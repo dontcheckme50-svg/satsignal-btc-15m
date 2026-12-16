@@ -1040,11 +1040,15 @@ class RadarLeadershipEngine:
                 "components": spec["components"],
                 "status": "READY",
             }
-        # Preserve the existing composite exactly; family diagnostics are a
-        # decomposition of its base score, not a replacement calculation.
-        control_score = sum(
-            item["contribution"] for item in evidence_families.values()
-        )
+        # Preserve the original live composite expression exactly; family
+        # diagnostics are explanatory only and never feed back into scoring.
+        control_score = (
+            0.20 * signed_pressure
+            + 0.20 * signed_delta
+            + 0.30 * signed_momentum
+            + 0.15 * structure
+            + 0.15 * signed_book
+        ) * 100.0
 
         absorption_state = "NONE"
         reversal_confirmed = False
