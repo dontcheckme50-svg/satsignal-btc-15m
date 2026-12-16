@@ -15,6 +15,7 @@ OFFICIAL_TICKER_PREFIX = "KXBTC15M"
 OFFICIAL_SETTLEMENT_SOURCE = "KALSHI_VERIFIED"
 CHECKPOINT_WINDOWS = {
     "10m": (540.0, 660.0),
+    "7m": (360.0, 480.0),
     "5m": (240.0, 360.0),
     "1m": (0.0, 120.0),
 }
@@ -376,5 +377,184 @@ def evaluate_settlement_win_radar_shadow(
             "Coverage is reported separately; WAIT and missing shadow reports are not directional calls.",
             "Shadow alignment is not a calibrated probability; no shadow Brier score is reported.",
             "This is stored-snapshot scoring, not raw-tick historical replay.",
+        ],
+    }
+
+
+
+def _family_vote_cohort(row: dict) -> tuple[str, int, int, int]:
+    """Classify persisted independent family votes without rebuilding evidence."""
+    payload = row.get("payload")
+    if isinstance(payload, str):
+        try:
+            import json
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            payload = None
+    shadow = payload.get("intelligence_shadow") if isinstance(payload, dict) else None
+    votes = shadow.get("component_votes") if isinstance(shadow, dict) else None
+    if not isinstance(votes, dict):
+        return "INSUFFICIENT", 0, 0, 0
+    values = [
+        str(value or "").upper()
+        for key, value in votes.items()
+        if str(key).startswith("family_")
+    ]
+    up = sum(value == "UP" for value in values)
+    down = sum(value == "DOWN" for value in values)
+    qualified = up + down
+    if qualified < 2:
+        cohort = "INSUFFICIENT"
+    elif up and down:
+        cohort = "CONFLICT"
+    elif up:
+        cohort = "UP_ALIGNED"
+    elif down:
+        cohort = "DOWN_ALIGNED"
+    else:
+        cohort = "INSUFFICIENT"
+    return cohort, up, down, qualified
+
+
+def _arbitration_signal(row: dict) -> tuple[str, str]:
+    """Conflict -> baseline; insufficient families -> WAIT; aligned -> shadow."""
+    cohort, _, _, _ = _family_vote_cohort(row)
+    if cohort == "CONFLICT":
+        return str(row.get("signal") or "WAIT").upper(), cohort
+    if cohort == "INSUFFICIENT":
+        return "WAIT", cohort
+    shadow = _shadow_signal_from_payload(row)
+    if shadow not in ("UP", "DOWN"):
+        return "WAIT", cohort
+    return shadow, cohort
+
+
+def _score_checkpoint_policy(rows: list[dict], signal_getter) -> dict:
+    calls = [
+        signal_getter(row) for row in rows
+    ]
+    calls = [signal for signal in calls if signal in ("UP", "DOWN")]
+    correct = [
+        int(signal == row["actual_outcome"])
+        for row in rows
+        for signal in [signal_getter(row)]
+        if signal in ("UP", "DOWN")
+    ]
+    return {
+        "contracts": len(rows),
+        "directional_calls": len(calls),
+        "waits": len(rows) - len(calls),
+        "coverage_pct": round(len(calls) / len(rows) * 100.0, 2) if rows else None,
+        "directional_accuracy_pct": round(sum(correct) / len(correct) * 100.0, 2) if correct else None,
+    }
+
+
+def evaluate_settlement_win_radar_arbitration(
+    rows: Iterable[dict], holdout_fraction: float = 0.20
+) -> dict:
+    """Evaluate checkpoint arbitration on one persisted observation per contract.
+
+    The policy is intentionally diagnostic: conflicting family votes fall back
+    to the stored baseline signal; fewer than two independent family votes
+    produce WAIT; unanimous directional family votes use the persisted shadow
+    signal. It never changes live decision behavior.
+    """
+    if not _finite(holdout_fraction) or not 0.0 < float(holdout_fraction) < 1.0:
+        raise ValueError("holdout_fraction must be greater than 0 and less than 1")
+
+    accepted = []
+    rejected = 0
+    for raw in rows:
+        normalised = _normalise_row(raw)
+        if normalised is None:
+            rejected += 1
+            continue
+        item = dict(normalised)
+        payload = raw.get("payload")
+        if isinstance(payload, str):
+            try:
+                import json
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                payload = None
+        item["payload"] = payload if isinstance(payload, dict) else {}
+        accepted.append(item)
+
+    outcomes: dict[str, set[str]] = defaultdict(set)
+    for row in accepted:
+        outcomes[row["contract_ticker"]].add(row["actual_outcome"])
+    conflicted = {ticker for ticker, values in outcomes.items() if len(values) != 1}
+    rejected += sum(1 for row in accepted if row["contract_ticker"] in conflicted)
+    accepted = [row for row in accepted if row["contract_ticker"] not in conflicted]
+
+    by_contract: dict[str, list[dict]] = defaultdict(list)
+    for row in accepted:
+        by_contract[row["contract_ticker"]].append(row)
+    ordered = sorted(
+        by_contract,
+        key=lambda ticker: (min(r["epoch_ts"] for r in by_contract[ticker]), ticker),
+    )
+    if len(ordered) >= 2:
+        holdout_count = max(1, math.ceil(len(ordered) * float(holdout_fraction)))
+        holdout_tickers = set(ordered[-holdout_count:])
+        train_tickers = set(ordered[:-holdout_count])
+        split_status = "CHRONOLOGICAL_HOLDOUT_AVAILABLE"
+    else:
+        holdout_tickers = set()
+        train_tickers = set(ordered)
+        split_status = "INSUFFICIENT_CONTRACTS_FOR_HOLDOUT"
+
+    checkpoint_reports = {}
+    for name, (low, high) in CHECKPOINT_WINDOWS.items():
+        target = {"10m": 600.0, "7m": 420.0, "5m": 300.0, "1m": 60.0}[name]
+        selected = []
+        for ticker, contract_rows in by_contract.items():
+            candidates = [r for r in contract_rows if low <= r["seconds_remaining"] <= high]
+            if candidates:
+                selected.append(min(
+                    candidates,
+                    key=lambda r: (abs(r["seconds_remaining"] - target), -r["epoch_ts"]),
+                ))
+        def report_for(subset: list[dict]) -> dict:
+            cohorts = {"CONFLICT": 0, "INSUFFICIENT": 0, "UP_ALIGNED": 0, "DOWN_ALIGNED": 0}
+            for row in subset:
+                _, cohort = _arbitration_signal(row)
+                cohorts[cohort] = cohorts.get(cohort, 0) + 1
+            return {
+                "contracts": len(subset),
+                "baseline": _score_checkpoint_policy(subset, lambda row: row["signal"]),
+                "arbitration": _score_checkpoint_policy(subset, lambda row: _arbitration_signal(row)[0]),
+                "family_cohorts": cohorts,
+            }
+        train = [r for r in selected if r["contract_ticker"] in train_tickers]
+        holdout = [r for r in selected if r["contract_ticker"] in holdout_tickers]
+        checkpoint_reports[name] = {
+            "all": report_for(selected),
+            "train": report_for(train),
+            "holdout": report_for(holdout),
+        }
+
+    return {
+        "evaluation_type": "CHECKPOINT_FAMILY_ARBITRATION_DIAGNOSTIC",
+        "settlement_source": OFFICIAL_SETTLEMENT_SOURCE,
+        "accepted_observations": len(accepted),
+        "rejected_observations": rejected,
+        "independent_contracts": len(ordered),
+        "split_status": split_status,
+        "holdout_contracts": sorted(holdout_tickers),
+        "train_contracts": sorted(train_tickers),
+        "checkpoint_metrics": checkpoint_reports,
+        "policy": {
+            "conflicting_families": "USE_STORED_BASELINE_SIGNAL",
+            "fewer_than_two_directional_families": "WAIT",
+            "unanimous_directional_families": "USE_PERSISTED_SHADOW_SIGNAL",
+            "probability_calibration": "NOT_APPLICABLE_SHADOW_IS_NOT_A_PROBABILITY",
+        },
+        "limitations": [
+            "One nearest-to-target persisted READY observation per contract and checkpoint.",
+            "Only official KALSHI_VERIFIED settlements are accepted.",
+            "Family votes are read from persisted shadow payload; no later evidence is reconstructed.",
+            "This is a diagnostic policy comparison and does not change live decisions.",
+            "Small checkpoint holdouts are descriptive and require broader historical validation.",
         ],
     }
