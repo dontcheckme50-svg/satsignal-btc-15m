@@ -7,12 +7,16 @@ from the snapshot ledger.
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 
 OFFICIAL_TICKER_PREFIX = "KXBTC15M"
 OFFICIAL_SETTLEMENT_SOURCE = "KALSHI_VERIFIED"
+MAX_CONTRACT_CLOCK_SKEW_SECONDS = 1.0
+CONTRACT_TICKER_PATTERN = re.compile(r"^KXBTC15M-(\d{2}[A-Z]{3}\d{2}\d{4})-(\d{2})$")
 CHECKPOINT_WINDOWS = {
     "10m": (540.0, 660.0),
     "7m": (360.0, 480.0),
@@ -26,6 +30,27 @@ def _finite(value: Any) -> bool:
         return math.isfinite(float(value))
     except (TypeError, ValueError, OverflowError):
         return False
+
+
+def _ticker_close_timestamp(ticker: str) -> float | None:
+    """Derive the scheduled UTC close from the official 15-minute ticker.
+
+    Kalshi KXBTC15M tickers encode the UTC opening minute as YYMMMDDHHMM;
+    the contract closes exactly 15 minutes later. Malformed or impossible
+    ticker timestamps are rejected rather than inferred from observation data.
+    """
+    match = CONTRACT_TICKER_PATTERN.fullmatch(str(ticker or ""))
+    if match is None:
+        return None
+    try:
+        opened = datetime.strptime(match.group(1), "%y%b%d%H%M").replace(
+            tzinfo=timezone.utc
+        )
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if opened.minute % 15 != 0 or opened.second != 0:
+        return None
+    return (opened + timedelta(minutes=15)).timestamp()
 
 
 def _normalise_row(row: dict) -> dict | None:
@@ -56,10 +81,24 @@ def _normalise_row(row: dict) -> dict | None:
     epoch = float(row["epoch_ts"])
     remaining = float(row["seconds_remaining"])
     strike = float(row["strike_price"])
+    # Production rows derive close time from the canonical ticker. Explicit
+    # close timestamps support deterministic fixtures and face the same guard.
+    explicit_close = row.get("contract_close_ts")
+    close_ts = (
+        float(explicit_close)
+        if explicit_close is not None and _finite(explicit_close)
+        else _ticker_close_timestamp(ticker)
+    )
+    if close_ts is None or not _finite(close_ts):
+        return None
     brti = float(row["brti_price"])
     up = float(row["up_probability"])
     down = float(row["down_probability"])
-    if epoch <= 0 or remaining < 0 or strike <= 0 or brti <= 0:
+    if (
+        epoch <= 0 or remaining < 0 or remaining > 900.0
+        or strike <= 0 or brti <= 0 or close_ts <= epoch
+        or abs((epoch + remaining) - close_ts) > MAX_CONTRACT_CLOCK_SKEW_SECONDS
+    ):
         return None
     if not (0.0 <= up <= 1.0 and 0.0 <= down <= 1.0
             and abs(up + down - 1.0) <= 0.002):
@@ -68,6 +107,7 @@ def _normalise_row(row: dict) -> dict | None:
         "contract_ticker": ticker,
         "epoch_ts": epoch,
         "seconds_remaining": remaining,
+        "contract_close_ts": close_ts,
         "strike_price": strike,
         "brti_price": brti,
         "up_probability": up,
