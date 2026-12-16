@@ -102,6 +102,7 @@ def test_database_round_trip_and_scoreboard(tmp_path):
         confidence=70.0,
         up_prob=0.70,
         down_prob=0.30,
+        pre_calibration_up_prob=0.64,
         regime=MarketRegime.STABLE,
     )
     ledger.record_prediction(rec)
@@ -109,6 +110,12 @@ def test_database_round_trip_and_scoreboard(tmp_path):
     assert len(ledger.get_recent_predictions()) == 1
     assert saved.timestamp_iso == rec.timestamp_iso
     assert saved.epoch_ts == rec.epoch_ts
+    with ledger._connection() as conn:
+        stored_raw = conn.execute(
+            "SELECT pre_calibration_up_prob FROM predictions WHERE contract_ticker = ?",
+            (rec.contract_ticker,),
+        ).fetchone()["pre_calibration_up_prob"]
+    assert stored_raw == pytest.approx(0.64)
     assert abs(saved.epoch_ts - datetime.strptime(
         saved.timestamp_iso, "%Y-%m-%d %H:%M:%S UTC"
     ).replace(tzinfo=timezone.utc).timestamp()) < 1.0
@@ -613,6 +620,18 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
 
     assert final.up_probability == expected_probability
     assert final.directional_signal == expected_direction
+    assert final.pre_calibration_up_probability == expected_probability
+    assert final.pre_calibration_down_probability == round(1.0 - expected_probability, 4)
+
+    calibrated = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0,
+         "calibration_slope": 1.4, "calibration_intercept": 0.25},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+    assert calibrated.pre_calibration_up_probability == expected_probability
+    assert calibrated.up_probability != calibrated.pre_calibration_up_probability
     assert final_with_structure.up_probability == final.up_probability
     assert final_with_structure.directional_signal == expected_direction
     assert final_with_market.up_probability == final.up_probability

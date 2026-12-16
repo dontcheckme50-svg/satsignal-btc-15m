@@ -1497,6 +1497,7 @@ class PredictorOrchestrator:
                     confidence=final.confidence if lock_signal != Signal.WAIT else 0.0,
                     up_prob=final.up_probability if lock_signal != Signal.WAIT else 0.5,
                     down_prob=final.down_probability if lock_signal != Signal.WAIT else 0.5,
+                    pre_calibration_up_prob=final.pre_calibration_up_probability,
                     regime=regime.regime,
                     brti_cohort=brti_cohort,
                     brti_side_at_lock=brti_side_at_lock,

@@ -1272,6 +1272,7 @@ class ForecastEngine:
         calibration_samples = 0
         model_signal = Signal.WAIT
         up = down = 0.5
+        pre_calibration_up = 0.5
         confidence = 50.0
         rationale = "WAIT: Engine F has no valid market evidence."
 
@@ -1317,6 +1318,7 @@ class ForecastEngine:
             probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
+            pre_calibration_up = up
 
             # Calibration is trained on official-BRTI forecast locks only.
             # Old Engine F calibration was fitted before this structure-aware
@@ -1381,6 +1383,7 @@ class ForecastEngine:
             # pretend another price feed is the official benchmark.
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 160.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
+            pre_calibration_up = up
             rationale_prefix = (
                 "Engine F tape-only research vote (NOT ACTIONABLE: official BRTI unavailable)"
                 if not brti_feed_valid else
@@ -1405,6 +1408,7 @@ class ForecastEngine:
                 )
         else:
             up = down = 0.5
+            pre_calibration_up = 0.5
             confidence = 50.0
             model_signal = Signal.WAIT
 
@@ -1427,6 +1431,7 @@ class ForecastEngine:
             confidence=confidence,
             up_probability=up,
             down_probability=down,
+            pre_calibration_up_probability=pre_calibration_up,
             rationale=rationale,
             calibration_samples=calibration_samples,
         )
@@ -1456,6 +1461,7 @@ class FinalDecisionEngine:
         )
         if z_terminal is None:
             up_prob = down_prob = 0.5
+            pre_calibration_up_prob = 0.5
         else:
             # Probability is based on official-BRTI strike odds plus bounded
             # evidence/absorption drift. Structure Hold is a fast control
@@ -1495,6 +1501,7 @@ class FinalDecisionEngine:
             raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
             shrink = min(0.70, weakness.weakness_score / 130.0)
             up_prob = round(0.5 + (raw_up_prob - 0.5) * (1.0 - shrink), 4)
+            pre_calibration_up_prob = up_prob
 
             calibration_slope = float(np.clip(weights.get("calibration_slope", 1.0), 0.25, 2.5))
             calibration_intercept = float(np.clip(weights.get("calibration_intercept", 0.0), -1.0, 1.0))
@@ -1690,6 +1697,8 @@ class FinalDecisionEngine:
             # official-BRTI model that actually qualified this override.
             up_prob = round(float(forecast.up_probability) / forecast_probability_total, 4)
             down_prob = round(1.0 - up_prob, 4)
+            if forecast.pre_calibration_up_probability is not None:
+                pre_calibration_up_prob = float(forecast.pre_calibration_up_probability)
         decision_signal = ev.signal if core_agrees else (
             benchmark_signal if benchmark_override else
             structure_signal if structure_override else Signal.WAIT
@@ -1911,6 +1920,8 @@ class FinalDecisionEngine:
         return FinalDecisionReport(
             signal=final_sig,
             directional_signal=directional_sig,
+            pre_calibration_up_probability=pre_calibration_up_prob,
+            pre_calibration_down_probability=round(1.0 - pre_calibration_up_prob, 4),
             confidence=confidence,
             up_probability=up_prob,
             down_probability=down_prob,

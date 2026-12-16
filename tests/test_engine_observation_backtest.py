@@ -24,7 +24,8 @@ def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP
             },
             "evidence": {"signal": "UP"},
             "early": {"signal": "UP", "up_prob": 0.75},
-            "final": {"signal": final_signal, "up_probability": final_up},
+            "final": {"signal": final_signal, "up_probability": final_up,
+                      "pre_calibration_up_probability": 0.67},
             # Forecast display signal may be overwritten by Engine E.
             "forecast": {"signal": "UP", "model_signal": forecast_model,
                          "up_probability": forecast_up},
@@ -602,3 +603,34 @@ def test_official_brti_radar_milestone_requires_persisted_freshness_gate():
 
     assert contract["first_official_brti_radar_ready"]["seconds_remaining"] == 400.0
     assert diagnostics["milestones"]["first_official_brti_radar_ready"]["contracts"] == 1
+
+
+
+def test_calibration_reports_snapshot_and_contract_balanced_bins_separately():
+    # Contract A has three snapshots; contract B has one. Contract-balanced
+    # diagnostics must give each contract one contribution, not four snapshots.
+    rows = [
+        _observation("KXBTC15M-A", 100.0, 1000.0, 900.0,
+                     outcome="UP", final_signal="WAIT", final_up=0.60),
+        _observation("KXBTC15M-A", 200.0, 1000.0, 800.0,
+                     outcome="UP", final_signal="WAIT", final_up=0.60),
+        _observation("KXBTC15M-A", 300.0, 1000.0, 700.0,
+                     outcome="UP", final_signal="WAIT", final_up=0.60),
+        _observation("KXBTC15M-B", 1100.0, 2000.0, 900.0,
+                     outcome="DOWN", final_signal="WAIT", final_up=0.20),
+    ]
+    report = evaluate_engine_observations(rows, holdout_fraction=0.5)
+    train = report["models"]["train"]["final"]
+
+    assert train["probability_observations"] == 3
+    assert train["contract_balanced_probability_contracts"] == 1
+    assert sum(bucket["count"] for bucket in train["calibration_bins"]) == 3
+    assert sum(bucket["contracts"] for bucket in train["contract_balanced_calibration_bins"]) == 1
+    assert train["contract_balanced_calibration_bins"][3]["contracts"] == 1
+
+
+def test_final_pre_calibration_probability_is_exposed_as_a_separate_snapshot():
+    from app.engine_observation_backtest import _model_snapshot
+    row = _observation("KXBTC15M-RAW-PROB", 400.0, 1000.0, 600.0)
+    snapshot = _model_snapshot(row, "final_pre_calibration")
+    assert snapshot == {"signal": "UP", "up_probability": 0.67}
