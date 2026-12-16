@@ -704,12 +704,16 @@ class MultiExchangeReference:
                     await ws.send(json.dumps(subscribe_trades))
                     book_subscribed = False
                     book_subscription_confirmed_at = None
+                    # Keep exact exchange decimals for checksum reconstruction.
+                    raw_bids = {}
+                    raw_asks = {}
                     loop = asyncio.get_running_loop()
                     while self._running:
                         raw = await asyncio.wait_for(ws.recv(), timeout=8.0)
                         if raw is None:
                             raise RuntimeError("WebSocket closed cleanly; reconnecting")
-                        msg = json.loads(raw)
+                        # Kraken CRC32 depends on original JSON decimal scale and trailing zeroes.
+                        msg = json.loads(raw, parse_float=Decimal, parse_int=Decimal)
                         now = time.time()
                         self.kraken.update_state(last_message_ts=now)
                         if msg.get("method") == "subscribe":
@@ -735,58 +739,31 @@ class MultiExchangeReference:
                         if not isinstance(data_rows, list):
                             continue
                         if channel == "book":
+                            is_snapshot = msg.get("type") == "snapshot"
+                            if msg.get("type") not in ("snapshot", "update"):
+                                raise RuntimeError("Kraken sent an unsupported book message type")
+                            if not is_snapshot and not self.kraken.book_snapshot_ready:
+                                raise RuntimeError("Kraken sent a book update before a checksum-verified snapshot")
                             for row in data_rows:
                                 if not isinstance(row, dict) or row.get("symbol") != "BTC/USD":
                                     continue
-                                is_snapshot = msg.get("type") == "snapshot"
-                                current_bids, current_asks, _snapshot_ready = self.kraken.copy_book()
-                                bids = {} if is_snapshot else current_bids
-                                asks = {} if is_snapshot else current_asks
-                                valid_updates = 0
-                                for side_key, target in (("bids", bids), ("asks", asks)):
-                                    for level in row.get(side_key, []):
-                                        if not isinstance(level, dict):
-                                            continue
-                                        try:
-                                            price, qty = float(level["price"]), float(level["qty"])
-                                        except (KeyError, TypeError, ValueError, OverflowError):
-                                            continue
-                                        if not math.isfinite(price) or price <= 0 or not math.isfinite(qty):
-                                            continue
-                                        if is_snapshot:
-                                            if qty > 0:
-                                                target[price] = qty
-                                                valid_updates += 1
-                                        elif qty <= 0:
-                                            if target.pop(price, None) is not None:
-                                                valid_updates += 1
-                                        else:
-                                            target[price] = qty
-                                            valid_updates += 1
-                                if is_snapshot:
-                                    if book_subscribed and bids and asks and max(bids) < min(asks):
-                                        event_ts = self.kraken.parse_exchange_timestamp(row.get("timestamp"))
-                                        self.kraken.update_book(
-                                            bids, asks, now, health_ts=now,
-                                            event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
-                                        )
-                                    else:
-                                        detail = "Kraken returned an invalid/crossed BTC/USD book snapshot"
-                                        self.kraken.clear_book(error=detail, connected=False)
-                                        raise RuntimeError(detail)
-                                elif valid_updates and self.kraken.book_snapshot_ready:
-                                    current_bids = [p for p, q in bids.items() if q > 0]
-                                    current_asks = [p for p, q in asks.items() if q > 0]
-                                    if current_bids and current_asks and max(current_bids) < min(current_asks):
-                                        event_ts = self.kraken.parse_exchange_timestamp(row.get("timestamp"))
-                                        self.kraken.update_book(
-                                            bids, asks, now, health_ts=now,
-                                            event_ts=event_ts, event_source="KRAKEN_BOOK_TIMESTAMP",
-                                        )
-                                    else:
-                                        detail = "Kraken book update produced an invalid/crossed book"
-                                        self.kraken.clear_book(error=detail, connected=False)
-                                        raise RuntimeError(detail)
+                                try:
+                                    next_bids, next_asks = self._kraken_apply_book_row(
+                                        raw_bids, raw_asks, row, is_snapshot=is_snapshot, depth=10,
+                                    )
+                                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                                    detail = f"Kraken BTC/USD book integrity failure: {exc}"
+                                    self.kraken.clear_book(error=detail, connected=False)
+                                    raise RuntimeError(detail) from exc
+                                # Commit only after the exchange checksum validates.
+                                raw_bids, raw_asks = next_bids, next_asks
+                                event_ts = self.kraken.parse_exchange_timestamp(row.get("timestamp"))
+                                self.kraken.update_book(
+                                    {float(price): float(qty) for price, qty in raw_bids.items()},
+                                    {float(price): float(qty) for price, qty in raw_asks.items()},
+                                    now, health_ts=now, event_ts=event_ts,
+                                    event_source="KRAKEN_BOOK_TIMESTAMP",
+                                )
                         elif channel == "trade":
                             for trade in data_rows:
                                 if not isinstance(trade, dict):
