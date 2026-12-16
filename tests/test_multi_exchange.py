@@ -470,6 +470,8 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
     snapshot_bids = {Decimal("90000.0"): Decimal("2.0")}
     snapshot_asks = {Decimal("90010.0"): Decimal("3.0")}
     snapshot_checksum = MultiExchangeReference._kraken_book_checksum(snapshot_bids, snapshot_asks)
+    updated_bids = {Decimal("90000.0"): Decimal("4.0")}
+    update_checksum = MultiExchangeReference._kraken_book_checksum(updated_bids, snapshot_asks)
     messages = [
         {
             "method": "subscribe",
@@ -492,6 +494,17 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
                 "bids": [{"price": 90000.0, "qty": 2.0}],
                 "asks": [{"price": 90010.0, "qty": 3.0}],
                 "checksum": snapshot_checksum,
+            }],
+        },
+        {
+            "channel": "book",
+            "type": "update",
+            "data": [{
+                "symbol": "BTC/USD",
+                "timestamp": datetime.fromtimestamp(time.time() - 0.18, tz=timezone.utc).isoformat(),
+                "bids": [{"price": 90000.0, "qty": 4.0}],
+                "asks": [],
+                "checksum": update_checksum,
             }],
         },
         {
@@ -531,6 +544,7 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
     assert snap["status"] == "LIVE"
     assert snap["freshness_source"] == "HEARTBEAT"
     assert snap["mid"] == 90005.0
+    assert snap["bid_depth"] == 360000.0
     assert snap["last_book_event_source"] == "KRAKEN_BOOK_TIMESTAMP"
     assert 0 <= snap["last_book_event_age_seconds"] < 2
     assert snap["last_exchange_event_source"] == "KRAKEN_TRADE_TIMESTAMP"
