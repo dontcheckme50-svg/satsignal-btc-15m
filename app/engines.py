@@ -1005,17 +1005,50 @@ class RadarLeadershipEngine:
             else 0.0
         )
 
+        # Group correlated measurements into three diagnostic families. Pressure and
+        # delta share the trade tape; momentum and structure share price history.
+        # These family views explain the existing composite without adding votes.
         aggressor_score = 0.40 * signed_pressure + 0.60 * signed_delta
-        control_score = (
-            0.20 * signed_pressure
-            + 0.20 * signed_delta
-            + 0.30 * signed_momentum
-            + 0.15 * structure
-            + 0.15 * signed_book
-        ) * 100.0
+        aggressive_family_score = (0.20 * signed_pressure + 0.20 * signed_delta) / 0.40
+        price_response_family_score = (0.30 * signed_momentum + 0.15 * structure) / 0.45
+        passive_liquidity_family_score = signed_book
+        family_specs = {
+            "aggressive_flow": {
+                "score": aggressive_family_score,
+                "weight": 0.40,
+                "components": ["buy_sell_pressure", "trade_delta_60s"],
+            },
+            "price_response": {
+                "score": price_response_family_score,
+                "weight": 0.45,
+                "components": ["momentum_score", "price_structure"],
+            },
+            "passive_liquidity": {
+                "score": passive_liquidity_family_score,
+                "weight": 0.15,
+                "components": ["orderbook_imbalance"],
+            },
+        }
+        evidence_families = {}
+        for family_name, spec in family_specs.items():
+            family_score = float(np.clip(spec["score"], -1.0, 1.0))
+            evidence_families[family_name] = {
+                "score": round(family_score, 4),
+                "weight": spec["weight"],
+                "contribution": round(family_score * spec["weight"] * 100.0, 2),
+                "signal": direction_from_score(family_score, 0.08).value,
+                "components": spec["components"],
+                "status": "READY",
+            }
+        # Preserve the existing composite exactly; family diagnostics are a
+        # decomposition of its base score, not a replacement calculation.
+        control_score = sum(
+            item["contribution"] for item in evidence_families.values()
+        )
 
         absorption_state = "NONE"
         reversal_confirmed = False
+        absorption_adjustment = 0.0
         if absorption.status == "READY" and absorption.absorption_detected:
             absorption_state = absorption.classification
             reversal_confirmed = bool(
@@ -1027,13 +1060,14 @@ class RadarLeadershipEngine:
                 * absorption.trade_sample_quality, 0.0, 1.0
             ))
             if absorption.directional_bias == Signal.DOWN:
-                control_score -= 25.0 * absorption_weight
+                absorption_adjustment -= 25.0 * absorption_weight
                 if reversal_confirmed:
-                    control_score -= 15.0 * absorption_weight
+                    absorption_adjustment -= 15.0 * absorption_weight
             elif absorption.directional_bias == Signal.UP:
-                control_score += 25.0 * absorption_weight
+                absorption_adjustment += 25.0 * absorption_weight
                 if reversal_confirmed:
-                    control_score += 15.0 * absorption_weight
+                    absorption_adjustment += 15.0 * absorption_weight
+            control_score += absorption_adjustment
 
         up_score = float(np.clip(50.0 + control_score / 2.0, 0.0, 100.0))
         down_score = 100.0 - up_score
@@ -1086,6 +1120,8 @@ class RadarLeadershipEngine:
             absorption_state=absorption_state,
             reversal_confirmed=reversal_confirmed,
             evidence_quality=round(quality, 3),
+            evidence_families=evidence_families,
+            absorption_adjustment=round(absorption_adjustment, 2),
             rationale=rationale,
             **market_read,
             **cross_venue_read,
