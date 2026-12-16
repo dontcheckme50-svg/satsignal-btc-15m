@@ -342,3 +342,71 @@ def test_live_radar_holds_stable_control_through_a_single_opposite_tick():
     )
     assert one_tick.control_margin >= 0.0
     assert one_tick.raw_control_margin < 0.0
+
+
+def test_control_report_groups_correlated_inputs_into_three_evidence_families():
+    report = RadarLeadershipEngine().analyze(
+        _evidence(),
+        AbsorptionReversalReport(status="READY", classification="FLOW_ALIGNED"),
+        _contract(),
+    )
+
+    families = report.evidence_families
+    assert set(families) == {
+        "aggressive_flow",
+        "price_response",
+        "passive_liquidity",
+    }
+    assert families["aggressive_flow"]["components"] == [
+        "buy_sell_pressure",
+        "trade_delta_60s",
+    ]
+    assert families["price_response"]["components"] == [
+        "momentum_score",
+        "price_structure",
+    ]
+    assert families["passive_liquidity"]["components"] == [
+        "orderbook_imbalance",
+    ]
+    assert sum(item["weight"] for item in families.values()) == pytest.approx(1.0)
+    assert sum(item["contribution"] for item in families.values()) == pytest.approx(
+        report.raw_control_margin, abs=0.11
+    )
+    assert report.absorption_adjustment == 0.0
+
+
+def test_absorption_is_reported_as_an_overlay_not_a_fourth_independent_family():
+    report = RadarLeadershipEngine().analyze(
+        _evidence(),
+        _absorption(),
+        _contract(),
+    )
+
+    assert set(report.evidence_families) == {
+        "aggressive_flow",
+        "price_response",
+        "passive_liquidity",
+    }
+    assert report.absorption_adjustment < 0.0
+    assert report.evidence_families["aggressive_flow"]["signal"] == "UP"
+    assert report.effective_control == Signal.WAIT
+
+
+def test_family_breakdown_does_not_change_existing_control_score():
+    evidence = _evidence()
+    report = RadarLeadershipEngine().analyze(
+        evidence,
+        AbsorptionReversalReport(status="READY", classification="FLOW_ALIGNED"),
+        _contract(),
+    )
+
+    expected_base_score = (
+        0.20 * ((evidence.buying_pressure_pct - evidence.selling_pressure_pct) / 100.0)
+        + 0.20 * __import__("math").tanh(
+            evidence.trade_delta_60s / max(0.05, abs(evidence.trade_delta_60s) + 0.05)
+        )
+        + 0.30 * (evidence.momentum_score / 100.0)
+        + 0.15
+        + 0.15 * evidence.orderbook_imbalance
+    ) * 100.0
+    assert report.raw_control_margin == pytest.approx(expected_base_score, abs=0.11)
