@@ -79,6 +79,15 @@ def test_coinbase_subscription_requires_public_level2_batch_matches_and_heartbea
 
     assert reference._coinbase_subscription_confirmed(complete) is True
     assert reference._coinbase_subscription_confirmed(without_heartbeat) is False
+    assert reference._coinbase_subscription_channels(without_heartbeat) == {"level2_batch", "matches"}
+
+    later_heartbeat_ack = {
+        "type": "subscriptions",
+        "channels": [{"name": "heartbeat", "product_ids": ["BTC-USD"]}],
+    }
+    accumulated = reference._coinbase_subscription_channels(without_heartbeat)
+    accumulated.update(reference._coinbase_subscription_channels(later_heartbeat_ack))
+    assert {"level2_batch", "matches", "heartbeat"}.issubset(accumulated)
 
 
 def test_multi_exchange_reference_requires_two_live_venues():

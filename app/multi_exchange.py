@@ -381,20 +381,28 @@ class MultiExchangeReference:
         self._tasks = []
 
     @staticmethod
-    def _coinbase_subscription_confirmed(message: dict) -> bool:
-        """Return true only after Coinbase confirms public level2_batch, matches, and heartbeat for BTC-USD."""
+    def _coinbase_subscription_channels(message: dict) -> set:
+        """Extract BTC-USD channels from one Coinbase subscription acknowledgement."""
         if not isinstance(message, dict) or message.get("type") != "subscriptions":
-            return False
+            return set()
         channels = message.get("channels")
         if not isinstance(channels, list):
-            return False
+            return set()
         confirmed = set()
         for channel in channels:
             product_ids = channel.get("product_ids") if isinstance(channel, dict) else None
             if not isinstance(product_ids, list) or "BTC-USD" not in product_ids:
                 continue
-            confirmed.add(channel.get("name"))
-        return {"level2_batch", "matches", "heartbeat"}.issubset(confirmed)
+            name = channel.get("name")
+            if isinstance(name, str) and name:
+                confirmed.add(name)
+        return confirmed
+
+    @staticmethod
+    def _coinbase_subscription_confirmed(message: dict) -> bool:
+        """Return true only when one acknowledgement confirms all required BTC-USD channels."""
+        required = {"level2_batch", "matches", "heartbeat"}
+        return required.issubset(MultiExchangeReference._coinbase_subscription_channels(message))
 
     @staticmethod
     def _coinbase_aggressor_side(maker_side: str) -> str:
@@ -492,7 +500,10 @@ class MultiExchangeReference:
                         connected=False,
                     )
                     subscription_confirmed_at = None
+                    confirmed_channels = set()
+                    required_channels = {"level2_batch", "matches", "heartbeat"}
                     loop = asyncio.get_running_loop()
+                    subscription_started_at = loop.time()
                     while self._running:
                         raw = await asyncio.wait_for(ws.recv(), timeout=7.0)
                         if raw is None:
@@ -502,10 +513,19 @@ class MultiExchangeReference:
                         self.coinbase.update_state(last_message_ts=now)
                         typ = msg.get("type")
                         if typ == "subscriptions":
-                            if not self._coinbase_subscription_confirmed(msg):
-                                raise RuntimeError("Coinbase subscription confirmation missing BTC-USD level2_batch/matches")
-                            self.coinbase.update_state(connected=True, last_error=None)
-                            subscription_confirmed_at = loop.time()
+                            # Coinbase may acknowledge subscription additions in more than
+                            # one message. Accumulate only explicit BTC-USD confirmations;
+                            # never mark the venue ready on a partial acknowledgement.
+                            confirmed_channels.update(self._coinbase_subscription_channels(msg))
+                            missing_channels = sorted(required_channels - confirmed_channels)
+                            if missing_channels:
+                                self.coinbase.update_state(
+                                    connected=False,
+                                    last_error="Awaiting Coinbase BTC-USD subscription confirmations: " + ", ".join(missing_channels),
+                                )
+                            else:
+                                self.coinbase.update_state(connected=True, last_error=None)
+                                subscription_confirmed_at = loop.time()
                         elif typ == "error":
                             raise RuntimeError(f"Coinbase protocol error: {msg.get('message') or msg}; reason={msg.get('reason') or 'not provided'}")
                         elif typ == "heartbeat" and msg.get("product_id") == "BTC-USD":
@@ -578,6 +598,15 @@ class MultiExchangeReference:
                             aggressor_side = self._coinbase_aggressor_side(msg.get("side"))
                             event_ts = self.coinbase.parse_exchange_timestamp(msg.get("time"))
                             self.coinbase.ingest_trade(now, p, q, aggressor_side, event_ts=event_ts, event_source="COINBASE_MATCH_TIME")
+                        if (
+                            confirmed_channels
+                            and required_channels - confirmed_channels
+                            and loop.time() - subscription_started_at > 8.0
+                        ):
+                            raise RuntimeError(
+                                "Coinbase BTC-USD subscription confirmation incomplete; missing "
+                                + ", ".join(sorted(required_channels - confirmed_channels))
+                            )
                         if (
                             subscription_confirmed_at is not None
                             and not self.coinbase.book_snapshot_ready
