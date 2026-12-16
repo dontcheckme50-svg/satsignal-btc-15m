@@ -1306,6 +1306,8 @@ def test_kraken_book_apply_preserves_decimal_scale_trims_depth_and_checks_update
     updated_asks = dict(asks)
     updated_bids.pop(Decimal("100.00"))
     updated_bids[Decimal("100.50")] = Decimal("0.5000")
+    # Kraken trims to the subscribed depth before computing the checksum.
+    updated_bids = dict(sorted(updated_bids.items(), reverse=True)[:2])
     checksum = MultiExchangeReference._kraken_book_checksum(updated_bids, updated_asks)
     row = {
         "bids": [
