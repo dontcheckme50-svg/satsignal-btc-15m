@@ -620,6 +620,18 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
 
     assert final.up_probability == expected_probability
     assert final.directional_signal == expected_direction
+    assert final.pre_calibration_up_probability == expected_probability
+    assert final.pre_calibration_down_probability == round(1.0 - expected_probability, 4)
+
+    calibrated = FinalDecisionEngine().decide(
+        evidence, weakness, regime, early, contract,
+        {"evidence": 1.0, "early": 1.0,
+         "calibration_slope": 1.4, "calibration_intercept": 0.25},
+        forecast=forecast,
+        inputs_fresh=True,
+    )
+    assert calibrated.pre_calibration_up_probability == expected_probability
+    assert calibrated.up_probability != calibrated.pre_calibration_up_probability
     assert final_with_structure.up_probability == final.up_probability
     assert final_with_structure.directional_signal == expected_direction
     assert final_with_market.up_probability == final.up_probability
