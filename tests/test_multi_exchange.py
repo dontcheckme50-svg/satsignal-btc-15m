@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import datetime, timezone
+from decimal import Decimal
 import pytest
 
 import app.multi_exchange as multi_exchange_module
@@ -466,6 +467,9 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
     reference = MultiExchangeReference()
     reference._running = True
     now = time.time()
+    snapshot_bids = {Decimal("90000.0"): Decimal("2.0")}
+    snapshot_asks = {Decimal("90010.0"): Decimal("3.0")}
+    snapshot_checksum = MultiExchangeReference._kraken_book_checksum(snapshot_bids, snapshot_asks)
     messages = [
         {
             "method": "subscribe",
@@ -487,6 +491,7 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
                 "timestamp": datetime.fromtimestamp(time.time() - 0.20, tz=timezone.utc).isoformat(),
                 "bids": [{"price": 90000.0, "qty": 2.0}],
                 "asks": [{"price": 90010.0, "qty": 3.0}],
+                "checksum": snapshot_checksum,
             }],
         },
         {
@@ -1250,3 +1255,67 @@ def test_venue_reliability_diagnostics_are_observational_and_exclude_usdt_from_r
     assert snapshot["status"] == "LIVE"
     assert snapshot["included_venues"] == ["COINBASE", "KRAKEN"]
     assert snapshot["reference_price"] is not None
+
+
+def test_kraken_checksum_matches_official_decimal_precision_example():
+    bids = {
+        Decimal("45283.5"): Decimal("0.10000000"),
+        Decimal("45283.4"): Decimal("1.54582015"),
+        Decimal("45282.1"): Decimal("0.10000000"),
+        Decimal("45281.0"): Decimal("0.10000000"),
+        Decimal("45280.3"): Decimal("1.54592586"),
+        Decimal("45279.0"): Decimal("0.07990000"),
+        Decimal("45277.6"): Decimal("0.03310103"),
+        Decimal("45277.5"): Decimal("0.30000000"),
+        Decimal("45277.3"): Decimal("1.54602737"),
+        Decimal("45276.6"): Decimal("0.15445238"),
+    }
+    asks = {
+        Decimal("45285.2"): Decimal("0.00100000"),
+        Decimal("45286.4"): Decimal("1.54571953"),
+        Decimal("45286.6"): Decimal("1.54571109"),
+        Decimal("45289.6"): Decimal("1.54560911"),
+        Decimal("45290.2"): Decimal("0.15890660"),
+        Decimal("45291.8"): Decimal("1.54553491"),
+        Decimal("45294.7"): Decimal("0.04454749"),
+        Decimal("45296.1"): Decimal("0.35380000"),
+        Decimal("45297.5"): Decimal("0.09945542"),
+        Decimal("45299.5"): Decimal("0.18772827"),
+    }
+    assert MultiExchangeReference._kraken_book_checksum(bids, asks) == 3310070434
+
+
+def test_kraken_book_apply_preserves_decimal_scale_trims_depth_and_checks_update():
+    bids = {Decimal("100.00"): Decimal("1.0000"), Decimal("99.00"): Decimal("2.0000")}
+    asks = {Decimal("101.00"): Decimal("1.0000"), Decimal("102.00"): Decimal("2.0000")}
+    updated_bids = {Decimal("100.00"): Decimal("1.0000"), Decimal("99.00"): Decimal("2.0000"), Decimal("98.00"): Decimal("3.0000")}
+    updated_asks = dict(asks)
+    updated_bids.pop(Decimal("100.00"))
+    updated_bids[Decimal("100.50")] = Decimal("0.5000")
+    checksum = MultiExchangeReference._kraken_book_checksum(updated_bids, updated_asks)
+    row = {
+        "bids": [
+            {"price": Decimal("100.50"), "qty": Decimal("0.5000")},
+            {"price": Decimal("100.00"), "qty": Decimal("0")},
+        ],
+        "asks": [],
+        "checksum": Decimal(checksum),
+    }
+    actual_bids, actual_asks = MultiExchangeReference._kraken_apply_book_row(
+        bids, asks, row, is_snapshot=False, depth=2,
+    )
+    assert actual_bids == {Decimal("100.50"): Decimal("0.5000"), Decimal("99.00"): Decimal("2.0000")}
+    assert actual_asks == asks
+
+
+def test_kraken_book_apply_rejects_missing_or_mismatched_checksum():
+    row = {
+        "bids": [{"price": Decimal("100.0"), "qty": Decimal("1.0")}],
+        "asks": [{"price": Decimal("101.0"), "qty": Decimal("1.0")}],
+        "checksum": Decimal(123),
+    }
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        MultiExchangeReference._kraken_apply_book_row({}, {}, row, is_snapshot=True)
+    row.pop("checksum")
+    with pytest.raises(ValueError, match="missing a valid uint32 checksum"):
+        MultiExchangeReference._kraken_apply_book_row({}, {}, row, is_snapshot=True)
