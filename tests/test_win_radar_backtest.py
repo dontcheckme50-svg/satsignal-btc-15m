@@ -180,3 +180,73 @@ def test_shadow_evaluation_accepts_generator_input_and_excludes_proxy_rows():
     report = evaluate_settlement_win_radar_shadow(iter(rows))
     assert report["comparison_cohort_observations"] == 1
     assert report["all_same_cohort"]["shadow"]["directional_calls"] == 1
+
+
+
+def test_checkpoint_arbitration_uses_baseline_on_conflict_and_waits_when_insufficient():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_arbitration
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600, outcome="UP", baseline_signal="UP", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-B", 200, 600, outcome="DOWN", baseline_signal="UP", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-C", 300, 600, outcome="UP", baseline_signal="DOWN", shadow_signal="UP"),
+        _shadow_row("KXBTC15M-D", 400, 600, outcome="DOWN", baseline_signal="DOWN", shadow_signal="DOWN"),
+    ]
+    rows[0]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "UP", "family_kalshi_market": "DOWN"
+    }
+    rows[1]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "DOWN", "family_kalshi_market": "UP"
+    }
+    rows[2]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "UP", "family_kalshi_market": "UP"
+    }
+    rows[3]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "DOWN"
+    }
+
+    report = evaluate_settlement_win_radar_arbitration(rows, holdout_fraction=0.25)
+    checkpoint = report["checkpoint_metrics"]["10m"]["all"]
+    assert checkpoint["contracts"] == 4
+    assert checkpoint["family_cohorts"]["CONFLICT"] == 2
+    assert checkpoint["family_cohorts"]["UP_ALIGNED"] == 1
+    assert checkpoint["family_cohorts"]["INSUFFICIENT"] == 1
+    assert checkpoint["arbitration"]["directional_calls"] == 3
+    assert checkpoint["arbitration"]["waits"] == 1
+    assert report["holdout_contracts"] == ["KXBTC15M-D"]
+
+
+def test_checkpoint_arbitration_selects_nearest_observation_per_contract_and_adds_7m():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_arbitration
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600, outcome="UP"),
+        _shadow_row("KXBTC15M-A", 110, 570, outcome="UP"),
+        _shadow_row("KXBTC15M-B", 200, 420, outcome="DOWN", baseline_signal="DOWN", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-C", 300, 300, outcome="UP"),
+        _shadow_row("KXBTC15M-D", 400, 60, outcome="DOWN", baseline_signal="DOWN", shadow_signal="DOWN"),
+    ]
+    for row in rows:
+        row["payload"]["intelligence_shadow"]["component_votes"] = {
+            "family_official_brti": row["payload"]["intelligence_shadow"]["signal"],
+            "family_kalshi_market": row["payload"]["intelligence_shadow"]["signal"],
+        }
+
+    report = evaluate_settlement_win_radar_arbitration(rows, holdout_fraction=0.25)
+    assert report["checkpoint_metrics"]["10m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["7m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["5m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["1m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["10m"]["all"]["baseline"]["contracts"] == 1
+
+
+def test_checkpoint_arbitration_rejects_proxy_settlements():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_arbitration
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600),
+        _shadow_row("KXBTC15M-PROXY", 200, 600, source="SPOT_CLOSE_PROXY"),
+    ]
+    report = evaluate_settlement_win_radar_arbitration(rows)
+    assert report["accepted_observations"] == 1
+    assert report["rejected_observations"] == 1
