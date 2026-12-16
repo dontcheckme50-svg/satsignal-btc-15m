@@ -176,27 +176,6 @@ class VenueBook:
             return None
         return parsed
 
-    @staticmethod
-    def _bitstamp_book_event_timestamp(payload: dict, *, now: Optional[float] = None, max_age: float = 5.0) -> float:
-        """Require a fresh exchange timestamp for a Bitstamp REST book snapshot."""
-        if not isinstance(payload, dict) or not math.isfinite(max_age) or max_age <= 0:
-            raise ValueError("Malformed Bitstamp book timestamp input")
-        now = time.time() if now is None else float(now)
-        event_ts = None
-        microtimestamp = payload.get("microtimestamp")
-        if microtimestamp is not None:
-            event_ts = VenueBook.parse_exchange_timestamp(microtimestamp, numeric_unit="microseconds")
-        if event_ts is None:
-            event_ts = VenueBook.parse_exchange_timestamp(payload.get("timestamp"))
-        if event_ts is None:
-            raise ValueError("Bitstamp order book is missing a valid exchange timestamp")
-        age = now - event_ts
-        if age < -0.5:
-            raise ValueError("Bitstamp order book timestamp is in the future")
-        if age > max_age:
-            raise ValueError(f"Bitstamp order book snapshot is stale ({age:.3f}s old)")
-        return event_ts
-
     def ingest_trade(
         self, ts: float, price: float, qty: float, side: str,
         *, event_ts: Optional[float] = None, event_source: Optional[str] = None,
@@ -398,6 +377,27 @@ class VenueBook:
 
 class MultiExchangeReference:
     """Read-only shadow reference from independent public USD venues."""
+
+    @staticmethod
+    def _bitstamp_book_event_timestamp(payload: dict, *, now: Optional[float] = None, max_age: float = 5.0) -> float:
+        """Require a fresh exchange timestamp for a Bitstamp REST book snapshot."""
+        if not isinstance(payload, dict) or not math.isfinite(max_age) or max_age <= 0:
+            raise ValueError("Malformed Bitstamp book timestamp input")
+        now = time.time() if now is None else float(now)
+        event_ts = None
+        microtimestamp = payload.get("microtimestamp")
+        if microtimestamp is not None:
+            event_ts = VenueBook.parse_exchange_timestamp(microtimestamp, numeric_unit="microseconds")
+        if event_ts is None:
+            event_ts = VenueBook.parse_exchange_timestamp(payload.get("timestamp"))
+        if event_ts is None:
+            raise ValueError("Bitstamp order book is missing a valid exchange timestamp")
+        age = now - event_ts
+        if age < -0.5:
+            raise ValueError("Bitstamp order book timestamp is in the future")
+        if age > max_age:
+            raise ValueError(f"Bitstamp order book snapshot is stale ({age:.3f}s old)")
+        return event_ts
 
     def __init__(self):
         self.coinbase = VenueBook("COINBASE", "USD")
