@@ -489,6 +489,38 @@ def _score_checkpoint_policy(rows: list[dict], signal_getter) -> dict:
         "directional_accuracy_pct": round(sum(correct) / len(correct) * 100.0, 2) if correct else None,
     }
 
+def _score_common_directional_calls(rows: list[dict], baseline_getter, arbitration_getter) -> dict:
+    """Compare accuracy only where both policies make a directional call."""
+    paired = [
+        (baseline_getter(row), arbitration_getter(row), row["actual_outcome"])
+        for row in rows
+    ]
+    paired = [
+        item for item in paired
+        if item[0] in ("UP", "DOWN") and item[1] in ("UP", "DOWN")
+    ]
+    if not paired:
+        return {
+            "common_directional_calls": 0,
+            "baseline_accuracy_pct": None,
+            "arbitration_accuracy_pct": None,
+            "accuracy_delta_percentage_points": None,
+            "baseline_correct": 0,
+            "arbitration_correct": 0,
+        }
+    baseline_correct = sum(int(baseline == outcome) for baseline, _, outcome in paired)
+    arbitration_correct = sum(int(arbitration == outcome) for _, arbitration, outcome in paired)
+    baseline_accuracy = baseline_correct / len(paired) * 100.0
+    arbitration_accuracy = arbitration_correct / len(paired) * 100.0
+    return {
+        "common_directional_calls": len(paired),
+        "baseline_accuracy_pct": round(baseline_accuracy, 2),
+        "arbitration_accuracy_pct": round(arbitration_accuracy, 2),
+        "accuracy_delta_percentage_points": round(arbitration_accuracy - baseline_accuracy, 2),
+        "baseline_correct": baseline_correct,
+        "arbitration_correct": arbitration_correct,
+    }
+
 
 def evaluate_settlement_win_radar_arbitration(
     rows: Iterable[dict], holdout_fraction: float = 0.20
@@ -561,10 +593,15 @@ def evaluate_settlement_win_radar_arbitration(
             for row in subset:
                 _, cohort = _arbitration_signal(row)
                 cohorts[cohort] = cohorts.get(cohort, 0) + 1
+            baseline_getter = lambda row: row["signal"]
+            arbitration_getter = lambda row: _arbitration_signal(row)[0]
             return {
                 "contracts": len(subset),
-                "baseline": _score_checkpoint_policy(subset, lambda row: row["signal"]),
-                "arbitration": _score_checkpoint_policy(subset, lambda row: _arbitration_signal(row)[0]),
+                "baseline": _score_checkpoint_policy(subset, baseline_getter),
+                "arbitration": _score_checkpoint_policy(subset, arbitration_getter),
+                "common_directional_comparison": _score_common_directional_calls(
+                    subset, baseline_getter, arbitration_getter
+                ),
                 "family_cohorts": cohorts,
             }
         train = [r for r in selected if r["contract_ticker"] in train_tickers]
