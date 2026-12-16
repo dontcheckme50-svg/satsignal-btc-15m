@@ -724,6 +724,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="rationale" id="radar-why-summary">Waiting for fresh evidence. A developing leader is not confirmed control.</div>
       <div class="kv"><span>Control margin / sample quality</span><span id="radar-control-quality">--</span></div>
       <div class="rationale" id="radar-control-rationale">Waiting for verified trade flow and price response.</div>
+      <div class="divider"></div>
+      <h4>Market Control — Evidence Families</h4>
+      <div class="rationale">Each row groups correlated inputs into one evidence family. These are diagnostic readings, not independent probabilities or extra votes. Absorption is shown separately as an adjustment.</div>
+      <div id="radar-family-breakdown">
+        <div class="kv"><span>Aggressive flow</span><span>WAITING FOR DATA</span></div>
+        <div class="kv"><span>Price response</span><span>WAITING FOR DATA</span></div>
+        <div class="kv"><span>Passive liquidity</span><span>WAITING FOR DATA</span></div>
+      </div>
+      <div class="kv"><span>Absorption adjustment (separate)</span><span id="radar-absorption-adjustment">--</span></div>
+      <div class="kv"><span>Control persistence state</span><span id="radar-control-persistence-summary">--</span></div>
     </div>
   </div>
   <div class="grid">
@@ -1238,6 +1248,49 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       + (crossSources ? " · " + crossSources : "");
     document.getElementById("radar-control-rationale").textContent =
       leadership.rationale || "Waiting for early trade/price evidence; confirmed control remains separate.";
+    // Diagnostic-only evidence-family display. Never feeds a signal or decision.
+    const familyLabels = {
+      aggressive_flow: "Aggressive flow",
+      price_response: "Price response",
+      passive_liquidity: "Passive liquidity"
+    };
+    const familyContainer = document.getElementById("radar-family-breakdown");
+    const familyNumberIsFinite = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
+    const families = leadership.evidence_families && typeof leadership.evidence_families === "object"
+      ? leadership.evidence_families : {};
+    const familyRows = Object.entries(familyLabels).map(([key, label]) => {
+      const family = families[key];
+      if (!family || family.status !== "READY" || !familyNumberIsFinite(family.score)) {
+        return {label, value:"UNAVAILABLE — insufficient evidence", signal:"WAIT"};
+      }
+      const score = Number(family.score);
+      const signal = family.signal || (score > 0 ? "UP" : score < 0 ? "DOWN" : "WAIT");
+      const contribution = familyNumberIsFinite(family.contribution)
+        ? (Number(family.contribution) > 0 ? "+" : "") + Number(family.contribution).toFixed(1) + " pts"
+        : "--";
+      const components = Array.isArray(family.components) ? family.components.join(" + ") : "";
+      return {label, signal, value: signal + " · " + contribution + (components ? " · " + components : "")};
+    });
+    familyContainer.replaceChildren(...familyRows.map(row => {
+      const line = document.createElement("div");
+      line.className = "kv";
+      const label = document.createElement("span");
+      label.textContent = row.label;
+      const value = document.createElement("span");
+      value.textContent = row.value;
+      value.className = row.signal === "UP" || row.signal === "DOWN" ? "badge sig-" + row.signal : "badge sig-WAIT";
+      line.append(label, value);
+      return line;
+    }));
+    const absorptionAdjustment = Number(leadership.absorption_adjustment);
+    document.getElementById("radar-absorption-adjustment").textContent =
+      Number.isFinite(absorptionAdjustment)
+        ? (absorptionAdjustment > 0 ? "+" : "") + absorptionAdjustment.toFixed(1) + " pts"
+        : "--";
+    document.getElementById("radar-control-persistence-summary").textContent =
+      (leadership.control_stability_state || "WAIT_MARGIN_OR_CONFLICT").replaceAll("_", " ")
+      + (controlCandidate !== "WAIT" ? " · " + controlCandidate + " candidate for " + controlAge + "s" : "")
+      + (controlReady ? " · confirmed control" : developingOnly ? " · developing only" : " · no confirmed control");
     // Display-only explanation; it does not calculate or alter any signal.
     const finiteNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
     const sideOfStrike = (value) => !finiteNumber(value) ? "UNAVAILABLE"
