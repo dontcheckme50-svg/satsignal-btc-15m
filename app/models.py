@@ -271,6 +271,7 @@ class ForecastReport(BaseModel):
     confidence: float = 0.0
     up_probability: float = 0.5
     down_probability: float = 0.5
+    pre_calibration_up_probability: Optional[float] = None
     rationale: str = "Forecast engine warming up"
     calibration_samples: int = 0
     locked: bool = False
