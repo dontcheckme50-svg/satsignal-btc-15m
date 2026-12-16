@@ -600,9 +600,14 @@ class PredictionLedger:
                 )
                 stored_epoch = float(stored["epoch_ts"])
                 epoch_delta = abs(stored_epoch - float(rec.epoch_ts))
+                # PostgreSQL/driver float readback can differ by a few
+                # microseconds even when the persisted DOUBLE PRECISION value
+                # represents the submitted timestamp. Keep this strict enough
+                # to reject millisecond-scale corruption while tolerating the
+                # observed <=5 microsecond serialization drift.
                 if (
                     stored["timestamp_iso"] != rec.timestamp_iso
-                    or epoch_delta > 1e-6
+                    or epoch_delta > 1e-5
                 ):
                     raise RuntimeError(
                         "Prediction timestamp integrity failure: INSERT RETURNING "
