@@ -141,7 +141,9 @@ class VenueBook:
                 book[price] = qty
 
     @staticmethod
-    def parse_exchange_timestamp(value, *, numeric_unit: str = "seconds") -> Optional[float]:
+    def parse_exchange_timestamp(
+        value, *, numeric_unit: str = "seconds", allow_future: bool = False,
+    ) -> Optional[float]:
         """Parse a source-provided event timestamp without substituting local receive time."""
         try:
             if isinstance(value, bool) or value is None:
@@ -172,7 +174,9 @@ class VenueBook:
         except (TypeError, ValueError, OverflowError, OSError):
             return None
         now = time.time()
-        if not math.isfinite(parsed) or parsed <= 0 or parsed > now + 0.5:
+        if not math.isfinite(parsed) or parsed <= 0:
+            return None
+        if not allow_future and parsed > now + 0.5:
             return None
         return parsed
 
@@ -387,9 +391,13 @@ class MultiExchangeReference:
         event_ts = None
         microtimestamp = payload.get("microtimestamp")
         if microtimestamp is not None:
-            event_ts = VenueBook.parse_exchange_timestamp(microtimestamp, numeric_unit="microseconds")
+            event_ts = VenueBook.parse_exchange_timestamp(
+                microtimestamp, numeric_unit="microseconds", allow_future=True,
+            )
         if event_ts is None:
-            event_ts = VenueBook.parse_exchange_timestamp(payload.get("timestamp"))
+            event_ts = VenueBook.parse_exchange_timestamp(
+                payload.get("timestamp"), allow_future=True,
+            )
         if event_ts is None:
             raise ValueError("Bitstamp order book is missing a valid exchange timestamp")
         age = now - event_ts
