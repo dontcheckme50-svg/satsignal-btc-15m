@@ -24,7 +24,8 @@ def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP
             },
             "evidence": {"signal": "UP"},
             "early": {"signal": "UP", "up_prob": 0.75},
-            "final": {"signal": final_signal, "up_probability": final_up},
+            "final": {"signal": final_signal, "up_probability": final_up,
+                      "pre_calibration_up_probability": 0.67},
             # Forecast display signal may be overwritten by Engine E.
             "forecast": {"signal": "UP", "model_signal": forecast_model,
                          "up_probability": forecast_up},
@@ -626,3 +627,10 @@ def test_calibration_reports_snapshot_and_contract_balanced_bins_separately():
     assert sum(bucket["count"] for bucket in train["calibration_bins"]) == 3
     assert sum(bucket["contracts"] for bucket in train["contract_balanced_calibration_bins"]) == 1
     assert train["contract_balanced_calibration_bins"][3]["contracts"] == 1
+
+
+def test_final_pre_calibration_probability_is_exposed_as_a_separate_snapshot():
+    from app.engine_observation_backtest import _model_snapshot
+    row = _observation("KXBTC15M-RAW-PROB", 400.0, 1000.0, 600.0)
+    snapshot = _model_snapshot(row, "final_pre_calibration")
+    assert snapshot == {"signal": "UP", "up_probability": 0.67}
