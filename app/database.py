@@ -481,6 +481,22 @@ class PredictionLedger:
                 "mid": v.get("mid"), "spread_bps": v.get("spread_bps"),
                 "imbalance": v.get("imbalance"), "bid_depth_25bps": v.get("bid_depth_25bps"),
                 "ask_depth_25bps": v.get("ask_depth_25bps"), "age_seconds": v.get("age_seconds"),
+                "book_update_age_seconds": v.get("book_update_age_seconds"),
+                "freshness_source": v.get("freshness_source"),
+                "connected": v.get("connected"),
+                "book_snapshot_ready": v.get("book_snapshot_ready"),
+                "last_message_age_seconds": v.get("last_message_age_seconds"),
+                "last_trade_age_seconds": v.get("last_trade_age_seconds"),
+                "last_exchange_event_age_seconds": v.get("last_exchange_event_age_seconds"),
+                "last_exchange_event_source": v.get("last_exchange_event_source"),
+                "last_exchange_dispatch_age_seconds": v.get("last_exchange_dispatch_age_seconds"),
+                "last_exchange_dispatch_source": v.get("last_exchange_dispatch_source"),
+                "last_book_event_age_seconds": v.get("last_book_event_age_seconds"),
+                "last_book_event_source": v.get("last_book_event_source"),
+                "last_ticker_age_seconds": v.get("last_ticker_age_seconds"),
+                "reconnects": v.get("reconnects", 0),
+                # Persist bounded diagnostics only; avoid storing unbounded provider payloads.
+                "last_error": str(v.get("last_error") or "")[:500] or None,
                 "trade_flow": v.get("trade_flow"),
             }
             for v in snapshot.get("venues", [])
