@@ -212,6 +212,9 @@ class RadarLeadershipReport(BaseModel):
     cross_venue_agreement_ratio: float = 0.0
     cross_venue_median_delta_ratio: Optional[float] = None
     cross_venue_sources: List[str] = Field(default_factory=list)
+    # Diagnostic family breakdown. Correlated inputs are grouped; this is not a new decision vote.
+    evidence_families: Dict[str, dict] = Field(default_factory=dict)
+    absorption_adjustment: float = 0.0
     rationale: str = "Waiting for sufficient flow and price-response evidence."
 
 class RegimeReport(BaseModel):
