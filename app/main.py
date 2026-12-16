@@ -1255,16 +1255,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       passive_liquidity: "Passive liquidity"
     };
     const familyContainer = document.getElementById("radar-family-breakdown");
+    const familyNumberIsFinite = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
     const families = leadership.evidence_families && typeof leadership.evidence_families === "object"
       ? leadership.evidence_families : {};
     const familyRows = Object.entries(familyLabels).map(([key, label]) => {
       const family = families[key];
-      if (!family || family.status !== "READY" || !finiteNumber(family.score)) {
+      if (!family || family.status !== "READY" || !familyNumberIsFinite(family.score)) {
         return {label, value:"UNAVAILABLE — insufficient evidence", signal:"WAIT"};
       }
       const score = Number(family.score);
       const signal = family.signal || (score > 0 ? "UP" : score < 0 ? "DOWN" : "WAIT");
-      const contribution = finiteNumber(family.contribution)
+      const contribution = familyNumberIsFinite(family.contribution)
         ? (Number(family.contribution) > 0 ? "+" : "") + Number(family.contribution).toFixed(1) + " pts"
         : "--";
       const components = Array.isArray(family.components) ? family.components.join(" + ") : "";
