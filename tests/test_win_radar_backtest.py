@@ -8,6 +8,7 @@ def _row(ticker, epoch, remaining, outcome="UP", signal="UP", probability=0.8, s
         "contract_ticker": ticker,
         "epoch_ts": float(epoch),
         "seconds_remaining": float(remaining),
+        "contract_close_ts": float(epoch) + float(remaining),
         "strike_price": 100000.0,
         "brti_price": 100100.0,
         "up_probability": float(probability),
@@ -84,6 +85,31 @@ def test_backtest_wait_counts_for_brier_but_not_directional_accuracy():
     assert report["train"]["observations"] == 1
     assert report["train"]["directional_calls"] == 0
     assert report["train"]["directional_accuracy_pct"] is None
+
+
+def test_backtest_validates_timestamp_against_official_ticker_close():
+    from datetime import datetime, timezone
+    from app.win_radar_backtest import _ticker_close_timestamp, evaluate_settlement_win_radar
+
+    ticker = "KXBTC15M-26NOV301914-00"
+    expected_close = datetime(2026, 11, 30, 19, 29, tzinfo=timezone.utc).timestamp()
+    assert _ticker_close_timestamp(ticker) == expected_close
+    valid = _row(ticker, expected_close - 600.0, 600.0)
+    valid.pop("contract_close_ts")
+    report = evaluate_settlement_win_radar([valid])
+    assert report["accepted_observations"] == 1
+
+
+def test_backtest_rejects_contract_clock_mismatch_and_malformed_ticker():
+    from app.win_radar_backtest import evaluate_settlement_win_radar
+
+    mismatched = _row("KXBTC15M-26NOV301914-00", 1_000_000.0, 600.0)
+    mismatched["contract_close_ts"] += 1.5
+    malformed = _row("KXBTC15M-NOT-A-TICKER", 1_000_000.0, 600.0)
+    malformed.pop("contract_close_ts")
+    report = evaluate_settlement_win_radar([mismatched, malformed])
+    assert report["accepted_observations"] == 0
+    assert report["rejected_observations"] == 2
 
 
 def test_backtest_rejects_invalid_holdout_fraction():
