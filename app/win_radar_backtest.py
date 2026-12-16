@@ -48,8 +48,8 @@ def _ticker_close_timestamp(ticker: str) -> float | None:
         )
     except (TypeError, ValueError, OverflowError):
         return None
-    if opened.minute % 15 != 0 or opened.second != 0:
-        return None
+    # The ticker minute is authoritative; it need not align to a wall-clock
+    # quarter-hour boundary.
     return (opened + timedelta(minutes=15)).timestamp()
 
 
@@ -84,11 +84,12 @@ def _normalise_row(row: dict) -> dict | None:
     # Production rows derive close time from the canonical ticker. Explicit
     # close timestamps support deterministic fixtures and face the same guard.
     explicit_close = row.get("contract_close_ts")
-    close_ts = (
-        float(explicit_close)
-        if explicit_close is not None and _finite(explicit_close)
-        else _ticker_close_timestamp(ticker)
-    )
+    if explicit_close is not None:
+        if not _finite(explicit_close):
+            return None
+        close_ts = float(explicit_close)
+    else:
+        close_ts = _ticker_close_timestamp(ticker)
     if close_ts is None or not _finite(close_ts):
         return None
     brti = float(row["brti_price"])
