@@ -1,7 +1,7 @@
 import math
 from typing import List, Optional, Tuple
 import numpy as np
-from scipy.stats import norm
+from app.probability import normal_cdf
 from app.config import settings
 from app.intelligence import (
     build_evidence_family, clamp_quality, direction_from_probability,
@@ -1260,7 +1260,7 @@ class EarlyPredictionEngine:
         penalty_factor = 1.0 - min(0.65, max(0.0, weakness.weakness_score) / 140.0)
         early_logit *= penalty_factor
 
-        up_prob = round(float(np.clip(norm.cdf(early_logit), 0.05, 0.95)), 4)
+        up_prob = round(float(np.clip(normal_cdf(early_logit), 0.05, 0.95)), 4)
         down_prob = round(1.0 - up_prob, 4)
         confidence = round(max(up_prob, down_prob) * 100.0, 1)
         if weakness.feed_degraded or (not ev.momentum_30s_available and not structure_qualified) or (flow_quality < 0.5 and not structure_qualified) or confidence < 55.0:
@@ -1354,7 +1354,7 @@ class ForecastEngine:
                 + 0.10 * float(np.clip(weakness.absorption_bias_score, -1.0, 1.0))
                 + structure_weight * float(np.clip(structure_score, -1.0, 1.0))
             )
-            probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
+            probability = float(np.clip(normal_cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
 
@@ -1416,7 +1416,7 @@ class ForecastEngine:
                 # raw_score is already the combined evidence-family score.
                 # Never add its correlated momentum/flow components again.
                 raw = 0.75 * float(np.clip(ev.raw_score / 100.0, -1.0, 1.0))
-            probability = float(np.clip(norm.cdf(raw), 0.02, 0.98))
+            probability = float(np.clip(normal_cdf(raw), 0.02, 0.98))
             # BRTI absence is a disclosure/quality penalty, not permission to
             # pretend another price feed is the official benchmark.
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 160.0))
@@ -1532,7 +1532,7 @@ class FinalDecisionEngine:
                 (ev.raw_score / 100.0) * 0.40 * weights.get("evidence", 1.0)
                 + control_adjustment
             )
-            raw_up_prob = float(np.clip(norm.cdf(z_terminal + micro_drift_z), 0.02, 0.98))
+            raw_up_prob = float(np.clip(normal_cdf(z_terminal + micro_drift_z), 0.02, 0.98))
             shrink = min(0.70, weakness.weakness_score / 130.0)
             up_prob = round(0.5 + (raw_up_prob - 0.5) * (1.0 - shrink), 4)
 

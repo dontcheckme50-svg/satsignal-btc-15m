@@ -532,7 +532,7 @@ def test_orchestrator_only_passes_fresh_official_brti_to_evidence(monkeypatch, t
 
 
 def test_final_decision_uses_blended_official_brti_strike_evidence():
-    from scipy.stats import norm
+    from app.probability import normal_cdf
     from app.engines import FinalDecisionEngine
     from app.models import EarlyPredictionReport, RadarLeadershipReport, StructureHoldReport, WeaknessReport
 
@@ -577,7 +577,7 @@ def test_final_decision_uses_blended_official_brti_strike_evidence():
         inputs_fresh=True,
     )
     micro_drift_z = (evidence.raw_score / 100.0) * 0.40
-    expected_probability = round(float(norm.cdf(expected_official_z + micro_drift_z)), 4)
+    expected_probability = round(float(normal_cdf(expected_official_z + micro_drift_z)), 4)
     expected_direction = Signal.UP if expected_probability > 0.5 else Signal.DOWN
 
     # A fast structure control may withhold actionability, but it must not
