@@ -43,6 +43,9 @@ class VenueBook:
         self._state_lock = RLock()
         self._trades_lock = self._state_lock
         self.connected = False
+        # Coinbase must not qualify for the USD reference until its complete
+        # public depth/trades/heartbeat subscription is confirmed.
+        self.require_connected_for_live: bool = False
         self.last_error: Optional[str] = None
         self.reconnects = 0
 
@@ -361,8 +364,18 @@ class VenueBook:
         age = max(0.0, raw_health_age) if raw_health_age is not None and raw_health_age >= -0.5 else None
         book_valid = bool(bids and asks and bids[0][0] > 0 and asks[0][0] > 0 and bids[0][1] > 0 and asks[0][1] > 0 and bids[0][0] < asks[0][0])
         future_timestamp = raw_health_age is not None and raw_health_age < -0.5
-        if not book_valid or age is None or age > 5.0:
-            invalid_status = "FUTURE_TIMESTAMP" if future_timestamp else ("INVALID" if not book_valid and bids and asks and age is not None and age <= 5.0 else ("STALE" if age is not None else "UNAVAILABLE"))
+        if (
+            not book_valid
+            or age is None
+            or age > 5.0
+            or (self.require_connected_for_live and not connected)
+        ):
+            invalid_status = (
+                "FUTURE_TIMESTAMP" if future_timestamp
+                else "INVALID" if not book_valid and bids and asks and age is not None and age <= 5.0
+                else "STALE" if age is not None and age > 5.0
+                else "UNAVAILABLE"
+            )
             return {
                 "venue": self.name, "quote": self.quote, "status": invalid_status,
                 "age_seconds": round(age, 3) if age is not None else None,
@@ -446,6 +459,7 @@ class MultiExchangeReference:
 
     def __init__(self):
         self.coinbase = VenueBook("COINBASE", "USD")
+        self.coinbase.require_connected_for_live = True
         self.kraken = VenueBook("KRAKEN", "USD")
         self.bitstamp = VenueBook("BITSTAMP", "USD")
         self.binance = VenueBook("BINANCE", "USDT")
@@ -466,6 +480,8 @@ class MultiExchangeReference:
             if not isinstance(product_ids, list) or "BTC-USD" not in product_ids:
                 continue
             name = channel.get("name")
+            if name == "level2_50":
+                name = "level2_batch"
             if isinstance(name, str) and name:
                 confirmed.add(name)
         return confirmed
@@ -620,7 +636,10 @@ class MultiExchangeReference:
                                 if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0:
                                     asks[p] = q
                             if bids and asks and max(bids) < min(asks):
-                                self.coinbase.update_book(bids, asks, now, health_ts=now)
+                                self.coinbase.update_book(
+                                    bids, asks, now, health_ts=now,
+                                    connected=required_channels.issubset(confirmed_channels),
+                                )
                             else:
                                 self.coinbase.update_state(last_error="Coinbase returned a missing/malformed/crossed BTC-USD snapshot")
                                 raise RuntimeError(self.coinbase.last_error)
@@ -655,6 +674,7 @@ class MultiExchangeReference:
                                     event_ts = self.coinbase.parse_exchange_timestamp(msg.get("time"))
                                     self.coinbase.update_book(
                                         next_bids, next_asks, now, health_ts=now,
+                                        connected=required_channels.issubset(confirmed_channels),
                                         event_ts=event_ts, event_source="COINBASE_LEVEL2_BATCH_TIME",
                                     )
                                 else:

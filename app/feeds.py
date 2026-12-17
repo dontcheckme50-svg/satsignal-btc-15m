@@ -205,7 +205,7 @@ class MarketDataHub:
             "binance_last_payload_keys": [],
             "binance_rejected_trade_count": 0,
             "coinbase_subscription_ack_channels": [],
-            "coinbase_subscription_pending_channels": ["level2", "matches", "heartbeat"],
+            "coinbase_subscription_pending_channels": ["level2_batch", "matches", "heartbeat"],
             "coinbase_last_protocol_error": None,
             "binance_book_bid_levels": 0,
             "binance_book_ask_levels": 0,
@@ -1173,6 +1173,15 @@ class MarketDataHub:
                 await asyncio.sleep(1.5)
 
     @staticmethod
+    def _is_binance_silent_stream_error(exc: Exception) -> bool:
+        """Identify silence failures that warrant trying the alternate TLS port."""
+        message = str(exc).lower()
+        return (
+            "no frames before the feed-silence deadline" in message
+            or "aggregate-trade stream is silent/stale" in message
+        )
+
+    @staticmethod
     def _binance_ws_endpoint_candidates(url: str) -> list:
         """Return Binance's documented TLS endpoints in preferred order."""
         candidates = [url]
@@ -1277,7 +1286,7 @@ class MarketDataHub:
                     exc,
                     (OSError, asyncio.TimeoutError, websockets.exceptions.WebSocketException),
                 )
-                is_silent_stream = "no frames before the feed-silence deadline" in str(exc)
+                is_silent_stream = self._is_binance_silent_stream_error(exc)
                 if endpoint_index + 1 < len(endpoints) and (is_connection_failure or is_silent_stream):
                     logger.warning(
                         "Binance endpoint %s failed (%s); trying documented alternate endpoint %s",
@@ -1299,6 +1308,11 @@ class MarketDataHub:
                 continue
             product_ids = channel.get("product_ids")
             name = channel.get("name")
+            # Coinbase may acknowledge a level2_batch request using the
+            # legacy level2_50 channel name. Normalize the alias before
+            # enforcing the complete three-channel subscription.
+            if name == "level2_50":
+                name = "level2_batch"
             if isinstance(product_ids, list) and "BTC-USD" in product_ids and name in {
                 "level2_batch", "matches", "heartbeat"
             }:
