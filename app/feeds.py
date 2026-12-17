@@ -1270,14 +1270,14 @@ class MarketDataHub:
             product_ids = channel.get("product_ids")
             name = channel.get("name")
             if isinstance(product_ids, list) and "BTC-USD" in product_ids and name in {
-                "level2", "matches", "heartbeat"
+                "level2_batch", "matches", "heartbeat"
             }:
                 confirmed.add(name)
         return confirmed
 
     @classmethod
     def _coinbase_subscription_confirmed(cls, message: dict) -> bool:
-        return {"level2", "matches", "heartbeat"}.issubset(
+        return {"level2_batch", "matches", "heartbeat"}.issubset(
             cls._coinbase_acknowledged_channels(message)
         )
 
@@ -1337,7 +1337,7 @@ class MarketDataHub:
         # Use real Level 2 depth, not the one-level ticker channel. Matches
         # supplies aggressor flow; heartbeat confirms the subscribed stream
         # remains connected. Coinbase-derived CVD stays explicitly unverified.
-        required_channels = ("level2", "matches", "heartbeat")
+        required_channels = ("level2_batch", "matches", "heartbeat")
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
             try:
                 # Coinbase's documented Exchange protocol accepts all
