@@ -234,42 +234,66 @@ class VenueBook:
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
         now = time.time() if now is None else now
-        # Copy the bounded deque and matching timestamp under one lock.
-        # Evaluation runs in a worker thread while venue WebSockets append.
+        # Aggregate directly from the bounded deque while holding its mutation lock.
+        # Avoid materializing a 50k-record list, a second filtered list, and one
+        # additional list per rolling window on every market snapshot.
+        window_specs = [(window, str(window)) for window in windows]
+        totals = {
+            key: {
+                "trade_count": 0,
+                "buy_trade_count": 0,
+                "sell_trade_count": 0,
+                "buy_volume": 0.0,
+                "sell_volume": 0.0,
+                "unknown_volume": 0.0,
+            }
+            for _, key in window_specs
+        }
+        max_window = max((window for window, _ in window_specs), default=0)
         with self._trades_lock:
-            trades = list(self.trades)
             last_trade_ts = self.last_trade_ts
+            for trade in self.trades:
+                try:
+                    ts, price, qty, side = trade
+                    ts, price, qty = float(ts), float(price), float(qty)
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    not all(math.isfinite(v) for v in (ts, price, qty))
+                    or price <= 0 or qty <= 0 or ts > now or ts < now - max_window
+                ):
+                    continue
+                for window, key in window_specs:
+                    if ts < now - window:
+                        continue
+                    bucket = totals[key]
+                    bucket["trade_count"] += 1
+                    if side == "buy":
+                        bucket["buy_trade_count"] += 1
+                        bucket["buy_volume"] += qty
+                    elif side == "sell":
+                        bucket["sell_trade_count"] += 1
+                        bucket["sell_volume"] += qty
+                    else:
+                        bucket["unknown_volume"] += qty
+
         latest_trade_age = (now - last_trade_ts) if last_trade_ts and now >= last_trade_ts else None
         result = {
             "latest_trade_age_seconds": round(latest_trade_age, 3) if latest_trade_age is not None else None,
             "windows": {},
         }
-        max_window = max(windows) if windows else 0
-        # Exclude future-dated records as well as trades outside the rolling window.
-        recent_max = []
-        for trade in trades:
-            try:
-                ts, price, qty, side = trade
-                ts, price, qty = float(ts), float(price), float(qty)
-            except (TypeError, ValueError):
-                continue
-            if not all(math.isfinite(v) for v in (ts, price, qty)) or price <= 0 or qty <= 0 or ts > now or ts < now - max_window:
-                continue
-            recent_max.append((ts, price, qty, side))
-        for window in windows:
-            recent = [trade for trade in recent_max if now - window <= trade[0] <= now]
-            buy_volume = sum(qty for _, _, qty, side in recent if side == "buy")
-            sell_volume = sum(qty for _, _, qty, side in recent if side == "sell")
-            unknown_volume = sum(qty for _, _, qty, side in recent if side not in ("buy", "sell"))
-            buy_trade_count = sum(1 for _, _, _, side in recent if side == "buy")
-            sell_trade_count = sum(1 for _, _, _, side in recent if side == "sell")
-            classified_trade_count = buy_trade_count + sell_trade_count
+        for window, key in window_specs:
+            bucket = totals[key]
+            buy_volume = bucket["buy_volume"]
+            sell_volume = bucket["sell_volume"]
+            unknown_volume = bucket["unknown_volume"]
+            classified_trade_count = bucket["buy_trade_count"] + bucket["sell_trade_count"]
             classified_volume = buy_volume + sell_volume
             delta = buy_volume - sell_volume
-            result["windows"][str(window)] = {
-                "trade_count": len(recent),
-                "buy_trade_count": buy_trade_count,
-                "sell_trade_count": sell_trade_count,
+            result["windows"][key] = {
+                "trade_count": bucket["trade_count"],
+                "buy_trade_count": bucket["buy_trade_count"],
+                "sell_trade_count": bucket["sell_trade_count"],
                 "classified_trade_count": classified_trade_count,
                 "buy_volume_btc": round(buy_volume, 8),
                 "sell_volume_btc": round(sell_volume, 8),
