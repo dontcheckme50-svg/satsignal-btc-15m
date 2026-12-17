@@ -32,6 +32,10 @@ class VenueBook:
         self.last_exchange_event_source: Optional[str] = None
         self.last_exchange_dispatch_ts: float = 0.0
         self.last_exchange_dispatch_source: Optional[str] = None
+        # Cross-venue flow is calculated over 15/60/180-second windows only.
+        # Retain a small boundary buffer rather than an entire 50k-trade history;
+        # this keeps per-venue memory bounded by recent activity, not uptime.
+        self.trade_history_retention_seconds = 185.0
         self.trades = deque(maxlen=50000)
         # Multi-exchange WebSocket workers append while the orchestrator reads
         # cross-venue flow in a worker thread. Protect the deque and its
@@ -218,6 +222,12 @@ class VenueBook:
         if side not in ("buy", "sell", "unknown"):
             side = "unknown"
         with self._trades_lock:
+            # `ts` is local receive time, so deque order is monotonic even when
+            # exchange event timestamps arrive out of order. All consumers of
+            # this venue tape use at most a 180-second window.
+            cutoff = ts - self.trade_history_retention_seconds
+            while self.trades and self.trades[0][0] < cutoff:
+                self.trades.popleft()
             self.trades.append((ts, price, qty, side))
             self.last_trade_price, self.last_trade_ts = price, ts
             # Timestamp provenance describes this latest trade only.
