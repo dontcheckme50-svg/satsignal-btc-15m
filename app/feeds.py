@@ -290,6 +290,28 @@ class MarketDataHub:
                 "first_binance_aggregate_trade_ts": self._first_binance_aggregate_trade_ts,
             }
 
+    def snapshot_runtime_health(self) -> dict:
+        """Return health inputs without copying retained market histories or book levels."""
+        with self._history_lock:
+            latest_trade_ts = self.trades[-1][0] if self.trades else None
+            latest_trade_bar_ts = self.bars_1s[-1][0] if self.bars_1s else None
+            return {
+                "active_spot_source": self.active_spot_source,
+                "last_spot_ts": self.last_spot_ts,
+                "latest_trade_ts": latest_trade_ts,
+                "latest_trade_bar_ts": latest_trade_bar_ts,
+                "last_book_ts": self.last_book_ts,
+                "last_book_source": self.last_book_source,
+                "last_kalshi_ts": self.last_kalshi_ts,
+                "last_brti_ts": self.last_brti_ts,
+                "brti_status": self.brti_status,
+                "official_brti_price": self.official_brti_price,
+                "trade_stream_source": self.trade_stream_source,
+                "trade_stream_integrity_ok": self.trade_stream_integrity_ok,
+                "bid_levels": len(self.bids),
+                "ask_levels": len(self.asks),
+            }
+
     def _record_official_brti_tick(self, value: float, source_ts: float) -> None:
         value, source_ts = float(value), float(source_ts)
         if not math.isfinite(value) or value <= 0 or not math.isfinite(source_ts) or source_ts <= 0:
