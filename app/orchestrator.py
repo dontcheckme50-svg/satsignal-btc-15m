@@ -1,7 +1,7 @@
 import asyncio, math, time, logging
 from threading import RLock
 from typing import Callable, List, Optional
-from scipy.stats import norm
+from app.probability import normal_cdf
 from app.config import settings
 from app.integrity import RuntimeIntegrityGuard
 from app.database import PredictionLedger
@@ -1334,7 +1334,7 @@ class PredictorOrchestrator:
             market_state=market_state,
         )
         self.latest_baseline_z_prob = (
-            float(norm.cdf(EvidenceEngine._strike_z_score(
+            float(normal_cdf(EvidenceEngine._strike_z_score(
                 official_brti_price, new_contract.strike_price,
                 new_contract.seconds_remaining, ev.volatility_annualized,
             )))
