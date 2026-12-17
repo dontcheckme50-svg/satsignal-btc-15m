@@ -197,6 +197,22 @@ def test_trade_flow_snapshot_handles_large_history_without_changing_window_resul
     assert flow["windows"]["60"]["unknown_volume_btc"] == 0.1
     assert flow["windows"]["180"]["trade_count"] == 3
 
+def test_venue_trade_history_discards_records_outside_flow_horizon():
+    venue = VenueBook("TEST", "USD")
+    now = time.time()
+    venue.trades.extend([
+        (now - 300.0, 100.0, 0.5, "buy"),
+        (now - 184.0, 100.0, 0.2, "sell"),
+    ])
+
+    assert venue.ingest_trade(now, 100.0, 0.1, "buy") is True
+
+    retained = list(venue.trades)
+    assert len(retained) == 2
+    assert retained[0][0] == now - 184.0
+    assert retained[-1][0] == now
+
+
 def test_trade_flow_uses_rolling_windows_and_aggressor_delta():
     venue = VenueBook("TEST", "USD")
     now = 1000.0
