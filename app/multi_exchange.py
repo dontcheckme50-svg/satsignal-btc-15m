@@ -234,10 +234,26 @@ class VenueBook:
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
         now = time.time() if now is None else now
-        # Aggregate directly from the bounded deque while holding its mutation lock.
-        # Avoid materializing a 50k-record list, a second filtered list, and one
-        # additional list per rolling window on every market snapshot.
+        # Copy only the rolling calculation horizon, not the full 50k deque.
+        # Keep the lock hold short so websocket ingestion is not delayed by the
+        # aggregation work, while avoiding a full-history snapshot allocation.
         window_specs = [(window, str(window)) for window in windows]
+        max_window = max((window for window, _ in window_specs), default=0)
+        cutoff = now - max_window
+        with self._trades_lock:
+            last_trade_ts = self.last_trade_ts
+            recent_max = []
+            for trade in reversed(self.trades):
+                try:
+                    ts = float(trade[0])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if ts < cutoff:
+                    # Feed records are appended in event-time order for each venue.
+                    break
+                if ts <= now:
+                    recent_max.append(trade)
+
         totals = {
             key: {
                 "trade_count": 0,
@@ -249,33 +265,27 @@ class VenueBook:
             }
             for _, key in window_specs
         }
-        max_window = max((window for window, _ in window_specs), default=0)
-        with self._trades_lock:
-            last_trade_ts = self.last_trade_ts
-            for trade in self.trades:
-                try:
-                    ts, price, qty, side = trade
-                    ts, price, qty = float(ts), float(price), float(qty)
-                except (TypeError, ValueError):
+        for trade in recent_max:
+            try:
+                ts, price, qty, side = trade
+                ts, price, qty = float(ts), float(price), float(qty)
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(v) for v in (ts, price, qty)) or price <= 0 or qty <= 0:
+                continue
+            for window, key in window_specs:
+                if ts < now - window:
                     continue
-                if (
-                    not all(math.isfinite(v) for v in (ts, price, qty))
-                    or price <= 0 or qty <= 0 or ts > now or ts < now - max_window
-                ):
-                    continue
-                for window, key in window_specs:
-                    if ts < now - window:
-                        continue
-                    bucket = totals[key]
-                    bucket["trade_count"] += 1
-                    if side == "buy":
-                        bucket["buy_trade_count"] += 1
-                        bucket["buy_volume"] += qty
-                    elif side == "sell":
-                        bucket["sell_trade_count"] += 1
-                        bucket["sell_volume"] += qty
-                    else:
-                        bucket["unknown_volume"] += qty
+                bucket = totals[key]
+                bucket["trade_count"] += 1
+                if side == "buy":
+                    bucket["buy_trade_count"] += 1
+                    bucket["buy_volume"] += qty
+                elif side == "sell":
+                    bucket["sell_trade_count"] += 1
+                    bucket["sell_volume"] += qty
+                else:
+                    bucket["unknown_volume"] += qty
 
         latest_trade_age = (now - last_trade_ts) if last_trade_ts and now >= last_trade_ts else None
         result = {
