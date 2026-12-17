@@ -532,10 +532,11 @@ class MarketDataHub:
                 # An order book belongs to the feed source that produced it.
                 # Never carry Binance depth forward as if it represented the
                 # Coinbase fallback (or vice versa) during a source handoff.
-                self.bids.clear()
-                self.asks.clear()
-                self.last_book_ts = 0.0
-                self.last_book_source = None
+                if self.last_book_source != source:
+                    self.bids.clear()
+                    self.asks.clear()
+                    self.last_book_ts = 0.0
+                    self.last_book_source = None
                 self._current_sec = 0
                 self._current_sec_vol = 0.0
                 self._current_sec_last_price = None
