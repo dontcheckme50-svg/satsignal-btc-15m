@@ -25,6 +25,23 @@ def test_binance_endpoint_candidates_use_both_documented_ports():
     ]
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Binance WebSocket produced no frames before the feed-silence deadline",
+        "Binance aggregate-trade stream is silent/stale (5.03s without a valid trade)",
+    ],
+)
+def test_binance_trade_or_frame_silence_qualifies_for_alternate_endpoint(message):
+    assert MarketDataHub._is_binance_silent_stream_error(RuntimeError(message))
+
+
+def test_binance_unrelated_runtime_error_does_not_qualify_as_silence():
+    assert not MarketDataHub._is_binance_silent_stream_error(
+        RuntimeError("invalid Binance aggregate-trade payload")
+    )
+
+
 def test_coinbase_level2_snapshot_parser_keeps_real_book_depth():
     message = {
         "type": "snapshot",
@@ -104,6 +121,21 @@ def test_coinbase_fallback_requires_level2_matches_and_heartbeat_acknowledgement
     assert MarketDataHub._coinbase_subscription_confirmed(confirmed)
     assert not MarketDataHub._coinbase_subscription_confirmed(incomplete)
 
+    # Coinbase can answer a level2_batch request with its legacy level2_50
+    # acknowledgement name. It must normalize to the same public channel.
+    legacy_ack = {
+        "type": "subscriptions",
+        "channels": [
+            {"name": "level2_50", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+            {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+        ],
+    }
+    assert MarketDataHub._coinbase_subscription_confirmed(legacy_ack)
+    assert MarketDataHub._coinbase_acknowledged_channels(legacy_ack) == {
+        "level2_batch", "matches", "heartbeat"
+    }
+
     # The Exchange API returns a subscriptions acknowledgement containing
     # the requested channels when sent in one documented subscribe message.
     assert MarketDataHub._coinbase_acknowledged_channels({
@@ -127,7 +159,7 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
         {
             "type": "subscriptions",
             "channels": [
-                {"name": "level2_batch", "product_ids": ["BTC-USD"]},
+                {"name": "level2_50", "product_ids": ["BTC-USD"]},
                 {"name": "matches", "product_ids": ["BTC-USD"]},
                 {"name": "heartbeat", "product_ids": ["BTC-USD"]},
             ],
