@@ -234,25 +234,14 @@ class VenueBook:
 
     def trade_flow_snapshot(self, now: Optional[float] = None, windows=(15, 60, 180)) -> dict:
         now = time.time() if now is None else now
-        # Copy only the rolling calculation horizon, not the full 50k deque.
-        # Keep the lock hold short so websocket ingestion is not delayed by the
-        # aggregation work, while avoiding a full-history snapshot allocation.
+        # Take one bounded snapshot under the lock, then do all validation and
+        # aggregation outside it. Exchange event timestamps can arrive out of
+        # order, so never stop scanning based on deque position.
         window_specs = [(window, str(window)) for window in windows]
         max_window = max((window for window, _ in window_specs), default=0)
-        cutoff = now - max_window
         with self._trades_lock:
+            trades = list(self.trades)
             last_trade_ts = self.last_trade_ts
-            recent_max = []
-            for trade in reversed(self.trades):
-                try:
-                    ts = float(trade[0])
-                except (TypeError, ValueError, IndexError):
-                    continue
-                if ts < cutoff:
-                    # Feed records are appended in event-time order for each venue.
-                    break
-                if ts <= now:
-                    recent_max.append(trade)
 
         totals = {
             key: {
@@ -265,13 +254,17 @@ class VenueBook:
             }
             for _, key in window_specs
         }
-        for trade in recent_max:
+        cutoff = now - max_window
+        for trade in trades:
             try:
                 ts, price, qty, side = trade
                 ts, price, qty = float(ts), float(price), float(qty)
             except (TypeError, ValueError):
                 continue
-            if not all(math.isfinite(v) for v in (ts, price, qty)) or price <= 0 or qty <= 0:
+            if (
+                not all(math.isfinite(v) for v in (ts, price, qty))
+                or price <= 0 or qty <= 0 or ts > now or ts < cutoff
+            ):
                 continue
             for window, key in window_specs:
                 if ts < now - window:
