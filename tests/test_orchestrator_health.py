@@ -255,6 +255,49 @@ def test_integrity_guard_warns_on_unverified_coinbase_without_misreporting_worke
     assert "trade_stream_integrity" in issues
     assert "order_book_depth" in issues
 
+def test_runtime_health_uses_lightweight_snapshot_without_copying_histories():
+    orchestrator = _health_only_orchestrator()
+    now = time.time()
+    orchestrator.last_cycle_success_ts = now
+    orchestrator.latest_snapshot = object()
+    orchestrator.active_contract = ContractInfo(
+        ticker="KXBTC15M-LIGHT-HEALTH",
+        strike_price=90000.0,
+        strike_source="KALSHI_OFFICIAL",
+        open_timestamp=now - 60.0,
+        close_timestamp=now + 840.0,
+        seconds_remaining=840.0,
+        checkpoint_seconds_remaining=120.0,
+        is_official_kalshi=True,
+    )
+    orchestrator.hub.snapshot_market_state = lambda: (_ for _ in ()).throw(
+        AssertionError("full market history snapshot must not be used for health")
+    )
+    orchestrator.hub.snapshot_runtime_health = lambda: {
+        "last_spot_ts": now,
+        "last_book_ts": now,
+        "last_book_source": "BINANCE_SPOT",
+        "active_spot_source": "BINANCE_SPOT",
+        "last_kalshi_ts": now,
+        "last_brti_ts": now,
+        "brti_status": "LIVE",
+        "official_brti_price": 90010.0,
+        "latest_trade_ts": now - 1.0,
+        "latest_trade_bar_ts": now,
+        "trade_stream_source": "BINANCE_SPOT",
+        "trade_stream_integrity_ok": True,
+        "bid_levels": 10,
+        "ask_levels": 10,
+    }
+
+    health = orchestrator.get_runtime_health()
+
+    assert health["health"] == "HEALTHY"
+    assert health["market_data_ready"] is True
+    assert health["latest_trade_age_seconds"] < 2.0
+    assert health["latest_trade_bar_age_seconds"] < 2.0
+
+
 def test_runtime_health_reports_trade_bar_age_and_specific_stale_reason():
     orchestrator = _health_only_orchestrator()
     now = time.time()
