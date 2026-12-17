@@ -88,7 +88,7 @@ def test_coinbase_fallback_requires_level2_matches_and_heartbeat_acknowledgement
     confirmed = {
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "level2_batch", "product_ids": ["BTC-USD"]},
             {"name": "matches", "product_ids": ["BTC-USD"]},
             {"name": "heartbeat", "product_ids": ["BTC-USD"]},
         ],
@@ -109,11 +109,11 @@ def test_coinbase_fallback_requires_level2_matches_and_heartbeat_acknowledgement
     assert MarketDataHub._coinbase_acknowledged_channels({
         "type": "subscriptions",
         "channels": [
-            {"name": "level2", "product_ids": ["BTC-USD"]},
+            {"name": "level2_batch", "product_ids": ["BTC-USD"]},
             {"name": "matches", "product_ids": ["BTC-USD"]},
             {"name": "heartbeat", "product_ids": ["BTC-USD"]},
         ],
-    }) == {"level2", "matches", "heartbeat"}
+    }) == {"level2_batch", "matches", "heartbeat"}
 
 
 @pytest.mark.asyncio
@@ -127,7 +127,7 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
         {
             "type": "subscriptions",
             "channels": [
-                {"name": "level2", "product_ids": ["BTC-USD"]},
+                {"name": "level2_batch", "product_ids": ["BTC-USD"]},
                 {"name": "matches", "product_ids": ["BTC-USD"]},
                 {"name": "heartbeat", "product_ids": ["BTC-USD"]},
             ],
@@ -197,7 +197,7 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
         {
             "type": "subscribe",
             "product_ids": ["BTC-USD"],
-            "channels": ["level2", "matches", "heartbeat"],
+            "channels": ["level2_batch", "matches", "heartbeat"],
         }
     ]
     assert state["active_spot_source"] == "COINBASE_FALLBACK"
@@ -210,7 +210,7 @@ async def test_coinbase_fallback_uses_level2_snapshot_updates_and_match_flow(mon
     assert diagnostics["coinbase_level2_bid_levels"] == 3
     assert diagnostics["coinbase_level2_ask_levels"] == 4
     assert diagnostics["coinbase_level2_update_count"] == 1
-    assert diagnostics["coinbase_subscription_ack_channels"] == ["heartbeat", "level2", "matches"]
+    assert diagnostics["coinbase_subscription_ack_channels"] == ["heartbeat", "level2_batch", "matches"]
     assert diagnostics["coinbase_subscription_pending_channels"] == []
     assert diagnostics["last_valid_coinbase_trade_ts"] is not None
     # Coinbase fallback remains visible market data, but is not falsely marked
