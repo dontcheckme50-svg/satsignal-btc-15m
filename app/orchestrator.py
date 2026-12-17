@@ -1664,36 +1664,50 @@ class PredictorOrchestrator:
         cycle_age = None if self.last_cycle_success_ts is None else round(now - self.last_cycle_success_ts, 2)
         # Evaluate health against one atomic market-state snapshot so a source
         # switch cannot mix an old book with a new spot timestamp.
-        snapshotter = getattr(self.hub, "snapshot_market_state", None)
-        if callable(snapshotter):
-            market_state = snapshotter()
+        health_snapshotter = getattr(self.hub, "snapshot_runtime_health", None)
+        if callable(health_snapshotter):
+            market_state = health_snapshotter()
         else:
-            market_state = {
-                "live_price": getattr(self.hub, "live_price", None),
-                "trades": list(getattr(self.hub, "trades", []) or []),
-                "bars_1s": list(getattr(self.hub, "bars_1s", []) or []),
-                "trade_stream_source": getattr(self.hub, "trade_stream_source", "UNKNOWN"),
-                "active_spot_source": getattr(self.hub, "active_spot_source", "NONE"),
-                "last_spot_ts": getattr(self.hub, "last_spot_ts", None),
-                "last_book_ts": getattr(self.hub, "last_book_ts", None),
-                "last_book_source": getattr(self.hub, "last_book_source", None),
-                "bids": list(getattr(self.hub, "bids", []) or []),
-                "asks": list(getattr(self.hub, "asks", []) or []),
-                "last_kalshi_ts": getattr(self.hub, "last_kalshi_ts", None),
-                "last_brti_ts": getattr(self.hub, "last_brti_ts", None),
-                "brti_status": getattr(self.hub, "brti_status", "UNAVAILABLE"),
-                "official_brti_price": getattr(self.hub, "official_brti_price", None),
-                "trade_stream_integrity_ok": getattr(self.hub, "trade_stream_integrity_ok", False),
-            }
+            # Compatibility for test doubles and older hub implementations.
+            snapshotter = getattr(self.hub, "snapshot_market_state", None)
+            if callable(snapshotter):
+                market_state = snapshotter()
+            else:
+                market_state = {
+                    "active_spot_source": getattr(self.hub, "active_spot_source", "NONE"),
+                    "last_spot_ts": getattr(self.hub, "last_spot_ts", None),
+                    "latest_trade_ts": max(
+                        (float(row[0]) for row in (getattr(self.hub, "trades", []) or []) if row and row[0] is not None),
+                        default=None,
+                    ),
+                    "latest_trade_bar_ts": max(
+                        (float(row[0]) for row in (getattr(self.hub, "bars_1s", []) or []) if row and row[0] is not None),
+                        default=None,
+                    ),
+                    "trade_stream_source": getattr(self.hub, "trade_stream_source", "UNKNOWN"),
+                    "last_book_ts": getattr(self.hub, "last_book_ts", None),
+                    "last_book_source": getattr(self.hub, "last_book_source", None),
+                    "bid_levels": len(getattr(self.hub, "bids", []) or []),
+                    "ask_levels": len(getattr(self.hub, "asks", []) or []),
+                    "last_kalshi_ts": getattr(self.hub, "last_kalshi_ts", None),
+                    "last_brti_ts": getattr(self.hub, "last_brti_ts", None),
+                    "brti_status": getattr(self.hub, "brti_status", "UNAVAILABLE"),
+                    "official_brti_price": getattr(self.hub, "official_brti_price", None),
+                    "trade_stream_integrity_ok": getattr(self.hub, "trade_stream_integrity_ok", False),
+                }
         spot_age = safe_age_seconds(market_state.get("last_spot_ts"), now)
         book_age = safe_age_seconds(market_state.get("last_book_ts"), now)
         kalshi_age = safe_age_seconds(market_state.get("last_kalshi_ts"), now)
         # Report the exact timestamp ages used by the evidence engine. A live
         # spot quote does not prove that timestamped trade bars are arriving.
-        trade_rows = market_state.get("trades") or []
-        bar_rows = market_state.get("bars_1s") or []
-        latest_trade_ts = max((float(row[0]) for row in trade_rows if row and row[0] is not None), default=None)
-        latest_trade_bar_ts = max((float(row[0]) for row in bar_rows if row and row[0] is not None), default=None)
+        latest_trade_ts = market_state.get("latest_trade_ts")
+        latest_trade_bar_ts = market_state.get("latest_trade_bar_ts")
+        if "latest_trade_ts" not in market_state:
+            trade_rows = market_state.get("trades") or []
+            latest_trade_ts = max((float(row[0]) for row in trade_rows if row and row[0] is not None), default=None)
+        if "latest_trade_bar_ts" not in market_state:
+            bar_rows = market_state.get("bars_1s") or []
+            latest_trade_bar_ts = max((float(row[0]) for row in bar_rows if row and row[0] is not None), default=None)
         trade_age = safe_age_seconds(latest_trade_ts, now)
         trade_bar_age = safe_age_seconds(latest_trade_bar_ts, now)
         trade_bar_fresh = (
@@ -1760,8 +1774,8 @@ class PredictorOrchestrator:
             "book_source_matches": book_source_matches,
             "active_spot_source": active_spot_source,
             "trade_stream_integrity_ok": market_state.get("trade_stream_integrity_ok", False),
-            "bid_levels": len(market_state.get("bids") or []),
-            "ask_levels": len(market_state.get("asks") or []),
+            "bid_levels": market_state.get("bid_levels", len(market_state.get("bids") or [])),
+            "ask_levels": market_state.get("ask_levels", len(market_state.get("asks") or [])),
         })
         if not self._running:
             health = "STOPPED"
