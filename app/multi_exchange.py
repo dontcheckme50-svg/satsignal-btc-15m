@@ -43,6 +43,9 @@ class VenueBook:
         self._state_lock = RLock()
         self._trades_lock = self._state_lock
         self.connected = False
+        # Coinbase must not qualify for the USD reference until its complete
+        # public depth/trades/heartbeat subscription is confirmed.
+        self.require_connected_for_live: bool = False
         self.last_error: Optional[str] = None
         self.reconnects = 0
 
@@ -361,7 +364,12 @@ class VenueBook:
         age = max(0.0, raw_health_age) if raw_health_age is not None and raw_health_age >= -0.5 else None
         book_valid = bool(bids and asks and bids[0][0] > 0 and asks[0][0] > 0 and bids[0][1] > 0 and asks[0][1] > 0 and bids[0][0] < asks[0][0])
         future_timestamp = raw_health_age is not None and raw_health_age < -0.5
-        if not book_valid or age is None or age > 5.0 or not connected:
+        if (
+            not book_valid
+            or age is None
+            or age > 5.0
+            or (self.require_connected_for_live and not connected)
+        ):
             invalid_status = (
                 "FUTURE_TIMESTAMP" if future_timestamp
                 else "INVALID" if not book_valid and bids and asks and age is not None and age <= 5.0
@@ -451,6 +459,7 @@ class MultiExchangeReference:
 
     def __init__(self):
         self.coinbase = VenueBook("COINBASE", "USD")
+        self.coinbase.require_connected_for_live = True
         self.kraken = VenueBook("KRAKEN", "USD")
         self.bitstamp = VenueBook("BITSTAMP", "USD")
         self.binance = VenueBook("BINANCE", "USDT")
