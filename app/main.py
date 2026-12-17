@@ -1210,6 +1210,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("radar-raw-control-margin").textContent =
       Number.isFinite(rawMargin) ? (rawMargin > 0 ? "+" : "") + rawMargin.toFixed(1) : "--";
     const control = leadership.effective_control || "WAIT";
+    const controlReady = leadership.status === "READY" && (control === "UP" || control === "DOWN");
+    const developingOnly = !controlReady && (developing === "UP" || developing === "DOWN");
     const controlEl = document.getElementById("radar-control");
     controlEl.textContent = control + " · " + (leadership.status || "WARMING");
     controlEl.className = control === "UP" || control === "DOWN" ? "badge sig-" + control : "badge sig-WAIT";
@@ -1322,8 +1324,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     document.getElementById("radar-venue-evidence").textContent =
       venueSignal + " · " + venueStatus + " · " + Number(leadership.cross_venue_venue_count || 0)
       + " fresh venues · " + (venueAgreement * 100).toFixed(1) + "% agreement";
-    const controlReady = leadership.status === "READY" && (control === "UP" || control === "DOWN");
-    const developingOnly = !controlReady && (developing === "UP" || developing === "DOWN");
     const whoEl = document.getElementById("radar-who-winning");
     whoEl.textContent = controlReady ? "CONFIRMED CONTROL: " + control
       : developingOnly ? "DEVELOPING LEADER: " + developing + " · NOT CONFIRMED" : "NO CLEAR LEADER";
