@@ -82,6 +82,19 @@ def test_coinbase_subscription_requires_public_level2_batch_matches_and_heartbea
     assert reference._coinbase_subscription_confirmed(without_heartbeat) is False
     assert reference._coinbase_subscription_channels(without_heartbeat) == {"level2_batch", "matches"}
 
+    legacy_level2_ack = {
+        "type": "subscriptions",
+        "channels": [
+            {"name": "level2_50", "product_ids": ["BTC-USD"]},
+            {"name": "matches", "product_ids": ["BTC-USD"]},
+            {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+        ],
+    }
+    assert reference._coinbase_subscription_confirmed(legacy_level2_ack) is True
+    assert reference._coinbase_subscription_channels(legacy_level2_ack) == {
+        "level2_batch", "matches", "heartbeat"
+    }
+
     later_heartbeat_ack = {
         "type": "subscriptions",
         "channels": [{"name": "heartbeat", "product_ids": ["BTC-USD"]}],
@@ -89,6 +102,25 @@ def test_coinbase_subscription_requires_public_level2_batch_matches_and_heartbea
     accumulated = reference._coinbase_subscription_channels(without_heartbeat)
     accumulated.update(reference._coinbase_subscription_channels(later_heartbeat_ack))
     assert {"level2_batch", "matches", "heartbeat"}.issubset(accumulated)
+
+
+def test_fresh_coinbase_book_without_full_subscription_is_not_reference_eligible():
+    reference = MultiExchangeReference()
+    now = time.time()
+    _book(reference.coinbase, 90000.0, 90010.0, 5.0)
+    reference.coinbase.update_state(
+        connected=False,
+        last_error="Awaiting Coinbase BTC-USD subscription confirmations: level2_batch",
+    )
+    _book(reference.kraken, 90002.0, 90012.0, 3.0)
+
+    snapshot = reference.get_snapshot(now)
+    coinbase = next(v for v in snapshot["venues"] if v["venue"] == "COINBASE")
+
+    assert coinbase["status"] == "UNAVAILABLE"
+    assert "COINBASE" not in snapshot["included_venues"]
+    assert snapshot["status"] == "PARTIAL"
+    assert snapshot["quality"]["eligible"] is False
 
 
 def test_multi_exchange_reference_requires_two_live_venues():
@@ -449,7 +481,7 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
         {
             "type": "subscriptions",
             "channels": [
-                {"name": "level2_batch", "product_ids": ["BTC-USD"]},
+                {"name": "level2_50", "product_ids": ["BTC-USD"]},
                 {"name": "matches", "product_ids": ["BTC-USD"]},
                 {"name": "heartbeat", "product_ids": ["BTC-USD"]},
             ],
