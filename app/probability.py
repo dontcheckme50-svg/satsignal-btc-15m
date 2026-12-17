@@ -1,7 +1,7 @@
 """Lightweight standard-normal probability helpers.
 
-Uses only Python's standard library to avoid loading SciPy in the production
-web process. The formula is mathematically equivalent to scipy.stats.norm.cdf.
+Uses only Python's standard library so the production web process does not
+need to load SciPy just to evaluate a normal CDF.
 """
 import math
 
@@ -11,4 +11,8 @@ def normal_cdf(value: float) -> float:
     value = float(value)
     if math.isnan(value):
         return math.nan
-    return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
+    scaled = value / math.sqrt(2.0)
+    # erfc avoids catastrophic cancellation in the negative tail.
+    if value < 0.0:
+        return 0.5 * math.erfc(-scaled)
+    return 1.0 - 0.5 * math.erfc(scaled)
