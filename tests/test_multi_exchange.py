@@ -483,7 +483,6 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
             "channels": [
                 {"name": "level2_50", "product_ids": ["BTC-USD"]},
                 {"name": "matches", "product_ids": ["BTC-USD"]},
-                {"name": "heartbeat", "product_ids": ["BTC-USD"]},
             ],
         },
         {
@@ -491,6 +490,10 @@ async def test_coinbase_level2_snapshot_and_heartbeat_keep_quiet_usd_book_live(m
             "product_id": "BTC-USD",
             "bids": [["90000", "1.2"], ["89999", "2.0"]],
             "asks": [["90010", "1.4"], ["90011", "2.0"]],
+        },
+        {
+            "type": "subscriptions",
+            "channels": [{"name": "heartbeat", "product_ids": ["BTC-USD"]}],
         },
         {
             "type": "l2update", "product_id": "BTC-USD",
