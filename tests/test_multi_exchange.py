@@ -169,6 +169,34 @@ def test_bitstamp_polling_dependency_is_imported():
 
 
 
+
+
+def test_trade_flow_snapshot_handles_large_history_without_changing_window_results():
+    venue = VenueBook("TEST", "USD")
+    now = 10_000.0
+    # Most retained records are outside the 180-second calculation horizon.
+    venue.trades.extend(
+        (now - 500.0 - index, 100.0, 0.01, "buy")
+        for index in range(49_990)
+    )
+    venue.trades.extend([
+        (now - 10.0, 100.0, 0.4, "buy"),
+        (now - 20.0, 100.0, 0.2, "sell"),
+        (now - 40.0, 100.0, 0.1, "unknown"),
+    ])
+    venue.last_trade_ts = now - 40.0
+
+    flow = venue.trade_flow_snapshot(now)
+
+    assert flow["windows"]["15"]["trade_count"] == 1
+    assert flow["windows"]["15"]["buy_volume_btc"] == 0.4
+    assert flow["windows"]["15"]["sell_volume_btc"] == 0.0
+    assert flow["windows"]["60"]["trade_count"] == 3
+    assert flow["windows"]["60"]["buy_volume_btc"] == 0.4
+    assert flow["windows"]["60"]["sell_volume_btc"] == 0.2
+    assert flow["windows"]["60"]["unknown_volume_btc"] == 0.1
+    assert flow["windows"]["180"]["trade_count"] == 3
+
 def test_trade_flow_uses_rolling_windows_and_aggressor_delta():
     venue = VenueBook("TEST", "USD")
     now = 1000.0
