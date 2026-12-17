@@ -36,3 +36,14 @@ def test_market_control_dashboard_displays_family_payload_without_changing_repor
     assert payload["evidence_families"]["aggressive_flow"]["contribution"] == 20.0
     assert payload["absorption_adjustment"] == 0.0
     assert payload["control_stability_state"] == "WAIT_MARGIN_OR_CONFLICT"
+
+
+def test_dashboard_control_flags_are_declared_before_first_render_use():
+    source = (Path(__file__).parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+    control_decl = source.index('const controlReady = leadership.status === "READY"')
+    persistence_use = source.index('controlReady ? " · confirmed control"')
+    developing_use = source.index('developingOnly ? " · developing only"')
+    assert control_decl < persistence_use
+    assert control_decl < developing_use
+    assert source.count('const controlReady = leadership.status === "READY"') == 1
+    assert source.count('const developingOnly = !controlReady') == 1
