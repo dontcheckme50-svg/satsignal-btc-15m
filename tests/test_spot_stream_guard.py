@@ -252,6 +252,54 @@ async def test_spot_worker_preserves_binance_failure_reason_and_failover_count(m
     assert diagnostics["spot_retry_in_seconds"] == 0.0
 
 
+def test_spot_source_switch_clears_order_book_from_previous_source():
+    hub = MarketDataHub()
+    now = time.time()
+
+    assert hub.ingest_trade(now - 1.0, 60000.0, 0.1, False, "BINANCE_SPOT")
+    assert hub.ingest_book(
+        now - 1.0,
+        [(59999.0, 1.0), (59998.0, 2.0)],
+        [(60001.0, 1.0), (60002.0, 2.0)],
+        "BINANCE_SPOT",
+    )
+    before = hub.snapshot_market_state()
+    assert before["last_book_source"] == "BINANCE_SPOT"
+    assert before["bids"] and before["asks"]
+
+    # A valid trade from the fallback changes the active spot source.
+    assert hub.ingest_trade(now, 60000.5, 0.2, False, "COINBASE_FALLBACK")
+    after = hub.snapshot_market_state()
+
+    assert after["active_spot_source"] == "COINBASE_FALLBACK"
+    assert after["bids"] == []
+    assert after["asks"] == []
+    assert after["last_book_ts"] == 0.0
+    assert after["last_book_source"] is None
+
+    # If Coinbase's valid snapshot arrives before its first trade, the first
+    # Coinbase trade must preserve that new-source book.
+    assert hub.ingest_book(
+        now + 0.1,
+        [(60000.0, 1.0), (59999.0, 2.0)],
+        [(60002.0, 1.0), (60003.0, 2.0)],
+        "COINBASE_FALLBACK",
+    )
+    assert hub.ingest_trade(now + 0.2, 60001.0, 0.1, False, "BINANCE_SPOT")
+    assert hub.snapshot_market_state()["last_book_source"] is None
+    assert hub.ingest_book(
+        now + 0.3,
+        [(60000.0, 1.0), (59999.0, 2.0)],
+        [(60002.0, 1.0), (60003.0, 2.0)],
+        "COINBASE_FALLBACK",
+    )
+    assert hub.ingest_trade(now + 0.4, 60001.0, 0.1, False, "COINBASE_FALLBACK")
+    preserved = hub.snapshot_market_state()
+    assert preserved["last_book_source"] == "COINBASE_FALLBACK"
+    assert len(preserved["bids"]) == 2
+    assert len(preserved["asks"]) == 2
+
+
 def test_spot_and_depth_feed_statuses_expose_source_and_integrity_diagnostics():
     hub = MarketDataHub()
     now = time.time()

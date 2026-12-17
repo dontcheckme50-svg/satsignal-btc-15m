@@ -2153,16 +2153,16 @@ def test_order_book_source_mismatch_degrades_and_recovers_prediction(tmp_path):
     hub.last_brti_ts = now
 
     # Spot switches to Coinbase while the last fresh book still belongs to Binance.
+    # The old book is cleared, so it is unavailable until Coinbase supplies its own.
     hub.ingest_trade(now, 90012.0, 0.2, False, "COINBASE_FALLBACK")
     statuses = {item.name: item.status for item in hub.get_feed_statuses()}
-    assert statuses["Order Book Depth"] == "SOURCE_MISMATCH"
+    assert statuses["Order Book Depth"] == "UNAVAILABLE"
 
     orchestrator = PredictorOrchestrator(
         hub, PredictionLedger()
     )
     degraded = orchestrator.evaluate_once(now=now, record_to_db=False)
     assert degraded.weakness.feed_degraded is True
-    assert any("source does not match" in flag.lower() for flag in degraded.weakness.flags)
     assert degraded.final.signal == Signal.WAIT
 
     # A fresh book from the active Coinbase source restores usable evidence.
