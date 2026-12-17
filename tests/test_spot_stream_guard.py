@@ -277,6 +277,28 @@ def test_spot_source_switch_clears_order_book_from_previous_source():
     assert after["last_book_ts"] == 0.0
     assert after["last_book_source"] is None
 
+    # If Coinbase's valid snapshot arrives before its first trade, the first
+    # Coinbase trade must preserve that new-source book.
+    assert hub.ingest_book(
+        now + 0.1,
+        [(60000.0, 1.0), (59999.0, 2.0)],
+        [(60002.0, 1.0), (60003.0, 2.0)],
+        "COINBASE_FALLBACK",
+    )
+    assert hub.ingest_trade(now + 0.2, 60001.0, 0.1, False, "BINANCE_SPOT")
+    assert hub.snapshot_market_state()["last_book_source"] is None
+    assert hub.ingest_book(
+        now + 0.3,
+        [(60000.0, 1.0), (59999.0, 2.0)],
+        [(60002.0, 1.0), (60003.0, 2.0)],
+        "COINBASE_FALLBACK",
+    )
+    assert hub.ingest_trade(now + 0.4, 60001.0, 0.1, False, "COINBASE_FALLBACK")
+    preserved = hub.snapshot_market_state()
+    assert preserved["last_book_source"] == "COINBASE_FALLBACK"
+    assert len(preserved["bids"]) == 2
+    assert len(preserved["asks"]) == 2
+
 
 def test_spot_and_depth_feed_statuses_expose_source_and_integrity_diagnostics():
     hub = MarketDataHub()
