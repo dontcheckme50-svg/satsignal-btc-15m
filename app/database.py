@@ -756,25 +756,40 @@ class PredictionLedger:
             )
             return int(cur.lastrowid)
 
-    def get_recent_prediction_observations(self, limit: int = 100, contract_ticker: Optional[str] = None) -> List[dict]:
+    def get_recent_prediction_observations(
+        self,
+        limit: int = 100,
+        contract_ticker: Optional[str] = None,
+        official_only: bool = False,
+    ) -> List[dict]:
+        """Return recent observations; optionally restrict to real, time-valid Kalshi contracts."""
+        conditions = []
+        params = []
+        if contract_ticker:
+            conditions.append("contract_ticker = ?")
+            params.append(contract_ticker)
+        if official_only:
+            conditions.extend([
+                "contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'",
+                "epoch_ts > 0",
+                "epoch_ts <= extract(epoch from now()) + 5",
+                "payload_json::jsonb #>> '{contract,is_official_kalshi}' = 'true'",
+                "payload_json::jsonb #>> '{contract,strike_source}' = 'KALSHI_OFFICIAL'",
+            ])
+        where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
+        params.append(limit)
         with self._connection() as conn:
-            if contract_ticker:
-                rows = conn.execute(
-                    "SELECT * FROM prediction_observations WHERE contract_ticker = ? ORDER BY epoch_ts DESC LIMIT ?",
-                    (contract_ticker, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM prediction_observations ORDER BY epoch_ts DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM prediction_observations{where_clause} "
+                "ORDER BY epoch_ts DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
             result = []
             for row in rows:
                 item = dict(row)
                 item["payload"] = json.loads(item.pop("payload_json") or "{}")
                 result.append(item)
             return result
-
 
     def record_checkpoint_prediction(
         self,
