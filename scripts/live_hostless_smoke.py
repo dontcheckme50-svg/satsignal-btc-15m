@@ -11,6 +11,13 @@ import time
 import urllib.error
 import urllib.request
 
+from app.live_readiness import (
+    binance_diagnostics_problems,
+    evidence_readiness_problems,
+    integrity_guard_problems,
+    resource_metrics_problems,
+)
+
 BASE = os.environ.get("HOSTLESS_BASE_URL", "").strip().rstrip("/")
 if not BASE:
     print("FAIL: HOSTLESS_BASE_URL secret is not configured.")
@@ -60,6 +67,8 @@ def check_once():
         problems.append("orchestrator has no snapshot")
     if runtime.get("health") != "HEALTHY":
         problems.append(f"orchestrator health={runtime.get('health')!r}")
+    problems.extend(resource_metrics_problems(runtime.get("resource_metrics")))
+    problems.extend(integrity_guard_problems(runtime.get("integrity_guard")))
     if runtime.get("market_data_ready") is not True:
         problems.append("market_data_ready is not true")
     if runtime.get("official_contract_active") is not True:
@@ -71,6 +80,8 @@ def check_once():
 
     state = get_json("/api/state")
     contract = state.get("contract") or {}
+    evidence = state.get("evidence") or {}
+    problems.extend(evidence_readiness_problems(evidence))
     if contract.get("is_official_kalshi") is not True:
         problems.append(
             "dashboard contract is not official "
@@ -145,11 +156,27 @@ def check_once():
             "deployed Hostless backend is missing Binance subscription diagnostics: "
             + ", ".join(missing_binance_diagnostics)
         )
+    problems.extend(binance_diagnostics_problems(
+        spot_diagnostics,
+        trade_stream_integrity_ok=runtime.get("trade_stream_integrity_ok"),
+        now=time.time(),
+        max_age_seconds=runtime.get("evidence_freshness_threshold_seconds", 5.0),
+    ))
     diagnostics = {
         "orchestrator_health": runtime.get("health"),
         "market_data_health": runtime.get("market_data_health"),
         "market_data_block_reasons": runtime.get("market_data_block_reasons"),
         "last_cycle_age_seconds": runtime.get("last_cycle_age_seconds"),
+        "last_cycle_duration_seconds": runtime.get("last_cycle_duration_seconds"),
+        "ledger_call_timings": runtime.get("ledger_call_timings"),
+        "radar_absorption_duration_ms": runtime.get("radar_absorption_duration_ms"),
+        "radar_leadership_duration_ms": runtime.get("radar_leadership_duration_ms"),
+        "resource_metrics": runtime.get("resource_metrics"),
+        "evidence_quality": {
+            "trade_flow_history_complete": evidence.get("trade_flow_history_complete"),
+            "cvd_contract_complete": evidence.get("cvd_contract_complete"),
+            "volatility_history_sufficient": evidence.get("volatility_history_sufficient"),
+        },
         "consecutive_cycle_errors": runtime.get("consecutive_cycle_errors"),
         "last_cycle_error": runtime.get("last_cycle_error"),
         "last_execution_error": runtime.get("last_execution_error"),
