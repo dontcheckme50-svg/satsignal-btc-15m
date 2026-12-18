@@ -1,4 +1,7 @@
-import pytest
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 from app.live_readiness import (
     binance_diagnostics_problems,
@@ -83,3 +86,20 @@ def test_integrity_guard_must_be_clean_not_merely_non_degraded():
     assert integrity_guard_problems({"status": "HEALTHY", "issue_count": 0, "issues": []}) == []
     warning = {"status": "WARNING", "issue_count": 1, "issues": [{"name": "trade_stream_integrity"}]}
     assert "trade_stream_integrity" in integrity_guard_problems(warning)[0]
+
+
+def test_live_smoke_script_imports_validator_without_calling_hostless():
+    root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env["HOSTLESS_BASE_URL"] = ""
+    result = subprocess.run(
+        [sys.executable, str(root / "scripts" / "live_hostless_smoke.py")],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 2
+    assert "HOSTLESS_BASE_URL secret is not configured" in result.stdout
