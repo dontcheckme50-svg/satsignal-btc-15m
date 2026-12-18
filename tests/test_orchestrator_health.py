@@ -343,3 +343,23 @@ def test_runtime_health_reports_fresh_trade_bars_independently_of_trade_stream_i
     assert health["trade_bar_fresh"] is True
     assert health["radar_input_health"]["trades"]["fresh"] is True
     assert health["trade_stream_integrity_ok"] is False
+
+
+
+def test_runtime_health_exposes_cached_resource_metrics(monkeypatch):
+    from app import orchestrator as orchestrator_module
+    expected = {
+        "available": True,
+        "sample_interval_seconds": 5.0,
+        "process_rss_bytes": 128 * 1024 * 1024,
+        "cgroup_memory_current_bytes": 160 * 1024 * 1024,
+        "cgroup_memory_limit_bytes": 256 * 1024 * 1024,
+        "cgroup_memory_percent": 62.5,
+        "cgroup_cpu_percent_of_limit": 12.0,
+    }
+    monkeypatch.setattr(orchestrator_module, "get_resource_metrics", lambda: expected)
+    orchestrator = _health_only_orchestrator()
+
+    health = orchestrator.get_runtime_health()
+
+    assert health["resource_metrics"] == expected
