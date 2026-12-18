@@ -199,6 +199,8 @@ class MarketDataHub:
             "coinbase_backoff_seconds": 0.0,
             "spot_retry_in_seconds": 0.0,
             "last_valid_binance_trade_ts": None,
+            "binance_subscription_acknowledged": False,
+            "binance_subscription_streams": [],
             "binance_frames_received": 0,
             "binance_last_frame_type": None,
             "binance_last_stream": None,
@@ -1191,6 +1193,30 @@ class MarketDataHub:
             candidates.append(url.replace("stream.binance.com:9443/", "stream.binance.com:443/", 1))
         return list(dict.fromkeys(candidates))
 
+    @staticmethod
+    def _binance_ws_connection_endpoint(url: str) -> str:
+        """Use the combined endpoint, then explicitly subscribe to required streams."""
+        return str(url).split("?", 1)[0]
+
+    @staticmethod
+    def _binance_subscription_request() -> dict:
+        return {
+            "method": "SUBSCRIBE",
+            "params": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"],
+            "id": 1,
+        }
+
+    @staticmethod
+    def _binance_subscription_acknowledged(message, request_id: int = 1) -> bool:
+        return (
+            isinstance(message, dict)
+            and message.get("id") == request_id
+            and "code" not in message
+            and "msg" not in message
+            and "result" in message
+            and message.get("result") is None
+        )
+
     async def _run_binance_ws(self) -> None:
         # Binance documents both 443 and 9443. If one connection is accepted
         # but stays silent, try the alternate official endpoint before marking
@@ -1198,7 +1224,26 @@ class MarketDataHub:
         endpoints = self._binance_ws_endpoint_candidates(settings.binance_ws_url)
         for endpoint_index, endpoint in enumerate(endpoints):
             try:
-                async with websockets.connect(endpoint, ping_interval=20, open_timeout=8) as ws:
+                connection_endpoint = self._binance_ws_connection_endpoint(endpoint)
+                async with websockets.connect(connection_endpoint, ping_interval=20, open_timeout=8) as ws:
+                    request = self._binance_subscription_request()
+                    await ws.send(json.dumps(request))
+                    try:
+                        raw_ack = await asyncio.wait_for(ws.recv(), timeout=8)
+                        acknowledgement = json.loads(raw_ack) if raw_ack is not None else None
+                    except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
+                        raise RuntimeError(
+                            "Binance did not acknowledge the explicit aggTrade and depth subscriptions"
+                        ) from exc
+                    if not self._binance_subscription_acknowledged(acknowledgement, request["id"]):
+                        raise RuntimeError(
+                            "Binance rejected or failed to acknowledge required streams "
+                            f"(response={acknowledgement!r})"
+                        )
+                    self._update_spot_diagnostics(
+                        binance_subscription_acknowledged=True,
+                        binance_subscription_streams=list(request["params"]),
+                    )
                     self.mark_trade_stream_connected("BINANCE_SPOT")
                     loop = asyncio.get_running_loop()
                     last_valid_trade_mono = loop.time()
