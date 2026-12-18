@@ -1,4 +1,5 @@
 import pytest
+from app.config import settings
 from datetime import datetime, timezone
 from app.database import PredictionLedger
 from app.feeds import MarketDataHub
