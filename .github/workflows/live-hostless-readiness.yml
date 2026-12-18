@@ -1,6 +1,9 @@
 name: Live Hostless Readiness
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
   schedule:
     - cron: "*/10 * * * *"
