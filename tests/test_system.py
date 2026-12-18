@@ -385,8 +385,8 @@ def test_stale_kalshi_refresh_keeps_active_official_contract_for_research_only()
     hub.ingest_trade(now - 1.0, 90010.0, 0.02, False, "BINANCE_SPOT")
     hub.kalshi_contract = _contract(
         open_timestamp=now - 100.0,
-        close_timestamp=now + 590.0,
-        seconds_remaining=590.0,
+        close_timestamp=now + 800.0,
+        seconds_remaining=800.0,
     )
     hub.last_kalshi_ts = now - 29.0
     orchestrator = PredictorOrchestrator(hub, PredictionLedger())
@@ -3440,8 +3440,8 @@ def test_prediction_observation_preserves_official_brti_source_and_receipt_timin
     now = time.time()
     contract = _contract(
         open_timestamp=now - 10.0,
-        close_timestamp=now + 800.0,
-        seconds_remaining=800.0,
+        close_timestamp=now + 590.0,
+        seconds_remaining=590.0,
     )
     hub = MarketDataHub()
     hub.ingest_trade(now, 90010.0, 0.2, False, "BINANCE_SPOT")
