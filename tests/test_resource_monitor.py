@@ -11,7 +11,7 @@ def test_resource_monitor_reads_rss_and_cgroup_limits_and_caches(tmp_path):
     proc = tmp_path / "proc"
     cgroup = tmp_path / "cgroup"
     _write(proc, "self/statm", "100 25 0 0 0 0 0")
-    _write(proc, "self/stat", "42 (worker process) S " + " ".join(["0"] * 10) + "100 50")
+    _write(proc, "self/stat", "42 (worker process) S " + " ".join(["0"] * 11) + "100 50")
     _write(cgroup, "memory.current", "524288")
     _write(cgroup, "memory.max", "1048576")
     _write(cgroup, "cpu.max", "50000 100000")
@@ -38,7 +38,7 @@ def test_resource_monitor_reads_rss_and_cgroup_limits_and_caches(tmp_path):
     clock_value[0] = 12.0
     assert monitor.snapshot()["cgroup_memory_current_bytes"] == 524288
 
-    _write(proc, "self/stat", "42 (worker process) S " + " ".join(["0"] * 10) + "150 50")
+    _write(proc, "self/stat", "42 (worker process) S " + " ".join(["0"] * 11) + "150 50")
     _write(cgroup, "cpu.stat", "usage_usec 1500000\n")
     clock_value[0] = 16.0
     second = monitor.snapshot()
