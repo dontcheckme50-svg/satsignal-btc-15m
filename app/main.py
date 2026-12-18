@@ -787,6 +787,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <div class="kv"><span>Integrity Check</span><span id="storage-integrity">--</span></div>
         <div class="kv"><span>Persistent Volume</span><span id="storage-persistence">--</span></div>
         <div class="kv"><span>Database Size</span><span id="storage-size">--</span></div>
+        <div class="kv"><span>Database Quota</span><span id="storage-quota">--</span></div>
       </div>
       <div>
         <div class="kv"><span>Prediction Records</span><span id="storage-predictions">--</span></div>
@@ -794,6 +795,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <div class="kv"><span>Absorption / Reversal Events</span><span id="storage-absorption-observations">--</span></div>
         <div class="kv"><span>Engine F Locks</span><span id="storage-forecast-locks">--</span></div>
         <div class="kv"><span>Paper Trades / Exchange</span><span id="storage-trades-exchange">--</span></div>
+      </div>
+      <div>
+        <div class="kv"><span>Settlement-win Radar Size</span><span id="storage-size-settlement-radar">--</span></div>
+        <div class="kv"><span>Multi-exchange History Size</span><span id="storage-size-multi-exchange">--</span></div>
+        <div class="kv"><span>Prediction History Size</span><span id="storage-size-prediction-history">--</span></div>
+        <div class="kv"><span>Leadership Raw Size</span><span id="storage-size-leadership-raw">--</span></div>
+        <div class="kv"><span>Absorption / Reversal Size</span><span id="storage-size-absorption">--</span></div>
       </div>
     </div>
     <div class="rationale" id="storage-note">Live read-only storage diagnostics. This panel does not change the active database or prediction logic.</div>
@@ -1607,17 +1615,45 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       set("storage-journal", h.journal_mode || "--");
       set("storage-integrity", h.integrity_check || "--");
       set("storage-persistence", h.provider === "SUPABASE" ? "SUPABASE MANAGED" : "UNAVAILABLE");
-      set("storage-size", h.database_size_bytes != null ? (Number(h.database_size_bytes)/1048576).toFixed(2)+" MB" : "--");
+      const formatStorageMB = (bytes) => bytes != null
+        ? (Number(bytes) / 1048576).toFixed(2) + " MB" : "--";
+      set("storage-size", formatStorageMB(h.database_size_bytes));
+      const quotaBytes = Number(h.database_size_quota_bytes || 0);
+      const databaseBytes = Number(h.database_size_bytes || 0);
+      const quotaPercent = h.database_size_percent_of_quota;
+      const quotaText = quotaBytes > 0
+        ? formatStorageMB(databaseBytes) + " / " + formatStorageMB(quotaBytes)
+          + (quotaPercent != null ? " (" + Number(quotaPercent).toFixed(1) + "%)" : "")
+        : "Not configured";
+      set("storage-quota", quotaText);
+      const tableSizes = h.table_size_bytes || {};
+      set("storage-size-settlement-radar", formatStorageMB(tableSizes.settlement_win_radar_observations));
+      set("storage-size-multi-exchange", formatStorageMB(tableSizes.multi_exchange_reference));
+      set("storage-size-prediction-history", formatStorageMB(tableSizes.prediction_observations));
+      set("storage-size-leadership-raw", formatStorageMB(tableSizes.radar_leadership_raw_observations));
+      set("storage-size-absorption", formatStorageMB(tableSizes.absorption_reversal_observations));
       set("storage-predictions", counts.predictions ?? 0);
       set("storage-observations", counts.prediction_observations ?? 0);
       set("storage-absorption-observations", counts.absorption_reversal_observations ?? 0);
       set("storage-forecast-locks", counts.forecast_locks ?? 0);
       set("storage-trades-exchange", (counts.trades ?? 0)+" / "+(counts.multi_exchange_reference ?? 0));
-      document.getElementById("storage-note").textContent = h.provider === "SUPABASE" && h.connection_check === "ok"
-        ? (h.record_counts_estimated
+      const storageNote = document.getElementById("storage-note");
+      if (h.provider === "SUPABASE" && h.connection_check === "ok") {
+        if (h.database_size_over_quota === true) {
+          storageNote.textContent = "WARNING: " + (h.database_size_quota_label || "Configured database-size quota")
+            + " exceeded. Database usage is " + quotaText
+            + ". This is separate from the project's physical disk limit; archive history or adjust the configured quota before service restrictions occur.";
+          storageNote.style.color = "var(--down)";
+        } else {
+          storageNote.textContent = h.record_counts_estimated
             ? "Supabase PostgreSQL is active. Database/table sizes are measured; row counts are PostgreSQL estimates refreshed every 60 seconds."
-            : "Supabase PostgreSQL is active. Connection and ledger record counts are verified.")
-        : "Supabase PostgreSQL connection is unavailable. Check the private DATABASE_URL secret and database connectivity.";
+            : "Supabase PostgreSQL is active. Connection and ledger record counts are verified.";
+          storageNote.style.color = "";
+        }
+      } else {
+        storageNote.textContent = "Supabase PostgreSQL connection is unavailable. Check the private DATABASE_URL secret and database connectivity.";
+        storageNote.style.color = "var(--down)";
+      }
     } catch(e) {
       statusEl.textContent = "UNAVAILABLE";
       statusEl.style.color = "var(--down)";
