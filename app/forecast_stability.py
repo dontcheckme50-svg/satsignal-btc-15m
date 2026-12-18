@@ -166,3 +166,21 @@ class ForecastStabilityFilter:
             candidate_seconds=round(candidate_seconds, 2),
             status=status,
         )
+
+
+def gate_actionable_signal(raw_action_signal: Signal, stable_signal: Signal) -> Signal:
+    """Block a reversal until hysteresis confirms it; preserve initial two-vote lock.
+
+    Initial direction is still protected by the official two-consecutive-
+    evaluation lock. The time-based filter adds a separate, stronger safeguard
+    against flipping an already established direction on a brief counter-move.
+    """
+    raw_signal = Signal(raw_action_signal)
+    confirmed_signal = Signal(stable_signal)
+    if (
+        raw_signal in (Signal.UP, Signal.DOWN)
+        and confirmed_signal in (Signal.UP, Signal.DOWN)
+        and confirmed_signal != raw_signal
+    ):
+        return Signal.WAIT
+    return raw_signal

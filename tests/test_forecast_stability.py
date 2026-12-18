@@ -1,4 +1,4 @@
-from app.forecast_stability import ForecastStabilityFilter
+from app.forecast_stability import ForecastStabilityFilter, gate_actionable_signal
 from app.models import Signal
 
 
@@ -59,3 +59,25 @@ def test_neutral_evidence_releases_old_direction_after_timeout():
     for second in range(6, 28):
         result = filt.update("contract-a", Signal.WAIT, 0.50, 100.0 + second)
     assert result.signal == Signal.WAIT
+
+
+
+def test_initial_actionable_direction_remains_subject_to_two_vote_lock():
+    # Stability hysteresis is a reversal guard, not a replacement for the
+    # existing two-consecutive-evaluation initial lock.
+    assert gate_actionable_signal(Signal.UP, Signal.WAIT) == Signal.UP
+    assert gate_actionable_signal(Signal.DOWN, Signal.WAIT) == Signal.DOWN
+
+
+def test_opposite_action_is_withheld_until_reversal_is_stable():
+    assert gate_actionable_signal(Signal.DOWN, Signal.UP) == Signal.WAIT
+    assert gate_actionable_signal(Signal.UP, Signal.DOWN) == Signal.WAIT
+
+
+def test_actionable_direction_releases_only_matching_stable_side():
+    assert gate_actionable_signal(Signal.UP, Signal.UP) == Signal.UP
+    assert gate_actionable_signal(Signal.DOWN, Signal.DOWN) == Signal.DOWN
+
+
+def test_raw_wait_never_inherits_a_stale_stable_direction():
+    assert gate_actionable_signal(Signal.WAIT, Signal.UP) == Signal.WAIT
