@@ -1636,48 +1636,54 @@ class PredictionLedger:
                 )
                 updated += 1
 
-            absorption_rows = conn.execute(
-                """SELECT id, signal, strike_price FROM absorption_reversal_observations
-                   WHERE contract_ticker = ? AND settled = 0""",
-                (contract_ticker,),
-            ).fetchall()
-            for observation in absorption_rows:
-                observation_outcome = official_result if official_result in ("UP", "DOWN") else (
-                    "UP" if settlement_price >= float(observation["strike_price"]) else "DOWN"
-                )
-                direction_correct = int(observation["signal"] == observation_outcome)
-                conn.execute(
-                    """UPDATE absorption_reversal_observations SET settled = 1,
-                       settlement_source = ?, actual_outcome = ?, direction_correct = ?
-                       WHERE id = ? AND settled = 0""",
-                    (settlement_source, observation_outcome, direction_correct, observation["id"]),
-                )
+            actual_outcome_sql = (
+                "CASE WHEN ? IN ('UP','DOWN') THEN ? "
+                "ELSE CASE WHEN ? >= strike_price THEN 'UP' ELSE 'DOWN' END END"
+            )
+            actual_up_sql = (
+                "CASE WHEN ? = 'UP' THEN 1.0 WHEN ? = 'DOWN' THEN 0.0 "
+                "ELSE CASE WHEN ? >= strike_price THEN 1.0 ELSE 0.0 END END"
+            )
 
-            win_radar_rows = conn.execute(
-                """SELECT id, signal, up_probability, strike_price FROM settlement_win_radar_observations
-                   WHERE contract_ticker = ? AND settled = 0""",
-                (contract_ticker,),
-            ).fetchall()
-            for observation in win_radar_rows:
-                actual_up = 1.0 if official_result == "UP" else 0.0 if official_result == "DOWN" else (
-                    1.0 if settlement_price >= float(observation["strike_price"]) else 0.0
-                )
-                actual_outcome_for_radar = "UP" if actual_up == 1.0 else "DOWN"
-                direction_correct = (
-                    None if observation["signal"] == "WAIT"
-                    else int(observation["signal"] == actual_outcome_for_radar)
-                )
-                brier = (float(observation["up_probability"]) - actual_up) ** 2
-                conn.execute(
-                    """UPDATE settlement_win_radar_observations SET settled = 1,
-                       settlement_source = ?, actual_outcome = ?, direction_correct = ?,
-                       brier_score = ? WHERE id = ? AND settled = 0""",
-                    (settlement_source, actual_outcome_for_radar, direction_correct,
-                     brier, observation["id"]),
-                )
+            # Grade each observation table with one set-based UPDATE instead of
+            # one database round trip per stored radar observation.
+            conn.execute(
+                f"""UPDATE absorption_reversal_observations
+                    SET settled = 1,
+                        settlement_source = ?,
+                        actual_outcome = {actual_outcome_sql},
+                        direction_correct = CASE
+                            WHEN signal = {actual_outcome_sql} THEN 1 ELSE 0
+                        END
+                    WHERE contract_ticker = ? AND settled = 0""",
+                (
+                    settlement_source,
+                    official_result, official_result, settlement_price,
+                    official_result, official_result, settlement_price,
+                    contract_ticker,
+                ),
+            )
 
-            # Persist proxy settlement metadata for reconciliation; official
-            # accuracy remains restricted to KALSHI_VERIFIED in the scoreboard.
+            conn.execute(
+                f"""UPDATE settlement_win_radar_observations
+                    SET settled = 1,
+                        settlement_source = ?,
+                        actual_outcome = {actual_outcome_sql},
+                        direction_correct = CASE
+                            WHEN signal = 'WAIT' THEN NULL
+                            WHEN signal = {actual_outcome_sql} THEN 1 ELSE 0
+                        END,
+                        brier_score = POWER(up_probability - {actual_up_sql}, 2)
+                    WHERE contract_ticker = ? AND settled = 0""",
+                (
+                    settlement_source,
+                    official_result, official_result, settlement_price,
+                    official_result, official_result, settlement_price,
+                    official_result, official_result, settlement_price,
+                    contract_ticker,
+                ),
+            )
+
             checkpoint_rows = conn.execute(
                 """SELECT id, signal, strike_price FROM checkpoint_predictions
                    WHERE contract_ticker = ? AND settled = 0""",
