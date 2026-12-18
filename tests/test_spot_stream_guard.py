@@ -25,11 +25,120 @@ def test_binance_endpoint_candidates_use_both_documented_ports():
     ]
 
 
+def test_binance_connection_uses_explicit_combined_stream_subscription():
+    configured = (
+        "wss://stream.binance.com:443/stream?"
+        "streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
+    )
+    assert MarketDataHub._binance_ws_connection_endpoint(configured) == (
+        "wss://stream.binance.com:443/stream"
+    )
+    assert MarketDataHub._binance_subscription_request() == {
+        "method": "SUBSCRIBE",
+        "params": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"],
+        "id": 1,
+    }
+
+
+def test_binance_subscription_requires_successful_ack_for_both_streams():
+    assert MarketDataHub._binance_subscription_acknowledged(
+        {"result": None, "id": 1}
+    )
+    assert not MarketDataHub._binance_subscription_acknowledged(
+        {"code": 2, "msg": "Invalid request", "id": 1}
+    )
+    assert not MarketDataHub._binance_subscription_acknowledged(
+        {"result": None, "id": 2}
+    )
+    assert not MarketDataHub._binance_subscription_acknowledged(
+        {"id": 1}
+    )
+
+
+@pytest.mark.asyncio
+async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    now = time.time()
+    sent = []
+    connected_urls = []
+    frames = [
+        {"result": None, "id": 1},
+        {
+            "stream": "btcusdt@aggTrade",
+            "data": {
+                "e": "aggTrade", "a": 101, "p": "60000.5", "q": "0.25",
+                "T": int(now * 1000), "m": False,
+            },
+        },
+        {
+            "stream": "btcusdt@depth20@100ms",
+            "data": {
+                "lastUpdateId": 500,
+                "bids": [["60000", "1.0"], ["59999", "2.0"]],
+                "asks": [["60001", "1.5"], ["60002", "2.5"]],
+            },
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, value):
+            sent.append(json.loads(value))
+
+        async def recv(self):
+            message = frames.pop(0)
+            if message.get("stream", "").endswith("depth20@100ms"):
+                hub._running = False
+            return json.dumps(message)
+
+    def fake_connect(url, **_kwargs):
+        connected_urls.append(url)
+        return FakeWebSocket()
+
+    monkeypatch.setattr(
+        feeds_module, "settings",
+        SimpleNamespace(
+            binance_ws_url=(
+                "wss://stream.binance.com:443/stream?"
+                "streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
+            ),
+            stale_feed_threshold_sec=5.0,
+        ),
+    )
+    monkeypatch.setattr(feeds_module.websockets, "connect", fake_connect)
+
+    await hub._run_binance_ws()
+
+    state = hub.snapshot_market_state()
+    diagnostics = hub._spot_diagnostics_snapshot()
+    assert connected_urls == ["wss://stream.binance.com:443/stream"]
+    assert sent == [MarketDataHub._binance_subscription_request()]
+    assert len(state["trades"]) == 1
+    assert state["live_price"] == pytest.approx(60000.5)
+    assert state["last_book_source"] == "BINANCE_SPOT"
+    assert len(state["bids"]) == 2
+    assert len(state["asks"]) == 2
+    assert diagnostics["binance_subscription_acknowledged"] is True
+    assert diagnostics["binance_subscription_streams"] == [
+        "btcusdt@aggTrade", "btcusdt@depth20@100ms"
+    ]
+    assert diagnostics["binance_agg_trade_frames_received"] == 1
+    assert diagnostics["binance_depth_frames_received"] == 1
+
+
 @pytest.mark.parametrize(
     "message",
     [
         "Binance WebSocket produced no frames before the feed-silence deadline",
         "Binance aggregate-trade stream is silent/stale (5.03s without a valid trade)",
+        "Binance did not acknowledge the explicit aggTrade and depth subscriptions",
+        "Binance rejected or failed to acknowledge required streams (response={'code': 2})",
     ],
 )
 def test_binance_trade_or_frame_silence_qualifies_for_alternate_endpoint(message):
