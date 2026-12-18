@@ -104,6 +104,8 @@ def check_once():
         "last_attempt_duration_seconds",
         "binance_backoff_seconds",
         "binance_frames_received",
+        "binance_subscription_acknowledged",
+        "binance_subscription_streams",
         "binance_last_frame_type",
         "binance_last_stream",
         "binance_last_payload_keys",

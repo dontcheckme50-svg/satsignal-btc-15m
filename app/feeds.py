@@ -1225,6 +1225,10 @@ class MarketDataHub:
         for endpoint_index, endpoint in enumerate(endpoints):
             try:
                 connection_endpoint = self._binance_ws_connection_endpoint(endpoint)
+                self._update_spot_diagnostics(
+                    binance_subscription_acknowledged=False,
+                    binance_subscription_streams=[],
+                )
                 async with websockets.connect(connection_endpoint, ping_interval=20, open_timeout=8) as ws:
                     request = self._binance_subscription_request()
                     await ws.send(json.dumps(request))
