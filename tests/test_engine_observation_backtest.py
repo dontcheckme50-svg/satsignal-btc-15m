@@ -6,7 +6,8 @@ from app.engine_observation_backtest import _model_snapshot, evaluate_engine_obs
 
 
 def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP",
-                 final_up=0.8, forecast_model="DOWN", forecast_up=0.3,
+                 final_up=0.8, final_pre_calibration_up=0.67,
+                 forecast_model="DOWN", forecast_up=0.3,
                  source="KALSHI_VERIFIED", settled=1):
     return {
         "contract_ticker": ticker,
@@ -26,7 +27,8 @@ def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP
             },
             "evidence": {"signal": "UP"},
             "early": {"signal": "UP", "up_prob": 0.75},
-            "final": {"signal": final_signal, "up_probability": final_up},
+            "final": {"signal": final_signal, "up_probability": final_up,
+                      "pre_calibration_up_probability": final_pre_calibration_up},
             # Forecast display signal may be overwritten by Engine E.
             "forecast": {"signal": "UP", "model_signal": forecast_model,
                          "up_probability": forecast_up},
@@ -668,3 +670,16 @@ def test_brti_only_baseline_requires_fresh_official_brti_and_observed_volatility
     proxy_only["payload"]["input_eligibility"] = {"official_brti_fresh": True}
     assert _model_snapshot(proxy_only, "brti_only") is None
 
+
+
+
+def test_final_pre_calibration_model_snapshot_uses_the_saved_unadjusted_probability():
+    row = _observation(
+        "KXBTC15M-PRE-CALIBRATION", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="UP", final_up=0.91,
+        final_pre_calibration_up=0.64,
+    )
+
+    snapshot = _model_snapshot(row, "final_pre_calibration")
+
+    assert snapshot == {"signal": "UP", "up_probability": 0.64}
