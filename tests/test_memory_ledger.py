@@ -1,5 +1,6 @@
 
 import threading
+import time
 from dataclasses import replace
 
 import pytest
@@ -70,3 +71,41 @@ def test_supabase_history_is_not_pruned_by_memory_retention_policy():
         limit=10, contract_ticker="KXBTC15M-HISTORY"
     )
     assert len(rows) == 3
+
+def test_official_observation_history_excludes_test_tickers_and_future_timestamps():
+    ledger = PredictionLedger()
+    now = time.time()
+    valid_ticker = "KXBTC15M-26DEC170000-00"
+    official_payload = {
+        "contract": {
+            "ticker": valid_ticker,
+            "is_official_kalshi": True,
+            "strike_source": "KALSHI_OFFICIAL",
+        }
+    }
+    ledger.record_prediction_observation(
+        valid_ticker, now - 1.0, 500.0, official_payload
+    )
+    ledger.record_prediction_observation(
+        "KXBTC15M-TEST-FIXTURE", now - 0.5, 500.0, {
+            "contract": {
+                "ticker": "KXBTC15M-TEST-FIXTURE",
+                "is_official_kalshi": True,
+                "strike_source": "KALSHI_OFFICIAL",
+            }
+        }
+    )
+    ledger.record_prediction_observation(
+        "KXBTC15M-26DEC170000-01", now + 60.0, 500.0, {
+            "contract": {
+                "ticker": "KXBTC15M-26DEC170000-01",
+                "is_official_kalshi": True,
+                "strike_source": "KALSHI_OFFICIAL",
+            }
+        }
+    )
+
+    rows = ledger.get_recent_prediction_observations(limit=10, official_only=True)
+
+    assert [row["contract_ticker"] for row in rows] == [valid_ticker]
+

@@ -450,7 +450,9 @@ async def get_history(limit: int = Query(default=50, ge=1, le=500)):
 
 @app.get("/api/prediction-observations")
 async def get_prediction_observations(limit: int = Query(default=100, ge=1, le=1000), contract_ticker: Optional[str] = None):
-    observations = await asyncio.to_thread(ledger.get_recent_prediction_observations, limit, contract_ticker)
+    observations = await asyncio.to_thread(
+        ledger.get_recent_prediction_observations, limit, contract_ticker, True
+    )
     return {"observations": observations}
 
 @app.get("/api/absorption-reversal/history")
