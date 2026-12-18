@@ -1,4 +1,4 @@
-import json, math, time
+import copy, json, math, threading, time
 import numpy as np
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -79,6 +79,9 @@ class PredictionLedger:
         self._engine_weights_cache_ts = 0.0
         self._forecast_calibration_cache = None
         self._forecast_calibration_cache_ts = 0.0
+        self._storage_health_cache = None
+        self._storage_health_cache_ts = 0.0
+        self._storage_health_cache_lock = threading.Lock()
         self._init_db()
 
     def _connect(self):
@@ -383,60 +386,96 @@ class PredictionLedger:
 
 
     def get_storage_health(self) -> dict:
-        """Report the live Supabase PostgreSQL connection and ledger row counts."""
-        try:
-            with self._connection() as conn:
-                conn.execute("SELECT 1").fetchone()
-                # Keep exact row counts, but fetch them in one round trip rather
-                # than issuing eight sequential COUNT queries over the network.
-                count_rows = conn.execute(
-                    """SELECT 'predictions' AS table_name, COUNT(*) AS row_count FROM predictions
-                       UNION ALL SELECT 'prediction_observations', COUNT(*) FROM prediction_observations
-                       UNION ALL SELECT 'checkpoint_predictions', COUNT(*) FROM checkpoint_predictions
-                       UNION ALL SELECT 'early_engine_checkpoints', COUNT(*) FROM early_engine_checkpoints
-                       UNION ALL SELECT 'absorption_reversal_observations', COUNT(*) FROM absorption_reversal_observations
-                       UNION ALL SELECT 'settlement_win_radar_observations', COUNT(*) FROM settlement_win_radar_observations
-                       UNION ALL SELECT 'forecast_locks', COUNT(*) FROM forecast_locks
-                       UNION ALL SELECT 'trades', COUNT(*) FROM trades
-                       UNION ALL SELECT 'multi_exchange_reference', COUNT(*) FROM multi_exchange_reference"""
-                ).fetchall()
-                counts = {row["table_name"]: int(row["row_count"]) for row in count_rows}
-                database_size_row = conn.execute(
-                    "SELECT pg_database_size(current_database()) AS size_bytes"
-                ).fetchone()
-                table_size_rows = conn.execute(
-                    """SELECT relname AS table_name,
-                              pg_total_relation_size(relid) AS total_bytes
-                       FROM pg_catalog.pg_statio_user_tables
-                       WHERE schemaname = current_schema()"""
-                ).fetchall()
-                database_size_bytes = int(database_size_row["size_bytes"])
-                table_size_bytes = {
-                    row["table_name"]: int(row["total_bytes"])
-                    for row in table_size_rows
+        """Return cached storage sizes and estimated row counts without table scans."""
+        now = time.monotonic()
+        with self._storage_health_cache_lock:
+            try:
+                with self._connection() as conn:
+                    # Always verify database connectivity; only expensive storage
+                    # metrics are cached.
+                    conn.execute("SELECT 1").fetchone()
+                    if (
+                        self._storage_health_cache is not None
+                        and now - self._storage_health_cache_ts < 60.0
+                    ):
+                        return copy.deepcopy(self._storage_health_cache)
+                    # PostgreSQL statistics provide bounded-cost row estimates.
+                    # Exact COUNT(*) scans over large observation tables caused
+                    # multi-second to 30+ second health requests on the free DB.
+                    count_rows = conn.execute(
+                        """SELECT c.relname AS table_name,
+                                  GREATEST(
+                                      COALESCE(s.n_live_tup, 0),
+                                      COALESCE(c.reltuples, 0),
+                                      0
+                                  )::bigint AS row_count
+                           FROM pg_catalog.pg_class c
+                           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                           LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid
+                           WHERE n.nspname = current_schema()
+                             AND c.relkind = 'r'
+                             AND c.relname IN (
+                                 'predictions', 'prediction_observations',
+                                 'checkpoint_predictions', 'early_engine_checkpoints',
+                                 'absorption_reversal_observations',
+                                 'settlement_win_radar_observations', 'forecast_locks',
+                                 'trades', 'multi_exchange_reference'
+                             )"""
+                    ).fetchall()
+                    table_names = (
+                        "predictions", "prediction_observations", "checkpoint_predictions",
+                        "early_engine_checkpoints", "absorption_reversal_observations",
+                        "settlement_win_radar_observations", "forecast_locks", "trades",
+                        "multi_exchange_reference",
+                    )
+                    counts = {name: 0 for name in table_names}
+                    counts.update({
+                        row["table_name"]: max(0, int(row["row_count"] or 0))
+                        for row in count_rows
+                    })
+                    database_size_row = conn.execute(
+                        "SELECT pg_database_size(current_database()) AS size_bytes"
+                    ).fetchone()
+                    table_size_rows = conn.execute(
+                        """SELECT relname AS table_name,
+                                  pg_total_relation_size(relid) AS total_bytes
+                           FROM pg_catalog.pg_statio_user_tables
+                           WHERE schemaname = current_schema()"""
+                    ).fetchall()
+                    database_size_bytes = int(database_size_row["size_bytes"])
+                    table_size_bytes = {
+                        row["table_name"]: int(row["total_bytes"])
+                        for row in table_size_rows
+                    }
+                result = {
+                    "status": "HEALTHY",
+                    "storage_type": "POSTGRESQL",
+                    "provider": "SUPABASE",
+                    "database_file_exists": None,
+                    "database_size_bytes": database_size_bytes,
+                    "table_size_bytes": table_size_bytes,
+                    "journal_mode": None,
+                    "integrity_check": "not_applicable",
+                    "connection_check": "ok",
+                    "record_counts": counts,
+                    "record_counts_estimated": True,
+                    "record_count_source": "PG_STAT_USER_TABLES_AND_RELTUPLES",
+                    "storage_metrics_cache_ttl_seconds": 60,
+                    "sampled_at_epoch": time.time(),
                 }
-            return {
-                "status": "HEALTHY",
-                "storage_type": "POSTGRESQL",
-                "provider": "SUPABASE",
-                "database_file_exists": None,
-                "database_size_bytes": database_size_bytes,
-                "table_size_bytes": table_size_bytes,
-                "journal_mode": None,
-                "integrity_check": "not_applicable",
-                "connection_check": "ok",
-                "record_counts": counts,
-            }
-        except Exception as exc:
-            return {
-                "status": "UNAVAILABLE",
-                "storage_type": "POSTGRESQL",
-                "provider": "SUPABASE",
-                "database_file_exists": None,
-                "integrity_check": "ERROR",
-                "connection_check": "failed",
-                "error_type": type(exc).__name__,
-            }
+                self._storage_health_cache = copy.deepcopy(result)
+                self._storage_health_cache_ts = now
+                return result
+            except Exception as exc:
+                return {
+                    "status": "UNAVAILABLE",
+                    "storage_type": "POSTGRESQL",
+                    "provider": "SUPABASE",
+                    "database_file_exists": None,
+                    "integrity_check": "ERROR",
+                    "connection_check": "failed",
+                    "error_type": type(exc).__name__,
+                }
 
     def record_early_engine_checkpoint(
         self, *, contract_ticker: str, timestamp_iso: str, epoch_ts: float,

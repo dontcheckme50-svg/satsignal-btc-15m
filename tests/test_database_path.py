@@ -22,6 +22,8 @@ def test_ledger_uses_supabase_postgres_without_local_database_path():
         "multi_exchange_reference",
     }
     assert set(health["record_counts"]) == expected_tables
+    assert health["record_counts_estimated"] is True
+    assert health["record_count_source"] == "PG_STAT_USER_TABLES_AND_RELTUPLES"
     assert isinstance(health["database_size_bytes"], int)
     assert health["database_size_bytes"] > 0
     assert expected_tables.issubset(set(health["table_size_bytes"]))
@@ -67,3 +69,39 @@ def test_checkpoint_ledger_is_immutable_and_settles_against_official_outcome():
     assert rows["BACKUP_5M"]["settled"] is True
     assert rows["BACKUP_5M"]["actual_outcome"] == "UP"
     assert rows["BACKUP_5M"]["won"] is None
+
+
+def test_storage_health_caches_metrics_but_still_checks_database_connection(monkeypatch):
+    ledger = PredictionLedger()
+    first = ledger.get_storage_health()
+    assert first["status"] == "HEALTHY"
+    statements = []
+
+    class Cursor:
+        def fetchone(self):
+            return {"ok": 1}
+
+    class PingOnlyConnection:
+        def execute(self, statement):
+            statements.append(statement)
+            assert statement == "SELECT 1"
+            return Cursor()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ledger, "_connect", lambda: PingOnlyConnection())
+    second = ledger.get_storage_health()
+    assert second == first
+    assert statements == ["SELECT 1"]
+
+    # Returned dictionaries are isolated from the internal cache.
+    second["record_counts"]["predictions"] = -999
+    third = ledger.get_storage_health()
+    assert third["record_counts"]["predictions"] >= 0
