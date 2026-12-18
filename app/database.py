@@ -1,4 +1,4 @@
-import copy, json, math, threading, time
+import copy, json, math, os, threading, time
 import numpy as np
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -450,12 +450,38 @@ class PredictionLedger:
                         row["table_name"]: int(row["total_bytes"])
                         for row in table_size_rows
                     }
+                quota_raw = os.getenv("SUPABASE_DATABASE_SIZE_QUOTA_BYTES")
+                try:
+                    database_size_quota_bytes = (
+                        int(quota_raw) if quota_raw is not None else 500 * 1024 * 1024
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    database_size_quota_bytes = 500 * 1024 * 1024
+                    quota_raw = None
+                database_size_quota_bytes = max(0, database_size_quota_bytes)
+                database_size_percent_of_quota = (
+                    round(database_size_bytes * 100.0 / database_size_quota_bytes, 2)
+                    if database_size_quota_bytes > 0 else None
+                )
                 result = {
                     "status": "HEALTHY",
                     "storage_type": "POSTGRESQL",
                     "provider": "SUPABASE",
                     "database_file_exists": None,
                     "database_size_bytes": database_size_bytes,
+                    "database_size_quota_bytes": database_size_quota_bytes or None,
+                    "database_size_quota_label": os.getenv(
+                        "SUPABASE_DATABASE_SIZE_QUOTA_LABEL",
+                        "Supabase Free database-size allowance",
+                    ),
+                    "database_size_quota_source": (
+                        "ENV" if quota_raw is not None else "DEFAULT_SUPABASE_FREE_PLAN"
+                    ),
+                    "database_size_percent_of_quota": database_size_percent_of_quota,
+                    "database_size_over_quota": (
+                        database_size_bytes > database_size_quota_bytes
+                        if database_size_quota_bytes > 0 else None
+                    ),
                     "table_size_bytes": table_size_bytes,
                     "journal_mode": None,
                     "integrity_check": "not_applicable",

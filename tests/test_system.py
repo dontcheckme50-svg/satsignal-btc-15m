@@ -2518,6 +2518,8 @@ def test_storage_health_reports_saved_postgres_record_counts():
     assert health["record_counts"]["predictions"] >= 0
     assert health["record_counts"]["trades"] >= 0
     assert health["record_counts_estimated"] is True
+    assert health["database_size_quota_bytes"] == 500 * 1024 * 1024
+    assert health["database_size_quota_source"] == "DEFAULT_SUPABASE_FREE_PLAN"
     assert health["storage_metrics_cache_ttl_seconds"] == 60
 
 
