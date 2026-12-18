@@ -1514,7 +1514,7 @@ async def test_kraken_trade_subscription_rejection_does_not_fake_trade_health(mo
     assert snap["trade_subscription_required"] is True
     assert snap["trade_subscription_confirmed"] is False
     assert snap["trade_status"] == "UNCONFIRMED"
-    assert snap["trade_subscription_error"] == "Kraken trade subscription rejected: trade channel unavailable"
+    assert snap["trade_subscription_error"] == "Kraken trade rejected: trade channel unavailable"
     assert snap["trade_messages_received"] == 0
 
 
