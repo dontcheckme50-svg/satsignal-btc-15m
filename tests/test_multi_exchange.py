@@ -1468,6 +1468,6 @@ def test_kraken_trade_health_is_independent_of_live_order_book():
     reference.kraken.update_state(trade_subscription_error="Kraken trade subscription rejected")
     rejected = reference.kraken.snapshot(now)
     assert rejected["status"] == "LIVE"
-    assert rejected["trade_status"] == "LIVE"
+    assert rejected["trade_status"] == "AWAITING_DATA"
     assert rejected["trade_subscription_error"] == "Kraken trade subscription rejected"
 
