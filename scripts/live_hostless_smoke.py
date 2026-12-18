@@ -69,6 +69,26 @@ def check_once():
     if runtime.get("order_book_source_matches_spot") is not True:
         problems.append("order book source does not match primary spot")
 
+    # A healthy process is not proof of resource headroom. Require real
+    # process and container measurements before calling Hostless ready.
+    resource_metrics = runtime.get("resource_metrics") or {}
+    if resource_metrics.get("available") is not True:
+        problems.append("runtime CPU/RAM resource metrics are unavailable")
+    process_rss = resource_metrics.get("process_rss_bytes")
+    if not isinstance(process_rss, (int, float)) or process_rss <= 0:
+        problems.append("process RSS measurement is unavailable")
+    cgroup_memory_current = resource_metrics.get("cgroup_memory_current_bytes")
+    cgroup_memory_limit = resource_metrics.get("cgroup_memory_limit_bytes")
+    cgroup_memory_percent = resource_metrics.get("cgroup_memory_percent")
+    if not isinstance(cgroup_memory_current, (int, float)) or cgroup_memory_current <= 0:
+        problems.append("container memory usage measurement is unavailable")
+    if not isinstance(cgroup_memory_limit, (int, float)) or cgroup_memory_limit <= 0:
+        problems.append("container memory limit is unavailable; memory headroom cannot be verified")
+    if not isinstance(cgroup_memory_percent, (int, float)):
+        problems.append("container memory utilization percentage is unavailable")
+    if not isinstance(resource_metrics.get("cgroup_cpu_percent_of_limit"), (int, float)):
+        problems.append("container CPU utilization relative to its limit is unavailable")
+
     state = get_json("/api/state")
     contract = state.get("contract") or {}
     if contract.get("is_official_kalshi") is not True:
@@ -150,6 +170,13 @@ def check_once():
         "market_data_health": runtime.get("market_data_health"),
         "market_data_block_reasons": runtime.get("market_data_block_reasons"),
         "last_cycle_age_seconds": runtime.get("last_cycle_age_seconds"),
+        "last_cycle_duration_seconds": runtime.get("last_cycle_duration_seconds"),
+        "ledger_call_timings": runtime.get("ledger_call_timings"),
+        "radar_absorption_duration_ms": runtime.get("radar_absorption_duration_ms"),
+        "radar_leadership_duration_ms": runtime.get("radar_leadership_duration_ms"),
+        "radar_absorption_errors": runtime.get("radar_absorption_errors"),
+        "radar_leadership_errors": runtime.get("radar_leadership_errors"),
+        "resource_metrics": resource_metrics,
         "consecutive_cycle_errors": runtime.get("consecutive_cycle_errors"),
         "last_cycle_error": runtime.get("last_cycle_error"),
         "last_execution_error": runtime.get("last_execution_error"),
