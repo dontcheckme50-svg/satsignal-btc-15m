@@ -385,8 +385,8 @@ def test_stale_kalshi_refresh_keeps_active_official_contract_for_research_only()
     hub.ingest_trade(now - 1.0, 90010.0, 0.02, False, "BINANCE_SPOT")
     hub.kalshi_contract = _contract(
         open_timestamp=now - 100.0,
-        close_timestamp=now + 800.0,
-        seconds_remaining=800.0,
+        close_timestamp=now + 590.0,
+        seconds_remaining=590.0,
     )
     hub.last_kalshi_ts = now - 29.0
     orchestrator = PredictorOrchestrator(hub, PredictionLedger())
@@ -3471,6 +3471,15 @@ def test_prediction_observation_preserves_official_brti_source_and_receipt_timin
     assert eligibility["brti_received_timestamp_epoch"] == pytest.approx(now - 0.2)
     assert eligibility["brti_age_seconds"] == pytest.approx(0.5)
     assert eligibility["brti_source_to_receipt_delay_seconds"] == pytest.approx(0.3)
+
+    # The immutable 10-minute checkpoint must preserve the same source/receipt
+    # timing evidence; otherwise its historical replay cannot validate BRTI age.
+    checkpoints = ledger.get_checkpoint_predictions(contract_ticker=contract.ticker)
+    primary = next(row for row in checkpoints if row["checkpoint_type"] == "PRIMARY_10M")
+    input_health = primary["payload"]["input_health"]
+    assert input_health["brti_source_timestamp_epoch"] == pytest.approx(now - 0.5)
+    assert input_health["brti_received_timestamp_epoch"] == pytest.approx(now - 0.2)
+    assert input_health["brti_source_to_receipt_delay_seconds"] == pytest.approx(0.3)
 
 
 def test_forecast_and_early_scoreboard_require_verified_kalshi_contracts():
