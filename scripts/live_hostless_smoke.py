@@ -8,8 +8,20 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 import urllib.error
 import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.live_readiness import (
+    binance_diagnostics_problems,
+    evidence_readiness_problems,
+    integrity_guard_problems,
+    resource_metrics_problems,
+)
 
 BASE = os.environ.get("HOSTLESS_BASE_URL", "").strip().rstrip("/")
 if not BASE:
@@ -50,6 +62,13 @@ def check_once():
         problems.append(f"process status={health.get('status')!r}")
     if health.get("storage_status") != "HEALTHY":
         problems.append(f"storage_status={health.get('storage_status')!r}")
+    storage = health.get("storage") or {}
+    database_size_bytes = storage.get("database_size_bytes")
+    table_size_bytes = storage.get("table_size_bytes")
+    if not isinstance(database_size_bytes, (int, float)) or database_size_bytes <= 0:
+        problems.append("PostgreSQL database size measurement is unavailable")
+    if not isinstance(table_size_bytes, dict) or not table_size_bytes:
+        problems.append("PostgreSQL per-table storage measurements are unavailable")
     if not health.get("has_live_snapshot"):
         problems.append("no live dashboard snapshot")
 
@@ -60,6 +79,8 @@ def check_once():
         problems.append("orchestrator has no snapshot")
     if runtime.get("health") != "HEALTHY":
         problems.append(f"orchestrator health={runtime.get('health')!r}")
+    problems.extend(resource_metrics_problems(runtime.get("resource_metrics")))
+    problems.extend(integrity_guard_problems(runtime.get("integrity_guard")))
     if runtime.get("market_data_ready") is not True:
         problems.append("market_data_ready is not true")
     if runtime.get("official_contract_active") is not True:
@@ -71,6 +92,8 @@ def check_once():
 
     state = get_json("/api/state")
     contract = state.get("contract") or {}
+    evidence = state.get("evidence") or {}
+    problems.extend(evidence_readiness_problems(evidence))
     if contract.get("is_official_kalshi") is not True:
         problems.append(
             "dashboard contract is not official "
@@ -145,11 +168,27 @@ def check_once():
             "deployed Hostless backend is missing Binance subscription diagnostics: "
             + ", ".join(missing_binance_diagnostics)
         )
+    problems.extend(binance_diagnostics_problems(
+        spot_diagnostics,
+        trade_stream_integrity_ok=runtime.get("trade_stream_integrity_ok"),
+        now=time.time(),
+        max_age_seconds=runtime.get("evidence_freshness_threshold_seconds", 5.0),
+    ))
     diagnostics = {
         "orchestrator_health": runtime.get("health"),
         "market_data_health": runtime.get("market_data_health"),
         "market_data_block_reasons": runtime.get("market_data_block_reasons"),
         "last_cycle_age_seconds": runtime.get("last_cycle_age_seconds"),
+        "last_cycle_duration_seconds": runtime.get("last_cycle_duration_seconds"),
+        "ledger_call_timings": runtime.get("ledger_call_timings"),
+        "radar_absorption_duration_ms": runtime.get("radar_absorption_duration_ms"),
+        "radar_leadership_duration_ms": runtime.get("radar_leadership_duration_ms"),
+        "resource_metrics": runtime.get("resource_metrics"),
+        "evidence_quality": {
+            "trade_flow_history_complete": evidence.get("trade_flow_history_complete"),
+            "cvd_contract_complete": evidence.get("cvd_contract_complete"),
+            "volatility_history_sufficient": evidence.get("volatility_history_sufficient"),
+        },
         "consecutive_cycle_errors": runtime.get("consecutive_cycle_errors"),
         "last_cycle_error": runtime.get("last_cycle_error"),
         "last_execution_error": runtime.get("last_execution_error"),
@@ -169,6 +208,8 @@ def check_once():
         "market_data_ready": runtime.get("market_data_ready"),
         "official_brti_fresh": runtime.get("official_brti_fresh"),
         "storage_status": health.get("storage_status"),
+        "database_size_bytes": database_size_bytes,
+        "table_size_bytes": table_size_bytes,
         "feeds": feed_summary,
         "diagnostics": diagnostics,
     }

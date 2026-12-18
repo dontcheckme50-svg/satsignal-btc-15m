@@ -401,12 +401,27 @@ class PredictionLedger:
                        UNION ALL SELECT 'multi_exchange_reference', COUNT(*) FROM multi_exchange_reference"""
                 ).fetchall()
                 counts = {row["table_name"]: int(row["row_count"]) for row in count_rows}
+                database_size_row = conn.execute(
+                    "SELECT pg_database_size(current_database()) AS size_bytes"
+                ).fetchone()
+                table_size_rows = conn.execute(
+                    """SELECT relname AS table_name,
+                              pg_total_relation_size(relid) AS total_bytes
+                       FROM pg_catalog.pg_statio_user_tables
+                       WHERE schemaname = current_schema()"""
+                ).fetchall()
+                database_size_bytes = int(database_size_row["size_bytes"])
+                table_size_bytes = {
+                    row["table_name"]: int(row["total_bytes"])
+                    for row in table_size_rows
+                }
             return {
                 "status": "HEALTHY",
                 "storage_type": "POSTGRESQL",
                 "provider": "SUPABASE",
                 "database_file_exists": None,
-                "database_size_bytes": None,
+                "database_size_bytes": database_size_bytes,
+                "table_size_bytes": table_size_bytes,
                 "journal_mode": None,
                 "integrity_check": "not_applicable",
                 "connection_check": "ok",
