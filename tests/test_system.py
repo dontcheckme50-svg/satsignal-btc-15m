@@ -3012,7 +3012,17 @@ def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(
         async def __aexit__(self, *args):
             return None
 
+        async def send(self, value):
+            request = json.loads(value)
+            assert request == MarketDataHub._binance_subscription_request()
+
+        def __init__(self):
+            self.acknowledged = False
+
         async def recv(self):
+            if not self.acknowledged:
+                self.acknowledged = True
+                return json.dumps({"result": None, "id": 1})
             await asyncio.sleep(0.005)
             return json.dumps({
                 "stream": "btcusdt@depth20@100ms",

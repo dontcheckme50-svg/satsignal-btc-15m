@@ -1346,7 +1346,10 @@ class MarketDataHub:
                                 )
                     finally:
                         self.mark_trade_stream_disconnected("BINANCE_SPOT")
-        
+                # A deliberate service shutdown must not open the alternate
+                # endpoint after the active socket has been closed.
+                if not self._running:
+                    return
         
             except Exception as exc:
                 is_connection_failure = isinstance(
