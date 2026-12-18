@@ -540,7 +540,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <body>
   <div class="header">
     <div><div class="title">SATSIGNAL BTC 15M</div><div class="sub" id="contract-meta">Connecting... | <a class="api-link" href="/docs" target="_blank">API Docs (/docs)</a></div></div>
-    <div class="timers"><div class="timer-box"><div class="cp-val" id="cp-countdown">--:--</div><div class="sub">Checkpoint (3m)</div></div><div class="timer-box"><div class="big-val" id="countdown">--:--</div><div class="sub" id="server-time">Settlement</div></div><div class="timer-box"><div class="health-val" id="system-health">CHECKING</div><div class="sub" id="market-health">Market data status</div></div></div>
+    <div class="timers"><div class="timer-box"><div class="cp-val" id="cp-countdown">--:--</div><div class="sub">Checkpoint (3m)</div></div><div class="timer-box"><div class="big-val" id="countdown">--:--</div><div class="sub" id="server-time">Settlement</div></div><div class="timer-box"><div class="health-val" id="system-health">CHECKING</div><div class="sub" id="market-health">Market data status</div><div class="sub" id="resource-health">CPU / RAM telemetry loading</div></div></div>
   </div>
   <div class="card" id="market-control-summary" style="margin-bottom:12px;border:1px solid #334155;">
     <h3>MARKET CONTROL — WHO HAS THE EDGE? <span id="mc-status" class="badge sig-WAIT">BUILDING</span></h3>
@@ -1537,6 +1537,26 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const res = await fetch("/api/orchestrator/health", {cache:"no-store"});
       if (!res.ok) throw new Error("Health endpoint returned HTTP " + res.status);
       const h = await res.json();
+      const resourceEl = document.getElementById("resource-health");
+      const resources = h.resource_metrics || {};
+      const mib = (value) => Number.isFinite(Number(value)) ? (Number(value) / 1048576).toFixed(1) : null;
+      if (resources.available === true && mib(resources.process_rss_bytes) !== null) {
+        const cpuValue = resources.cgroup_cpu_percent_of_limit ?? resources.process_cpu_percent_one_core;
+        const cpuBasis = resources.cgroup_cpu_percent_of_limit != null ? "of quota" : "of one core";
+        const cpuText = cpuValue == null ? "CPU --" : `CPU ${Number(cpuValue).toFixed(1)}% ${cpuBasis}`;
+        const memoryCurrent = mib(resources.cgroup_memory_current_bytes);
+        const memoryLimit = mib(resources.cgroup_memory_limit_bytes);
+        const memoryPercent = Number.isFinite(Number(resources.cgroup_memory_percent))
+          ? ` (${Number(resources.cgroup_memory_percent).toFixed(1)}%)` : "";
+        const memoryText = memoryCurrent !== null && memoryLimit !== null
+          ? `container RAM ${memoryCurrent}/${memoryLimit} MB${memoryPercent}`
+          : `process RAM ${mib(resources.process_rss_bytes)} MB`;
+        resourceEl.textContent = `${cpuText} · ${memoryText} · RSS ${mib(resources.process_rss_bytes)} MB`;
+        resourceEl.style.color = "var(--muted)";
+      } else {
+        resourceEl.textContent = "CPU / RAM telemetry unavailable";
+        resourceEl.style.color = "var(--wait)";
+      }
       systemEl.textContent = h.health || "UNKNOWN";
       systemEl.style.color = h.health === "HEALTHY" ? "var(--up)" : (h.health === "DEGRADED" || h.health === "STOPPED" ? "var(--down)" : "var(--wait)");
       const guard = h.integrity_guard || {};
@@ -1554,6 +1574,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       systemEl.style.color = "var(--down)";
       marketEl.textContent = "Health check failed · " + detail;
       marketEl.style.color = "var(--wait)";
+      document.getElementById("resource-health").textContent = "CPU / RAM telemetry unavailable";
     }
   }
   async function fetchAbsorptionReversalStats() {
