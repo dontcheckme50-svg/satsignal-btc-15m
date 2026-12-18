@@ -92,6 +92,26 @@ def _normalise_observation(raw: dict) -> dict | None:
 
 def _model_snapshot(row: dict, model: str) -> dict | None:
     payload = row["payload"]
+    if model == "brti_only":
+        evidence = payload.get("evidence") or {}
+        eligibility = payload.get("input_eligibility") or {}
+        if not isinstance(evidence, dict) or not isinstance(eligibility, dict):
+            return None
+        brti_price = evidence.get("official_brti_price")
+        brti_age = evidence.get("official_brti_age_seconds")
+        strike_z = evidence.get("strike_z_score")
+        if (
+            eligibility.get("official_brti_fresh") is not True
+            or not _finite(brti_price) or float(brti_price) <= 0.0
+            or not _finite(brti_age) or float(brti_age) < 0.0
+            or evidence.get("volatility_history_sufficient") is not True
+            or not _finite(strike_z)
+        ):
+            return None
+        probability = 0.5 * (1.0 + math.erf(float(strike_z) / math.sqrt(2.0)))
+        probability = float(min(0.98, max(0.02, probability)))
+        signal = "UP" if probability > 0.5 else "DOWN" if probability < 0.5 else "WAIT"
+        return {"signal": signal, "up_probability": probability}
     if model == "evidence":
         section, signal_key, probability_key = payload.get("evidence"), "signal", None
     elif model == "early":
@@ -930,7 +950,7 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
         "train": [r for r in accepted if r["contract_ticker"] in train_contracts],
         "holdout": [r for r in accepted if r["contract_ticker"] in holdout_contracts],
     }
-    model_names = ("evidence", "early", "final", "forecast")
+    model_names = ("brti_only", "evidence", "early", "final", "forecast")
     walk_forward_folds = []
     walk_forward_contracts = contract_order[2:] if len(contract_order) >= 3 else []
     for index, test_ticker in enumerate(walk_forward_contracts, start=2):
@@ -996,6 +1016,7 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
             "weakness_and_regime_are_contextual_controls_not_directional_votes": True,
             "forecast_uses_model_signal_not_arbiter_overwritten_display_signal": True,
             "probability_brier_and_log_loss_are_contract_balanced": True,
+            "brti_only_baseline_uses_fresh_official_brti_and_observed_volatility": True,
             "calibration_bins_are_snapshot_weighted_descriptive_diagnostics": True,
         },
         "limitations": [

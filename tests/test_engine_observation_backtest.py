@@ -1,6 +1,8 @@
+import math
+
 import pytest
 
-from app.engine_observation_backtest import evaluate_engine_observations
+from app.engine_observation_backtest import _model_snapshot, evaluate_engine_observations
 
 
 def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP",
@@ -625,3 +627,44 @@ def test_calibration_reports_snapshot_and_contract_balanced_bins_separately():
     assert sum(bucket["count"] for bucket in train["calibration_bins"]) == 3
     assert sum(bucket["contracts"] for bucket in train["contract_balanced_calibration_bins"]) == 1
     assert train["contract_balanced_calibration_bins"][3]["contracts"] == 1
+
+
+def test_brti_only_baseline_requires_fresh_official_brti_and_observed_volatility():
+    row = _observation(
+        "KXBTC15M-BRTI-BASELINE", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="UP", forecast_model="UP",
+    )
+    row["payload"]["evidence"].update({
+        "strike_z_score": 0.5,
+        "official_brti_price": 100100.0,
+        "official_brti_age_seconds": 0.25,
+        "volatility_history_sufficient": True,
+    })
+    row["payload"]["input_eligibility"] = {"official_brti_fresh": True}
+
+    snapshot = _model_snapshot(row, "brti_only")
+
+    assert snapshot is not None
+    assert snapshot["signal"] == "UP"
+    assert snapshot["up_probability"] == pytest.approx(
+        0.5 * (1.0 + math.erf(0.5 / math.sqrt(2.0)))
+    )
+
+    stale = _observation(
+        "KXBTC15M-BRTI-BASELINE-STALE", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="UP", forecast_model="UP",
+    )
+    stale["payload"]["evidence"].update(row["payload"]["evidence"])
+    stale["payload"]["evidence"]["official_brti_age_seconds"] = 6.0
+    stale["payload"]["input_eligibility"] = {"official_brti_fresh": False}
+    assert _model_snapshot(stale, "brti_only") is None
+
+    proxy_only = _observation(
+        "KXBTC15M-BRTI-BASELINE-PROXY", 400.0, 1000.0, 600.0,
+        outcome="UP", final_signal="UP", forecast_model="UP",
+    )
+    proxy_only["payload"]["evidence"].update(row["payload"]["evidence"])
+    proxy_only["payload"]["evidence"]["official_brti_price"] = None
+    proxy_only["payload"]["input_eligibility"] = {"official_brti_fresh": True}
+    assert _model_snapshot(proxy_only, "brti_only") is None
+
