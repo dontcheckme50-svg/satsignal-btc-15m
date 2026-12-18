@@ -92,12 +92,31 @@ def check_once():
             age = item.get("age_seconds") if item else None
             problems.append(f"{name} status={status!r}, age_seconds={age!r}")
 
+    diagnostics = {
+        "orchestrator_health": runtime.get("health"),
+        "market_data_health": runtime.get("market_data_health"),
+        "market_data_block_reasons": runtime.get("market_data_block_reasons"),
+        "last_cycle_age_seconds": runtime.get("last_cycle_age_seconds"),
+        "consecutive_cycle_errors": runtime.get("consecutive_cycle_errors"),
+        "last_cycle_error": runtime.get("last_cycle_error"),
+        "last_execution_error": runtime.get("last_execution_error"),
+        "last_settlement_error": runtime.get("last_settlement_error"),
+        "last_checkpoint_error": runtime.get("last_checkpoint_error"),
+        "order_book_source_matches_spot": runtime.get("order_book_source_matches_spot"),
+        "spot_age_seconds": runtime.get("spot_age_seconds"),
+        "order_book_age_seconds": runtime.get("order_book_age_seconds"),
+        "latest_trade_age_seconds": runtime.get("latest_trade_age_seconds"),
+        "latest_trade_bar_age_seconds": runtime.get("latest_trade_bar_age_seconds"),
+        "trade_stream_integrity_ok": runtime.get("trade_stream_integrity_ok"),
+        "integrity_guard": runtime.get("integrity_guard"),
+    }
     return problems, {
         "contract": ticker,
         "market_data_ready": runtime.get("market_data_ready"),
         "official_brti_fresh": runtime.get("official_brti_fresh"),
         "storage_status": health.get("storage_status"),
         "feeds": feed_summary,
+        "diagnostics": diagnostics,
     }
 
 
