@@ -118,6 +118,8 @@ def _model_snapshot(row: dict, model: str) -> dict | None:
         section, signal_key, probability_key = payload.get("early"), "signal", "up_prob"
     elif model == "final":
         section, signal_key, probability_key = payload.get("final"), "signal", "up_probability"
+    elif model == "final_pre_calibration":
+        section, signal_key, probability_key = payload.get("final"), "signal", "pre_calibration_up_probability"
     elif model == "forecast":
         section, signal_key, probability_key = payload.get("forecast"), "model_signal", "up_probability"
     else:
@@ -950,7 +952,7 @@ def evaluate_engine_observations(rows: Iterable[dict], holdout_fraction: float =
         "train": [r for r in accepted if r["contract_ticker"] in train_contracts],
         "holdout": [r for r in accepted if r["contract_ticker"] in holdout_contracts],
     }
-    model_names = ("brti_only", "evidence", "early", "final", "forecast")
+    model_names = ("brti_only", "evidence", "early", "final", "final_pre_calibration", "forecast")
     walk_forward_folds = []
     walk_forward_contracts = contract_order[2:] if len(contract_order) >= 3 else []
     for index, test_ticker in enumerate(walk_forward_contracts, start=2):
