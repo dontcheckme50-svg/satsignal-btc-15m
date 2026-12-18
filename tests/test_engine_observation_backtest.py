@@ -1,6 +1,8 @@
+import math
+
 import pytest
 
-from app.engine_observation_backtest import evaluate_engine_observations
+from app.engine_observation_backtest import _model_snapshot, evaluate_engine_observations
 
 
 def _observation(ticker, epoch, close, remaining, outcome="UP", final_signal="UP",
