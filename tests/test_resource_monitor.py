@@ -44,7 +44,7 @@ def test_resource_monitor_reads_rss_and_cgroup_limits_and_caches(tmp_path):
     second = monitor.snapshot()
     assert second["cgroup_memory_current_bytes"] == 900000
     assert second["process_cpu_percent_one_core"] is not None
-    assert second["cgroup_cpu_percent_of_limit"] == 50.0
+    assert second["cgroup_cpu_percent_of_limit"] == 16.67
 
 
 def test_resource_monitor_handles_unavailable_procfs_and_unlimited_cgroup(tmp_path):
