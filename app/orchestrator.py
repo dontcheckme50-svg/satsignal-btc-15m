@@ -283,7 +283,7 @@ class PredictorOrchestrator:
                 "evidence": evidence_payload,
                 "radar_leadership": radar_payload,
                 "input_health": {
-                    "official_brti_age_seconds": evidence.official_brti_age_seconds,
+                    "official_brti_age_seconds": getattr(evidence, "official_brti_age_seconds", None),
                     "brti_source_timestamp_epoch": brti_source_timestamp_epoch,
                     "brti_received_timestamp_epoch": brti_received_timestamp_epoch,
                     "brti_source_to_receipt_delay_seconds": (
