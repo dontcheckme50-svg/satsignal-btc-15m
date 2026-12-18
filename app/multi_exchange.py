@@ -25,6 +25,11 @@ class VenueBook:
         self.last_book_event_source: Optional[str] = None
         self.last_message_ts: float = 0.0
         self.book_snapshot_ready: bool = False
+        self.require_trade_subscription: bool = False
+        self.trade_subscription_confirmed: bool = False
+        self.trade_subscription_confirmed_ts: float = 0.0
+        self.trade_subscription_error: Optional[str] = None
+        self.trade_messages_received: int = 0
         self.last_trade_ts: float = 0.0
         self.last_ticker_ts: float = 0.0
         self.last_trade_price: Optional[float] = None
@@ -53,7 +58,8 @@ class VenueBook:
         """Apply a group of venue metadata changes atomically."""
         allowed = {
             "last_book_ts", "last_book_health_ts", "last_book_event_ts", "last_book_event_source", "last_message_ts",
-            "book_snapshot_ready", "last_trade_ts", "last_ticker_ts",
+            "book_snapshot_ready", "require_trade_subscription", "trade_subscription_confirmed",
+            "trade_subscription_confirmed_ts", "trade_subscription_error", "trade_messages_received", "last_trade_ts", "last_ticker_ts",
             "last_trade_price", "last_exchange_event_ts", "last_exchange_event_source",
             "last_exchange_dispatch_ts", "last_exchange_dispatch_source",
             "connected", "last_error", "reconnects",
@@ -335,6 +341,11 @@ class VenueBook:
             last_ticker_ts = self.last_ticker_ts
             last_book_event_ts = self.last_book_event_ts
             last_book_event_source = self.last_book_event_source
+            require_trade_subscription = self.require_trade_subscription
+            trade_subscription_confirmed = self.trade_subscription_confirmed
+            trade_subscription_confirmed_ts = self.trade_subscription_confirmed_ts
+            trade_subscription_error = self.trade_subscription_error
+            trade_messages_received = self.trade_messages_received
         # Trade-flow and trade timestamp provenance are mutated together
         # under _trades_lock by ingest_trade; capture them under that lock.
         with self._trades_lock:
@@ -353,6 +364,18 @@ class VenueBook:
         asks = sorted(
             ((p, q) for p, q in raw_asks.items() if math.isfinite(p) and p > 0 and math.isfinite(q) and q > 0),
         )[:max_levels]
+        trade_age = (now - last_trade_ts) if last_trade_ts else None
+        if not require_trade_subscription:
+            trade_status = "NOT_TRACKED"
+        elif not trade_subscription_confirmed:
+            trade_status = "UNCONFIRMED"
+        elif trade_age is None:
+            ack_age = now - trade_subscription_confirmed_ts if trade_subscription_confirmed_ts else None
+            trade_status = "AWAITING_DATA" if ack_age is None or 0.0 <= ack_age <= 5.0 else "STALE"
+        elif 0.0 <= trade_age <= 5.0:
+            trade_status = "LIVE"
+        else:
+            trade_status = "STALE"
         raw_age = (now - last_book_ts) if last_book_ts else None
         book_update_age = max(0.0, raw_age) if raw_age is not None and raw_age >= -0.5 else None
         health_ts = (
@@ -383,7 +406,16 @@ class VenueBook:
                 "freshness_source": "HEARTBEAT" if last_book_health_ts > last_book_ts and connected and book_snapshot_ready else "BOOK_UPDATE",
                 "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
                 "last_trade_price": last_trade_price,
-                "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+                "trade_subscription_required": require_trade_subscription,
+                "trade_subscription_confirmed": trade_subscription_confirmed,
+                "trade_subscription_confirmed_age_seconds": (
+                    round(max(0.0, now - trade_subscription_confirmed_ts), 3)
+                    if trade_subscription_confirmed_ts and now >= trade_subscription_confirmed_ts else None
+                ),
+                "trade_subscription_error": trade_subscription_error,
+                "trade_messages_received": trade_messages_received,
+                "trade_status": trade_status,
+                "last_trade_age_seconds": round(trade_age, 3) if trade_age is not None and trade_age >= 0 else None,
                 "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
                 "last_exchange_event_source": last_exchange_event_source,
                 "last_exchange_dispatch_age_seconds": round(now - last_exchange_dispatch_ts, 3) if last_exchange_dispatch_ts and now >= last_exchange_dispatch_ts else None,
@@ -411,7 +443,16 @@ class VenueBook:
             "freshness_source": "HEARTBEAT" if last_book_health_ts > last_book_ts and connected and book_snapshot_ready else "BOOK_UPDATE",
             "last_message_age_seconds": round(now - last_message_ts, 3) if last_message_ts and now >= last_message_ts else None,
             "last_trade_price": last_trade_price,
-            "last_trade_age_seconds": round(now - last_trade_ts, 3) if last_trade_ts and now >= last_trade_ts else None,
+            "trade_subscription_required": require_trade_subscription,
+            "trade_subscription_confirmed": trade_subscription_confirmed,
+            "trade_subscription_confirmed_age_seconds": (
+                round(max(0.0, now - trade_subscription_confirmed_ts), 3)
+                if trade_subscription_confirmed_ts and now >= trade_subscription_confirmed_ts else None
+            ),
+            "trade_subscription_error": trade_subscription_error,
+            "trade_messages_received": trade_messages_received,
+            "trade_status": trade_status,
+            "last_trade_age_seconds": round(trade_age, 3) if trade_age is not None and trade_age >= 0 else None,
             "last_exchange_event_age_seconds": round(now - last_exchange_event_ts, 3) if last_exchange_event_ts and now >= last_exchange_event_ts else None,
             "last_exchange_event_source": last_exchange_event_source,
             "last_exchange_dispatch_age_seconds": round(now - last_exchange_dispatch_ts, 3) if last_exchange_dispatch_ts and now >= last_exchange_dispatch_ts else None,
@@ -461,6 +502,7 @@ class MultiExchangeReference:
         self.coinbase = VenueBook("COINBASE", "USD")
         self.coinbase.require_connected_for_live = True
         self.kraken = VenueBook("KRAKEN", "USD")
+        self.kraken.require_trade_subscription = True
         self.bitstamp = VenueBook("BITSTAMP", "USD")
         self.binance = VenueBook("BINANCE", "USDT")
         self._running = False
@@ -790,6 +832,12 @@ class MultiExchangeReference:
                         error="Awaiting Kraken BTC/USD book subscription and snapshot",
                         connected=False,
                     )
+                    self.kraken.update_state(
+                        trade_subscription_confirmed=False,
+                        trade_subscription_confirmed_ts=0.0,
+                        trade_subscription_error=None,
+                        trade_messages_received=0,
+                    )
                     await ws.send(json.dumps(subscribe_book))
                     await ws.send(json.dumps(subscribe_trades))
                     book_subscribed = False
@@ -813,8 +861,18 @@ class MultiExchangeReference:
                                 detail = f"Kraken {channel or 'subscription'} rejected: {msg.get('error') or 'unspecified subscription error'}"
                                 if msg.get("req_id") == 1001 or channel == "book":
                                     raise RuntimeError(detail)
-                                self.kraken.update_state(last_error=detail)
+                                if msg.get("req_id") == 1002 or channel == "trade":
+                                    self.kraken.update_state(
+                                        trade_subscription_confirmed=False,
+                                        trade_subscription_error=detail,
+                                    )
                                 continue
+                            if msg.get("success") is True and channel == "trade" and result.get("symbol") == "BTC/USD":
+                                self.kraken.update_state(
+                                    trade_subscription_confirmed=True,
+                                    trade_subscription_confirmed_ts=now,
+                                    trade_subscription_error=None,
+                                )
                             if msg.get("success") is True and channel == "book" and result.get("symbol") == "BTC/USD":
                                 book_subscribed = True
                                 book_subscription_confirmed_at = loop.time()
@@ -863,7 +921,13 @@ class MultiExchangeReference:
                                 except (KeyError, TypeError, ValueError, OverflowError):
                                     continue
                                 event_ts = self.kraken.parse_exchange_timestamp(trade.get("timestamp"))
-                                self.kraken.ingest_trade(now, price, qty, str(trade.get("side", "")).lower(), event_ts=event_ts, event_source="KRAKEN_TRADE_TIMESTAMP")
+                                accepted = self.kraken.ingest_trade(
+                                    now, price, qty, str(trade.get("side", "")).lower(),
+                                    event_ts=event_ts, event_source="KRAKEN_TRADE_TIMESTAMP",
+                                )
+                                if accepted:
+                                    with self.kraken._state_lock:
+                                        self.kraken.trade_messages_received += 1
                         if (
                             book_subscription_confirmed_at is not None
                             and not self.kraken.book_snapshot_ready
@@ -873,10 +937,20 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                self.kraken.update_state(
+                    trade_subscription_confirmed=False,
+                    trade_subscription_confirmed_ts=0.0,
+                    trade_subscription_error=f"Connection unavailable: {type(exc).__name__}: {exc}",
+                )
                 self.kraken.record_failure(f"{type(exc).__name__}: {exc}", clear_book=True)
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
+                    self.kraken.update_state(
+                        trade_subscription_confirmed=False,
+                        trade_subscription_confirmed_ts=0.0,
+                        trade_subscription_error="WebSocket closed cleanly; reconnecting",
+                    )
                     self.kraken.record_failure("WebSocket closed cleanly; reconnecting", clear_book=True)
                     await asyncio.sleep(1.5)
     async def _bitstamp_poll_loop(self):

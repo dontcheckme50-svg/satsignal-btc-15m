@@ -628,6 +628,11 @@ async def test_kraken_book_subscription_ack_snapshot_and_heartbeat_keep_usd_venu
     assert 0 <= snap["last_book_event_age_seconds"] < 2
     assert snap["last_exchange_event_source"] == "KRAKEN_TRADE_TIMESTAMP"
     assert 0 <= snap["last_exchange_event_age_seconds"] < 2
+    assert snap["trade_subscription_required"] is True
+    assert snap["trade_subscription_confirmed"] is True
+    assert snap["trade_subscription_error"] is None
+    assert snap["trade_messages_received"] == 1
+    assert snap["trade_status"] == "LIVE"
 
 
 def test_bitstamp_book_timestamp_prefers_microseconds_and_rejects_stale_missing_or_future():
@@ -1438,3 +1443,94 @@ def test_kraken_book_apply_rejects_missing_or_mismatched_checksum():
     row.pop("checksum")
     with pytest.raises(ValueError, match="missing a valid uint32 checksum"):
         MultiExchangeReference._kraken_apply_book_row({}, {}, row, is_snapshot=True)
+
+
+
+def test_kraken_trade_health_is_independent_of_live_order_book():
+    reference = MultiExchangeReference()
+    now = time.time()
+    _book(reference.kraken, 90000.0, 90010.0, 3.0)
+    reference.kraken.require_trade_subscription = True
+
+    unconfirmed = reference.kraken.snapshot(now)
+    assert unconfirmed["status"] == "LIVE"
+    assert unconfirmed["trade_status"] == "UNCONFIRMED"
+    assert unconfirmed["trade_subscription_confirmed"] is False
+
+    reference.kraken.update_state(
+        trade_subscription_confirmed=True,
+        trade_subscription_error=None,
+    )
+    awaiting = reference.kraken.snapshot(now)
+    assert awaiting["status"] == "LIVE"
+    assert awaiting["trade_status"] == "AWAITING_DATA"
+
+    reference.kraken.update_state(trade_subscription_error="Kraken trade subscription rejected")
+    rejected = reference.kraken.snapshot(now)
+    assert rejected["status"] == "LIVE"
+    assert rejected["trade_status"] == "AWAITING_DATA"
+    assert rejected["trade_subscription_error"] == "Kraken trade subscription rejected"
+
+
+
+@pytest.mark.asyncio
+async def test_kraken_trade_subscription_rejection_does_not_fake_trade_health(monkeypatch):
+    reference = MultiExchangeReference()
+    reference._running = True
+    bids = {Decimal("90000.0"): Decimal("2.0")}
+    asks = {Decimal("90010.0"): Decimal("3.0")}
+    checksum = MultiExchangeReference._kraken_book_checksum(bids, asks)
+    messages = [
+        {"method": "subscribe", "result": {"channel": "book", "symbol": "BTC/USD", "depth": 10}, "success": True, "req_id": 1001},
+        {"method": "subscribe", "result": {"channel": "trade", "symbol": "BTC/USD"}, "success": False, "error": "trade channel unavailable", "req_id": 1002},
+        {"channel": "book", "type": "snapshot", "data": [{
+            "symbol": "BTC/USD",
+            "timestamp": datetime.fromtimestamp(time.time() - 0.1, tz=timezone.utc).isoformat(),
+            "bids": [{"price": 90000.0, "qty": 2.0}],
+            "asks": [{"price": 90010.0, "qty": 3.0}],
+            "checksum": checksum,
+        }]},
+        {"channel": "heartbeat"},
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return None
+        async def send(self, _message): return None
+        async def recv(self):
+            message = messages.pop(0)
+            if not messages:
+                reference._running = False
+            return json.dumps(message)
+
+    monkeypatch.setattr(
+        multi_exchange_module.websockets, "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+    await reference._kraken_loop()
+
+    snap = reference.kraken.snapshot(time.time())
+    assert snap["status"] == "LIVE"
+    assert snap["trade_subscription_required"] is True
+    assert snap["trade_subscription_confirmed"] is False
+    assert snap["trade_status"] == "UNCONFIRMED"
+    assert snap["trade_subscription_error"] == "Kraken trade rejected: trade channel unavailable"
+    assert snap["trade_messages_received"] == 0
+
+
+
+def test_kraken_trade_subscription_ack_without_trade_data_becomes_stale():
+    reference = MultiExchangeReference()
+    now = time.time()
+    _book(reference.kraken, 90000.0, 90010.0, 3.0)
+    reference.kraken.update_state(
+        trade_subscription_confirmed=True,
+        trade_subscription_confirmed_ts=now - 6.0,
+    )
+
+    snapshot = reference.kraken.snapshot(now)
+
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["trade_status"] == "STALE"
+    assert snapshot["trade_messages_received"] == 0
+    assert snapshot["trade_subscription_confirmed_age_seconds"] == 6.0
