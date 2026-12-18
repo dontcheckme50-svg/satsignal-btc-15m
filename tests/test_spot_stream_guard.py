@@ -25,13 +25,6 @@ def test_binance_endpoint_candidates_use_both_documented_ports():
     ]
 
 
-@pytest.mark.parametrize(
-    "message",
-    [
-        "Binance WebSocket produced no frames before the feed-silence deadline",
-        "Binance aggregate-trade stream is silent/stale (5.03s without a valid trade)",
-    ],
-)
 def test_binance_connection_uses_explicit_combined_stream_subscription():
     configured = (
         "wss://stream.binance.com:443/stream?"
@@ -137,6 +130,13 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     ]
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Binance WebSocket produced no frames before the feed-silence deadline",
+        "Binance aggregate-trade stream is silent/stale (5.03s without a valid trade)",
+    ],
+)
 def test_binance_trade_or_frame_silence_qualifies_for_alternate_endpoint(message):
     assert MarketDataHub._is_binance_silent_stream_error(RuntimeError(message))
 
