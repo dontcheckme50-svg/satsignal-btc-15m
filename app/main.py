@@ -1632,22 +1632,29 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       set("storage-size-prediction-history", formatStorageMB(tableSizes.prediction_observations));
       set("storage-size-leadership-raw", formatStorageMB(tableSizes.radar_leadership_raw_observations));
       set("storage-size-absorption", formatStorageMB(tableSizes.absorption_reversal_observations));
-      set("storage-predictions", counts.predictions ?? 0);
-      set("storage-observations", counts.prediction_observations ?? 0);
-      set("storage-absorption-observations", counts.absorption_reversal_observations ?? 0);
-      set("storage-forecast-locks", counts.forecast_locks ?? 0);
-      set("storage-trades-exchange", (counts.trades ?? 0)+" / "+(counts.multi_exchange_reference ?? 0));
+      const formatStorageCount = (value) => value == null
+        ? "--" : (h.record_counts_estimated ? "~" : "") + Number(value).toLocaleString();
+      set("storage-predictions", formatStorageCount(counts.predictions));
+      set("storage-observations", formatStorageCount(counts.prediction_observations));
+      set("storage-absorption-observations", formatStorageCount(counts.absorption_reversal_observations));
+      set("storage-forecast-locks", formatStorageCount(counts.forecast_locks));
+      set("storage-trades-exchange", formatStorageCount(counts.trades)+" / "+formatStorageCount(counts.multi_exchange_reference));
       const storageNote = document.getElementById("storage-note");
+      const staleCountTables = Array.isArray(h.record_counts_stats_stale_tables)
+        ? h.record_counts_stats_stale_tables : [];
+      const countStatsNote = staleCountTables.length
+        ? " Row-count estimates hidden for " + staleCountTables.length + " tables with stale PostgreSQL statistics."
+        : " Row counts are approximate PostgreSQL statistics.";
       if (h.provider === "SUPABASE" && h.connection_check === "ok") {
         if (h.database_size_over_quota === true) {
           storageNote.textContent = "WARNING: " + (h.database_size_quota_label || "Configured database-size quota")
             + " exceeded. Database usage is " + quotaText
-            + ". This is separate from the project's physical disk limit; archive history or adjust the configured quota before service restrictions occur.";
+            + ". This is separate from the project's physical disk limit; archive history or adjust the configured quota before service restrictions occur."
+            + countStatsNote;
           storageNote.style.color = "var(--down)";
         } else {
-          storageNote.textContent = h.record_counts_estimated
-            ? "Supabase PostgreSQL is active. Database/table sizes are measured; row counts are PostgreSQL estimates refreshed every 60 seconds."
-            : "Supabase PostgreSQL is active. Connection and ledger record counts are verified.";
+          storageNote.textContent = "Supabase PostgreSQL is active. Database/table sizes are measured;"
+            + countStatsNote;
           storageNote.style.color = "";
         }
       } else {

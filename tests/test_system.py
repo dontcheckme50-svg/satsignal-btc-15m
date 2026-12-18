@@ -2508,6 +2508,9 @@ def test_database_storage_is_supabase_postgres_only():
 def test_storage_health_reports_saved_postgres_record_counts():
     ledger = PredictionLedger()
     ledger.record_prediction(_prediction_record("KXBTC15M-STORAGE-HEALTH"))
+    with ledger._connection() as conn:
+        conn.execute("ANALYZE predictions")
+        conn.execute("ANALYZE trades")
 
     health = ledger.get_storage_health()
 
@@ -2515,8 +2518,10 @@ def test_storage_health_reports_saved_postgres_record_counts():
     assert health["storage_type"] == "POSTGRESQL"
     assert health["connection_check"] == "ok"
     assert health["integrity_check"] == "not_applicable"
-    assert health["record_counts"]["predictions"] >= 0
-    assert health["record_counts"]["trades"] >= 0
+    assert health["record_counts"]["predictions"] >= 1
+    assert health["record_counts"]["trades"] is not None
+    assert isinstance(health["record_counts_stats_stale_tables"], list)
+    assert health["record_counts_stats_max_age_seconds"] == 86400
     assert health["record_counts_estimated"] is True
     assert health["database_size_quota_bytes"] == 500 * 1024 * 1024
     assert health["database_size_quota_source"] == "DEFAULT_SUPABASE_FREE_PLAN"
