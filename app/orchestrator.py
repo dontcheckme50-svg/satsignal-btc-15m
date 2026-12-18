@@ -211,6 +211,8 @@ class PredictorOrchestrator:
         settlement_win_radar=None,
         market_direction_shadow=None,
         settlement_evidence_context: Optional[dict] = None,
+        brti_source_timestamp_epoch: Optional[float] = None,
+        brti_received_timestamp_epoch: Optional[float] = None,
     ) -> None:
         """Persist immutable scheduled forecasts and the research-only 2m settlement evidence snapshot."""
         if (
@@ -280,6 +282,18 @@ class PredictorOrchestrator:
                 "final": final.model_dump(),
                 "evidence": evidence_payload,
                 "radar_leadership": radar_payload,
+                "input_health": {
+                    "official_brti_age_seconds": getattr(evidence, "official_brti_age_seconds", None),
+                    "brti_source_timestamp_epoch": brti_source_timestamp_epoch,
+                    "brti_received_timestamp_epoch": brti_received_timestamp_epoch,
+                    "brti_source_to_receipt_delay_seconds": (
+                        round(
+                            brti_received_timestamp_epoch - brti_source_timestamp_epoch, 6
+                        )
+                        if brti_received_timestamp_epoch is not None
+                        and brti_source_timestamp_epoch is not None else None
+                    ),
+                },
             }
             if checkpoint_type == "SETTLEMENT_2M":
                 payload["settlement_2m_evidence_v1"] = {
@@ -1268,6 +1282,14 @@ class PredictorOrchestrator:
                 new_contract, final, radar_leadership, ev, ts, record_to_db,
                 settlement_win_radar=settlement_win_radar,
                 market_direction_shadow=market_direction_shadow,
+                brti_source_timestamp_epoch=(
+                    float(market_state["last_brti_ts"])
+                    if market_state.get("last_brti_ts") else None
+                ),
+                brti_received_timestamp_epoch=(
+                    float(market_state["last_brti_received_ts"])
+                    if market_state.get("last_brti_received_ts") else None
+                ),
                 settlement_evidence_context={
                     "weakness": weakness.model_dump(),
                     "regime": regime.model_dump(),
