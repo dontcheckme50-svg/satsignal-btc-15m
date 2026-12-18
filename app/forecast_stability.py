@@ -166,3 +166,16 @@ class ForecastStabilityFilter:
             candidate_seconds=round(candidate_seconds, 2),
             status=status,
         )
+
+
+def gate_actionable_signal(raw_action_signal: Signal, stable_signal: Signal) -> Signal:
+    """Withhold UP/DOWN actionability until hysteresis confirms that direction.
+
+    The raw model forecast remains available for diagnostics and immutable
+    research checkpoints; this gate controls only the actionable verdict.
+    """
+    raw_signal = Signal(raw_action_signal)
+    confirmed_signal = Signal(stable_signal)
+    if raw_signal in (Signal.UP, Signal.DOWN) and confirmed_signal != raw_signal:
+        return Signal.WAIT
+    return raw_signal
