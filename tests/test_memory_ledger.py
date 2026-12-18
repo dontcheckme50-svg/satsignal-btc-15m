@@ -1,5 +1,6 @@
 
 import threading
+import time
 from dataclasses import replace
 
 import pytest
@@ -73,7 +74,7 @@ def test_supabase_history_is_not_pruned_by_memory_retention_policy():
 
 def test_official_observation_history_excludes_test_tickers_and_future_timestamps():
     ledger = PredictionLedger()
-    now = __import__("time").time()
+    now = time.time()
     valid_ticker = "KXBTC15M-26DEC170000-00"
     official_payload = {
         "contract": {
