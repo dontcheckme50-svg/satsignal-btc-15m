@@ -1614,7 +1614,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       set("storage-forecast-locks", counts.forecast_locks ?? 0);
       set("storage-trades-exchange", (counts.trades ?? 0)+" / "+(counts.multi_exchange_reference ?? 0));
       document.getElementById("storage-note").textContent = h.provider === "SUPABASE" && h.connection_check === "ok"
-        ? "Supabase PostgreSQL is active. Connection and ledger record counts are verified."
+        ? (h.record_counts_estimated
+            ? "Supabase PostgreSQL is active. Database/table sizes are measured; row counts are PostgreSQL estimates refreshed every 60 seconds."
+            : "Supabase PostgreSQL is active. Connection and ledger record counts are verified.")
         : "Supabase PostgreSQL connection is unavailable. Check the private DATABASE_URL secret and database connectivity.";
     } catch(e) {
       statusEl.textContent = "UNAVAILABLE";

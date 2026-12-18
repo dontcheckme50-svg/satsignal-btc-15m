@@ -2515,8 +2515,10 @@ def test_storage_health_reports_saved_postgres_record_counts():
     assert health["storage_type"] == "POSTGRESQL"
     assert health["connection_check"] == "ok"
     assert health["integrity_check"] == "not_applicable"
-    assert health["record_counts"]["predictions"] == 1
-    assert health["record_counts"]["trades"] == 0
+    assert health["record_counts"]["predictions"] >= 1
+    assert health["record_counts"]["trades"] >= 0
+    assert health["record_counts_estimated"] is True
+    assert health["storage_metrics_cache_ttl_seconds"] == 60
 
 
 def test_storage_health_reports_unavailable_postgres_without_crashing():
