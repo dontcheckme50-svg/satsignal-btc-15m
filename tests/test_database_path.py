@@ -22,6 +22,13 @@ def test_ledger_uses_supabase_postgres_without_local_database_path():
         "multi_exchange_reference",
     }
     assert set(health["record_counts"]) == expected_tables
+    assert isinstance(health["database_size_bytes"], int)
+    assert health["database_size_bytes"] > 0
+    assert expected_tables.issubset(set(health["table_size_bytes"]))
+    assert all(
+        isinstance(size, int) and size >= 0
+        for size in health["table_size_bytes"].values()
+    )
     # The PostgreSQL test database is shared by the full suite. Other tests
     # create ledger rows before this health check, so validate the diagnostic
     # schema and count types rather than assuming a fresh empty database.

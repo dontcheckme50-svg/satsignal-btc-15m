@@ -62,6 +62,13 @@ def check_once():
         problems.append(f"process status={health.get('status')!r}")
     if health.get("storage_status") != "HEALTHY":
         problems.append(f"storage_status={health.get('storage_status')!r}")
+    storage = health.get("storage") or {}
+    database_size_bytes = storage.get("database_size_bytes")
+    table_size_bytes = storage.get("table_size_bytes")
+    if not isinstance(database_size_bytes, (int, float)) or database_size_bytes <= 0:
+        problems.append("PostgreSQL database size measurement is unavailable")
+    if not isinstance(table_size_bytes, dict) or not table_size_bytes:
+        problems.append("PostgreSQL per-table storage measurements are unavailable")
     if not health.get("has_live_snapshot"):
         problems.append("no live dashboard snapshot")
 
@@ -201,6 +208,8 @@ def check_once():
         "market_data_ready": runtime.get("market_data_ready"),
         "official_brti_fresh": runtime.get("official_brti_fresh"),
         "storage_status": health.get("storage_status"),
+        "database_size_bytes": database_size_bytes,
+        "table_size_bytes": table_size_bytes,
         "feeds": feed_summary,
         "diagnostics": diagnostics,
     }
