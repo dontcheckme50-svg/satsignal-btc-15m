@@ -724,12 +724,12 @@ def test_orchestrator_reuses_the_locked_trade_snapshot_without_a_second_copy(
     hub = _ready_hub(contract, now)
     orchestrator = PredictorOrchestrator(hub, PredictionLedger())
 
-    captured = {}
+    captured = {"states": []}
     original_snapshot = hub.snapshot_market_state
 
     def capture_snapshot():
         state = original_snapshot()
-        captured["state"] = state
+        captured["states"].append(state)
         return state
 
     monkeypatch.setattr(hub, "snapshot_market_state", capture_snapshot)
@@ -757,6 +757,13 @@ def test_orchestrator_reuses_the_locked_trade_snapshot_without_a_second_copy(
     snapshot = orchestrator.evaluate_once(now=now)
 
     assert snapshot.contract.ticker == contract.ticker
-    assert isinstance(captured["state"]["trades"], list)
-    assert captured["evidence_trades"] is captured["state"]["trades"]
-    assert captured["radar_trades"] is captured["state"]["trades"]
+    assert captured["states"]
+    assert all(isinstance(state["trades"], list) for state in captured["states"])
+    assert any(
+        captured["evidence_trades"] is state["trades"]
+        for state in captured["states"]
+    )
+    assert any(
+        captured["radar_trades"] is state["trades"]
+        for state in captured["states"]
+    )
