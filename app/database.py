@@ -389,14 +389,16 @@ class PredictionLedger:
         """Return cached storage sizes and estimated row counts without table scans."""
         now = time.monotonic()
         with self._storage_health_cache_lock:
-            if (
-                self._storage_health_cache is not None
-                and now - self._storage_health_cache_ts < 60.0
-            ):
-                return copy.deepcopy(self._storage_health_cache)
             try:
                 with self._connection() as conn:
+                    # Always verify database connectivity; only expensive storage
+                    # metrics are cached.
                     conn.execute("SELECT 1").fetchone()
+                    if (
+                        self._storage_health_cache is not None
+                        and now - self._storage_health_cache_ts < 60.0
+                    ):
+                        return copy.deepcopy(self._storage_health_cache)
                     # PostgreSQL statistics provide bounded-cost row estimates.
                     # Exact COUNT(*) scans over large observation tables caused
                     # multi-second to 30+ second health requests on the free DB.
