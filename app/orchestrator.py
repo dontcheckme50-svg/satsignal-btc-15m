@@ -651,6 +651,7 @@ class PredictorOrchestrator:
             "confidence": forecast.confidence,
             "up_prob": forecast.up_probability,
             "down_prob": forecast.down_probability,
+            "pre_calibration_up_prob": forecast.pre_calibration_up_probability,
             "strike_price": contract.strike_price,
             "btc_price_at_lock": ev.live_price,
         })
@@ -1543,6 +1544,10 @@ class PredictorOrchestrator:
                     confidence=final.confidence if lock_signal != Signal.WAIT else 0.0,
                     up_prob=final.up_probability if lock_signal != Signal.WAIT else 0.5,
                     down_prob=final.down_probability if lock_signal != Signal.WAIT else 0.5,
+                    pre_calibration_up_prob=(
+                        final.pre_calibration_up_probability
+                        if lock_signal != Signal.WAIT else 0.5
+                    ),
                     regime=regime.regime,
                     brti_cohort=brti_cohort,
                     brti_side_at_lock=brti_side_at_lock,
@@ -1653,6 +1658,7 @@ class PredictorOrchestrator:
             "confidence": snap.forecast.confidence,
             "up_prob": snap.forecast.up_probability,
             "down_prob": snap.forecast.down_probability,
+            "pre_calibration_up_prob": snap.forecast.pre_calibration_up_probability,
             "strike_price": snap.contract.strike_price,
             "btc_price_at_lock": snap.evidence.live_price,
         })
