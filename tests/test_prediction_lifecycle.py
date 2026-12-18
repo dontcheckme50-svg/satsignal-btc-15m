@@ -1,4 +1,5 @@
 import pytest
+from app.config import settings
 from datetime import datetime, timezone
 from app.database import PredictionLedger
 from app.feeds import MarketDataHub
@@ -679,3 +680,91 @@ def test_official_contract_persists_orchestrator_price_response_and_absorption_e
     persisted = json.loads(row["evidence_snapshot_json"])
     assert persisted == evidence
     assert persisted["live_price"] == price
+
+
+def test_settings_remain_unchanged_across_multiple_contract_rollovers(tmp_path):
+    from dataclasses import FrozenInstanceError
+
+    now = 1_800_000_100.0
+    first = _official_contract("KXBTC15M-SETTINGS-0", now)
+    hub = _ready_hub(first, now)
+    orchestrator = PredictorOrchestrator(hub, PredictionLedger())
+    original_settings = vars(settings).copy()
+    settings_identity = id(settings)
+
+    for index in range(3):
+        cycle_ts = now + index
+        contract = _official_contract(
+            f"KXBTC15M-SETTINGS-{index}",
+            cycle_ts,
+            strike=90000.0 + index * 100.0,
+        )
+        hub.kalshi_contract = contract
+        hub.last_kalshi_ts = cycle_ts
+        hub.live_price = contract.strike_price + 10.0
+        hub.last_spot_ts = cycle_ts
+        hub.last_book_ts = cycle_ts
+        hub.last_brti_ts = cycle_ts
+        hub.official_brti_price = contract.strike_price + 10.0
+
+        snapshot = orchestrator.evaluate_once(now=cycle_ts)
+
+        assert snapshot.contract.ticker == contract.ticker
+        assert id(settings) == settings_identity
+        assert vars(settings) == original_settings
+
+    with pytest.raises(FrozenInstanceError):
+        settings.checkpoint_interval_sec = 900
+
+
+def test_orchestrator_reuses_the_locked_trade_snapshot_without_a_second_copy(
+    monkeypatch, tmp_path
+):
+    now = 1_800_000_200.0
+    contract = _official_contract("KXBTC15M-SNAPSHOT-REUSE", now)
+    hub = _ready_hub(contract, now)
+    orchestrator = PredictorOrchestrator(hub, PredictionLedger())
+
+    captured = {"states": []}
+    original_snapshot = hub.snapshot_market_state
+
+    def capture_snapshot():
+        state = original_snapshot()
+        captured["states"].append(state)
+        return state
+
+    monkeypatch.setattr(hub, "snapshot_market_state", capture_snapshot)
+
+    original_analyze = orchestrator.evidence_engine.analyze
+
+    def capture_evidence_inputs(*args, **kwargs):
+        captured["evidence_trades"] = args[3]
+        return original_analyze(*args, **kwargs)
+
+    monkeypatch.setattr(
+        orchestrator.evidence_engine, "analyze", capture_evidence_inputs
+    )
+
+    original_radar = orchestrator._analyze_radar_diagnostics
+
+    def capture_radar_inputs(*args, **kwargs):
+        captured["radar_trades"] = kwargs["trade_history"]
+        return original_radar(*args, **kwargs)
+
+    monkeypatch.setattr(
+        orchestrator, "_analyze_radar_diagnostics", capture_radar_inputs
+    )
+
+    snapshot = orchestrator.evaluate_once(now=now)
+
+    assert snapshot.contract.ticker == contract.ticker
+    assert captured["states"]
+    assert all(isinstance(state["trades"], list) for state in captured["states"])
+    assert any(
+        captured["evidence_trades"] is state["trades"]
+        for state in captured["states"]
+    )
+    assert any(
+        captured["radar_trades"] is state["trades"]
+        for state in captured["states"]
+    )
