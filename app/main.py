@@ -1539,19 +1539,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const h = await res.json();
       const resourceEl = document.getElementById("resource-health");
       const resources = h.resource_metrics || {};
-      const mib = (value) => Number.isFinite(Number(value)) ? (Number(value) / 1048576).toFixed(1) : null;
-      if (resources.available === true && mib(resources.process_rss_bytes) !== null) {
+      const mib = (value) => value != null && Number.isFinite(Number(value)) ? (Number(value) / 1048576).toFixed(1) : null;
+      if (resources.available === true) {
         const cpuValue = resources.cgroup_cpu_percent_of_limit ?? resources.process_cpu_percent_one_core;
         const cpuBasis = resources.cgroup_cpu_percent_of_limit != null ? "of quota" : "of one core";
         const cpuText = cpuValue == null ? "CPU --" : `CPU ${Number(cpuValue).toFixed(1)}% ${cpuBasis}`;
         const memoryCurrent = mib(resources.cgroup_memory_current_bytes);
         const memoryLimit = mib(resources.cgroup_memory_limit_bytes);
-        const memoryPercent = Number.isFinite(Number(resources.cgroup_memory_percent))
+        const memoryPercent = resources.cgroup_memory_percent != null && Number.isFinite(Number(resources.cgroup_memory_percent))
           ? ` (${Number(resources.cgroup_memory_percent).toFixed(1)}%)` : "";
         const memoryText = memoryCurrent !== null && memoryLimit !== null
           ? `container RAM ${memoryCurrent}/${memoryLimit} MB${memoryPercent}`
           : `process RAM ${mib(resources.process_rss_bytes)} MB`;
-        resourceEl.textContent = `${cpuText} · ${memoryText} · RSS ${mib(resources.process_rss_bytes)} MB`;
+        const rssText = mib(resources.process_rss_bytes);
+        resourceEl.textContent = `${cpuText} · ${memoryText} · RSS ${rssText === null ? "--" : rssText + " MB"}`;
         resourceEl.style.color = "var(--muted)";
       } else {
         resourceEl.textContent = "CPU / RAM telemetry unavailable";
