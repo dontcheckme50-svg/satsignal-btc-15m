@@ -1048,9 +1048,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const qualifiedSignal = stableSignal;
     document.getElementById("directional-signal").textContent = `Decision: ${qualifiedSignal} · raw model: ${forecastSide} · source: ${forecastSource} · action: ${actionability} · ${d.final.stability_status || "STABILITY_PENDING"}`;
     const selectedProbability = qualifiedSignal === "UP"
-      ? Number(engineE.up_probability ?? d.final.up_probability)
+      ? stableUp
       : qualifiedSignal === "DOWN"
-        ? Number(engineE.down_probability ?? d.final.down_probability)
+        ? stableDown
         : null;
     const selectedProbabilityText = selectedProbability !== null && Number.isFinite(selectedProbability)
       ? `Most likely settlement side: ${qualifiedSignal} at ${(selectedProbability*100).toFixed(1)}% model probability. `
