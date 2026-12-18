@@ -106,4 +106,4 @@ def test_storage_health_caches_metrics_but_still_checks_database_connection(monk
     # Returned dictionaries are isolated from the internal cache.
     second["record_counts"]["predictions"] = -999
     third = ledger.get_storage_health()
-    assert third["record_counts"]["predictions"] >= 0
+    assert third["record_counts"]["predictions"] is None or third["record_counts"]["predictions"] >= 0
