@@ -106,6 +106,8 @@ def check_once():
         "binance_frames_received",
         "binance_subscription_acknowledged",
         "binance_subscription_streams",
+        "binance_agg_trade_frames_received",
+        "binance_depth_frames_received",
         "binance_last_frame_type",
         "binance_last_stream",
         "binance_last_payload_keys",

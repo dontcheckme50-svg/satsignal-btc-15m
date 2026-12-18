@@ -128,6 +128,8 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     assert diagnostics["binance_subscription_streams"] == [
         "btcusdt@aggTrade", "btcusdt@depth20@100ms"
     ]
+    assert diagnostics["binance_agg_trade_frames_received"] == 1
+    assert diagnostics["binance_depth_frames_received"] == 1
 
 
 @pytest.mark.parametrize(
@@ -135,6 +137,8 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     [
         "Binance WebSocket produced no frames before the feed-silence deadline",
         "Binance aggregate-trade stream is silent/stale (5.03s without a valid trade)",
+        "Binance did not acknowledge the explicit aggTrade and depth subscriptions",
+        "Binance rejected or failed to acknowledge required streams (response={'code': 2})",
     ],
 )
 def test_binance_trade_or_frame_silence_qualifies_for_alternate_endpoint(message):

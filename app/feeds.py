@@ -201,6 +201,8 @@ class MarketDataHub:
             "last_valid_binance_trade_ts": None,
             "binance_subscription_acknowledged": False,
             "binance_subscription_streams": [],
+            "binance_agg_trade_frames_received": 0,
+            "binance_depth_frames_received": 0,
             "binance_frames_received": 0,
             "binance_last_frame_type": None,
             "binance_last_stream": None,
@@ -1181,6 +1183,8 @@ class MarketDataHub:
         return (
             "no frames before the feed-silence deadline" in message
             or "aggregate-trade stream is silent/stale" in message
+            or "did not acknowledge the explicit aggtrade and depth subscriptions" in message
+            or "rejected or failed to acknowledge required streams" in message
         )
 
     @staticmethod
@@ -1228,6 +1232,8 @@ class MarketDataHub:
                 self._update_spot_diagnostics(
                     binance_subscription_acknowledged=False,
                     binance_subscription_streams=[],
+                    binance_agg_trade_frames_received=0,
+                    binance_depth_frames_received=0,
                 )
                 async with websockets.connect(connection_endpoint, ping_interval=20, open_timeout=8) as ws:
                     request = self._binance_subscription_request()
@@ -1281,6 +1287,12 @@ class MarketDataHub:
                                     f"Binance frame missing combined-stream fields (stream={stream!r}, data_type={type(data).__name__})"
                                 )
                             if "aggTrade" in stream:
+                                diagnostics = self._spot_diagnostics_snapshot()
+                                self._update_spot_diagnostics(
+                                    binance_agg_trade_frames_received=(
+                                        diagnostics.get("binance_agg_trade_frames_received", 0) + 1
+                                    )
+                                )
                                 trade = self._parse_binance_agg_trade(data, now)
                                 if trade is None:
                                     self.mark_trade_stream_incomplete("BINANCE_SPOT")
@@ -1304,6 +1316,12 @@ class MarketDataHub:
                                                 self._spot_diagnostics.get("binance_rejected_trade_count", 0) + 1
                                             )
                             elif "depth20" in stream:
+                                diagnostics = self._spot_diagnostics_snapshot()
+                                self._update_spot_diagnostics(
+                                    binance_depth_frames_received=(
+                                        diagnostics.get("binance_depth_frames_received", 0) + 1
+                                    )
+                                )
                                 book = self._parse_binance_depth(data, received_at=now)
                                 if book is not None:
                                     book_ts, bids, asks = book
