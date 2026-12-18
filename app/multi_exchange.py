@@ -27,6 +27,7 @@ class VenueBook:
         self.book_snapshot_ready: bool = False
         self.require_trade_subscription: bool = False
         self.trade_subscription_confirmed: bool = False
+        self.trade_subscription_confirmed_ts: float = 0.0
         self.trade_subscription_error: Optional[str] = None
         self.trade_messages_received: int = 0
         self.last_trade_ts: float = 0.0
@@ -58,7 +59,7 @@ class VenueBook:
         allowed = {
             "last_book_ts", "last_book_health_ts", "last_book_event_ts", "last_book_event_source", "last_message_ts",
             "book_snapshot_ready", "require_trade_subscription", "trade_subscription_confirmed",
-            "trade_subscription_error", "trade_messages_received", "last_trade_ts", "last_ticker_ts",
+            "trade_subscription_confirmed_ts", "trade_subscription_error", "trade_messages_received", "last_trade_ts", "last_ticker_ts",
             "last_trade_price", "last_exchange_event_ts", "last_exchange_event_source",
             "last_exchange_dispatch_ts", "last_exchange_dispatch_source",
             "connected", "last_error", "reconnects",
@@ -342,6 +343,7 @@ class VenueBook:
             last_book_event_source = self.last_book_event_source
             require_trade_subscription = self.require_trade_subscription
             trade_subscription_confirmed = self.trade_subscription_confirmed
+            trade_subscription_confirmed_ts = self.trade_subscription_confirmed_ts
             trade_subscription_error = self.trade_subscription_error
             trade_messages_received = self.trade_messages_received
         # Trade-flow and trade timestamp provenance are mutated together
@@ -368,7 +370,8 @@ class VenueBook:
         elif not trade_subscription_confirmed:
             trade_status = "UNCONFIRMED"
         elif trade_age is None:
-            trade_status = "AWAITING_DATA"
+            ack_age = now - trade_subscription_confirmed_ts if trade_subscription_confirmed_ts else None
+            trade_status = "AWAITING_DATA" if ack_age is None or 0.0 <= ack_age <= 5.0 else "STALE"
         elif 0.0 <= trade_age <= 5.0:
             trade_status = "LIVE"
         else:
@@ -405,6 +408,10 @@ class VenueBook:
                 "last_trade_price": last_trade_price,
                 "trade_subscription_required": require_trade_subscription,
                 "trade_subscription_confirmed": trade_subscription_confirmed,
+                "trade_subscription_confirmed_age_seconds": (
+                    round(max(0.0, now - trade_subscription_confirmed_ts), 3)
+                    if trade_subscription_confirmed_ts and now >= trade_subscription_confirmed_ts else None
+                ),
                 "trade_subscription_error": trade_subscription_error,
                 "trade_messages_received": trade_messages_received,
                 "trade_status": trade_status,
@@ -438,6 +445,10 @@ class VenueBook:
             "last_trade_price": last_trade_price,
             "trade_subscription_required": require_trade_subscription,
             "trade_subscription_confirmed": trade_subscription_confirmed,
+            "trade_subscription_confirmed_age_seconds": (
+                round(max(0.0, now - trade_subscription_confirmed_ts), 3)
+                if trade_subscription_confirmed_ts and now >= trade_subscription_confirmed_ts else None
+            ),
             "trade_subscription_error": trade_subscription_error,
             "trade_messages_received": trade_messages_received,
             "trade_status": trade_status,
@@ -823,6 +834,7 @@ class MultiExchangeReference:
                     )
                     self.kraken.update_state(
                         trade_subscription_confirmed=False,
+                        trade_subscription_confirmed_ts=0.0,
                         trade_subscription_error=None,
                         trade_messages_received=0,
                     )
@@ -858,6 +870,7 @@ class MultiExchangeReference:
                             if msg.get("success") is True and channel == "trade" and result.get("symbol") == "BTC/USD":
                                 self.kraken.update_state(
                                     trade_subscription_confirmed=True,
+                                    trade_subscription_confirmed_ts=now,
                                     trade_subscription_error=None,
                                 )
                             if msg.get("success") is True and channel == "book" and result.get("symbol") == "BTC/USD":

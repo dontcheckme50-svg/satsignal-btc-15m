@@ -1516,3 +1516,21 @@ async def test_kraken_trade_subscription_rejection_does_not_fake_trade_health(mo
     assert snap["trade_status"] == "UNCONFIRMED"
     assert snap["trade_subscription_error"] == "Kraken trade subscription rejected: trade channel unavailable"
     assert snap["trade_messages_received"] == 0
+
+
+
+def test_kraken_trade_subscription_ack_without_trade_data_becomes_stale():
+    reference = MultiExchangeReference()
+    now = time.time()
+    _book(reference.kraken, 90000.0, 90010.0, 3.0)
+    reference.kraken.update_state(
+        trade_subscription_confirmed=True,
+        trade_subscription_confirmed_ts=now - 6.0,
+    )
+
+    snapshot = reference.kraken.snapshot(now)
+
+    assert snapshot["status"] == "LIVE"
+    assert snapshot["trade_status"] == "STALE"
+    assert snapshot["trade_messages_received"] == 0
+    assert snapshot["trade_subscription_confirmed_age_seconds"] == 6.0
