@@ -902,9 +902,12 @@ class PredictorOrchestrator:
                 logger.exception("Failed to persist multi-exchange shadow observation")
         # Bound bar history by age as well as timestamp; old candles must not
         # leak into momentum, volatility, or regime calculations after feed gaps.
-        bar_history = list(market_state["bars_1s"])
-        trade_history = list(market_state["trades"])
-        brti_history = list(market_state["brti_history"])
+        # snapshot_market_state already copies these histories while holding
+        # the feed lock. Reuse those detached lists instead of allocating a
+        # second full copy every prediction cycle (including up to 50k trades).
+        bar_history = market_state["bars_1s"]
+        trade_history = market_state["trades"]
+        brti_history = market_state["brti_history"]
         observed_bars = [bar for bar in bar_history if new_contract.open_timestamp <= bar[0] and ts - 300.0 <= bar[0] <= ts]
         synthetic_quality = multi_reference.get("quality") or {}
         synthetic_age = multi_reference.get("reference_age_seconds")
