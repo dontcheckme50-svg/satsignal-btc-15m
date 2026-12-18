@@ -24,6 +24,8 @@ def test_ledger_uses_supabase_postgres_without_local_database_path():
     assert set(health["record_counts"]) == expected_tables
     assert health["record_counts_estimated"] is True
     assert health["record_count_source"] == "PG_STAT_USER_TABLES_AND_RELTUPLES"
+    assert isinstance(health["record_counts_stats_stale_tables"], list)
+    assert health["record_counts_stats_max_age_seconds"] == 86400
     assert isinstance(health["database_size_bytes"], int)
     assert health["database_size_bytes"] > 0
     assert expected_tables.issubset(set(health["table_size_bytes"]))

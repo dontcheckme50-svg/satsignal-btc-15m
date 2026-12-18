@@ -411,7 +411,14 @@ class PredictionLedger:
                                       COALESCE(s.n_live_tup, 0),
                                       COALESCE(c.reltuples, 0),
                                       0
-                                  )::bigint AS row_count
+                                  )::bigint AS row_count,
+                                  CASE
+                                      WHEN GREATEST(s.last_analyze, s.last_autoanalyze) IS NULL
+                                      THEN NULL
+                                      ELSE EXTRACT(EPOCH FROM (
+                                          NOW() - GREATEST(s.last_analyze, s.last_autoanalyze)
+                                      ))::double precision
+                                  END AS stats_age_seconds
                            FROM pg_catalog.pg_class c
                            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                            LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid
@@ -431,11 +438,20 @@ class PredictionLedger:
                         "settlement_win_radar_observations", "forecast_locks", "trades",
                         "multi_exchange_reference",
                     )
-                    counts = {name: 0 for name in table_names}
-                    counts.update({
-                        row["table_name"]: max(0, int(row["row_count"] or 0))
-                        for row in count_rows
-                    })
+                    counts = {name: None for name in table_names}
+                    stats_ages = {name: None for name in table_names}
+                    stale_count_tables = []
+                    for row in count_rows:
+                        name = row["table_name"]
+                        age = row["stats_age_seconds"]
+                        stats_ages[name] = float(age) if age is not None else None
+                        if age is not None and float(age) <= 86400.0:
+                            counts[name] = max(0, int(row["row_count"] or 0))
+                        else:
+                            stale_count_tables.append(name)
+                    for name in table_names:
+                        if name not in stats_ages:
+                            stale_count_tables.append(name)
                     database_size_row = conn.execute(
                         "SELECT pg_database_size(current_database()) AS size_bytes"
                     ).fetchone()
@@ -488,6 +504,9 @@ class PredictionLedger:
                     "connection_check": "ok",
                     "record_counts": counts,
                     "record_counts_estimated": True,
+                    "record_counts_stats_stale_tables": sorted(set(stale_count_tables)),
+                    "record_counts_stats_age_seconds": stats_ages,
+                    "record_counts_stats_max_age_seconds": 86400,
                     "record_count_source": "PG_STAT_USER_TABLES_AND_RELTUPLES",
                     "storage_metrics_cache_ttl_seconds": 60,
                     "sampled_at_epoch": time.time(),
