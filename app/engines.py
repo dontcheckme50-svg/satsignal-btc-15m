@@ -1312,6 +1312,7 @@ class ForecastEngine:
         calibration_samples = 0
         model_signal = Signal.WAIT
         up = down = 0.5
+        pre_calibration_up = 0.5
         confidence = 50.0
         rationale = "WAIT: Engine F has no valid market evidence."
 
@@ -1357,6 +1358,7 @@ class ForecastEngine:
             probability = float(np.clip(normal_cdf(raw), 0.02, 0.98))
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 120.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
+            pre_calibration_up = up
 
             # Calibration is trained on official-BRTI forecast locks only.
             # Old Engine F calibration was fitted before this structure-aware
@@ -1421,6 +1423,7 @@ class ForecastEngine:
             # pretend another price feed is the official benchmark.
             shrink = min(0.75, max(0.0, float(weakness.weakness_score) / 160.0))
             up = round(0.5 + (probability - 0.5) * (1.0 - shrink), 4)
+            pre_calibration_up = up
             rationale_prefix = (
                 "Engine F tape-only research vote (NOT ACTIONABLE: official BRTI unavailable)"
                 if not brti_feed_valid else
@@ -1445,6 +1448,7 @@ class ForecastEngine:
                 )
         else:
             up = down = 0.5
+            pre_calibration_up = 0.5
             confidence = 50.0
             model_signal = Signal.WAIT
 
@@ -1467,6 +1471,7 @@ class ForecastEngine:
             confidence=confidence,
             up_probability=up,
             down_probability=down,
+            pre_calibration_up_probability=pre_calibration_up,
             rationale=rationale,
             calibration_samples=calibration_samples,
         )

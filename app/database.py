@@ -140,6 +140,7 @@ class PredictionLedger:
                     confidence DOUBLE PRECISION NOT NULL,
                     up_prob DOUBLE PRECISION NOT NULL,
                     down_prob DOUBLE PRECISION NOT NULL,
+                    pre_calibration_up_prob DOUBLE PRECISION,
                     forecast_mode TEXT NOT NULL DEFAULT 'OFFICIAL_BRTI',
                     kalshi_yes_probability DOUBLE PRECISION,
                     strike_price DOUBLE PRECISION NOT NULL,
@@ -366,6 +367,8 @@ class PredictionLedger:
                 conn.execute("ALTER TABLE forecast_locks ADD COLUMN actual_outcome TEXT")
             if "won" not in forecast_columns:
                 conn.execute("ALTER TABLE forecast_locks ADD COLUMN won INTEGER")
+            if "pre_calibration_up_prob" not in forecast_columns:
+                conn.execute("ALTER TABLE forecast_locks ADD COLUMN pre_calibration_up_prob DOUBLE PRECISION")
             if "forecast_mode" not in forecast_columns:
                 conn.execute("ALTER TABLE forecast_locks ADD COLUMN forecast_mode TEXT NOT NULL DEFAULT 'OFFICIAL_BRTI'")
             if "kalshi_yes_probability" not in forecast_columns:
@@ -549,13 +552,14 @@ class PredictionLedger:
             conn.execute(
                 """INSERT INTO forecast_locks (
                     contract_ticker, timestamp_iso, epoch_ts, signal, confidence,
-                    up_prob, down_prob, forecast_mode, kalshi_yes_probability,
+                    up_prob, down_prob, pre_calibration_up_prob, forecast_mode, kalshi_yes_probability,
                     strike_price, btc_price_at_lock
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (contract_ticker) DO NOTHING""",
                 (
                     lock["contract_ticker"], lock["timestamp_iso"], lock["epoch_ts"],
                     signal, lock["confidence"], lock["up_prob"], lock["down_prob"],
+                    lock.get("pre_calibration_up_prob"),
                     lock.get("forecast_mode", "OFFICIAL_BRTI"),
                     lock.get("kalshi_yes_probability"),
                     lock["strike_price"], lock["btc_price_at_lock"],
@@ -1856,8 +1860,9 @@ class PredictionLedger:
         }
         with self._connection() as conn:
             rows = conn.execute(
-                """SELECT up_prob, actual_outcome FROM forecast_locks
-                   WHERE settled = 1 AND settlement_source = 'KALSHI_VERIFIED'
+                """SELECT pre_calibration_up_prob AS up_prob, actual_outcome FROM forecast_locks
+                   WHERE settled = 1 AND pre_calibration_up_prob IS NOT NULL
+                     AND settlement_source = 'KALSHI_VERIFIED'
                      AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                      AND actual_outcome IN ('UP', 'DOWN')
                      AND won IS NOT NULL AND forecast_mode = 'OFFICIAL_BRTI'
