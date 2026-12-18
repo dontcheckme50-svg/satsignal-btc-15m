@@ -687,3 +687,60 @@ def test_checkpoint_scoreboard_cache_avoids_repeated_database_aggregate(monkeypa
     monkeypatch.setattr(ledger, "_connection", unexpected_connection)
     second = ledger.get_checkpoint_scoreboard()
     assert second == first
+
+
+def test_settlement_batches_multiple_absorption_and_radar_observations():
+    ledger = PredictionLedger()
+    ticker = f"KXBTC15M-BATCH-{uuid.uuid4().hex}"
+    base_epoch = 1795176000.0
+    count = 25
+
+    for index in range(count):
+        epoch_ts = base_epoch + index * 10.0
+        seconds_remaining = float(count - index)
+        ledger.record_absorption_reversal_observation(
+            ticker,
+            epoch_ts=epoch_ts,
+            seconds_remaining=seconds_remaining,
+            strike_price=100.0,
+            classification="ABSORPTION_TEST",
+            signal="UP",
+            strength=70.0,
+            confidence=75.0,
+            reversal_confirmed=False,
+            payload={"test_index": index},
+        )
+        ledger.record_settlement_win_radar_observation(
+            ticker,
+            epoch_ts=epoch_ts,
+            seconds_remaining=seconds_remaining,
+            strike_price=100.0,
+            brti_price=100.0,
+            up_probability=0.8,
+            down_probability=0.2,
+            signal="UP",
+            evidence_quality=0.8,
+            status="ACTIVE",
+            payload={"test_index": index},
+        )
+
+    assert ledger.settle_contract(
+        ticker,
+        settlement_price=100.5,
+        settlement_source="SPOT_CLOSE_PROXY",
+    ) == 0
+
+    with ledger._connection() as conn:
+        absorption = conn.execute(
+            "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE settled=1 AND actual_outcome='UP' AND direction_correct=1) AS graded FROM absorption_reversal_observations WHERE contract_ticker=?",
+            (ticker,),
+        ).fetchone()
+        radar = conn.execute(
+            "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE settled=1 AND actual_outcome='UP' AND direction_correct=1 AND ABS(brier_score - 0.04) < 0.000001) AS graded FROM settlement_win_radar_observations WHERE contract_ticker=?",
+            (ticker,),
+        ).fetchone()
+
+    assert int(absorption["total"]) == count
+    assert int(absorption["graded"]) == count
+    assert int(radar["total"]) == count
+    assert int(radar["graded"]) == count
