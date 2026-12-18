@@ -8,6 +8,7 @@ def _row(ticker, epoch, remaining, outcome="UP", signal="UP", probability=0.8, s
         "contract_ticker": ticker,
         "epoch_ts": float(epoch),
         "seconds_remaining": float(remaining),
+        "contract_close_ts": float(epoch) + float(remaining),
         "strike_price": 100000.0,
         "brti_price": 100100.0,
         "up_probability": float(probability),
@@ -84,6 +85,31 @@ def test_backtest_wait_counts_for_brier_but_not_directional_accuracy():
     assert report["train"]["observations"] == 1
     assert report["train"]["directional_calls"] == 0
     assert report["train"]["directional_accuracy_pct"] is None
+
+
+def test_backtest_validates_timestamp_against_official_ticker_close():
+    from datetime import datetime, timezone
+    from app.win_radar_backtest import _ticker_close_timestamp, evaluate_settlement_win_radar
+
+    ticker = "KXBTC15M-26NOV301914-00"
+    expected_close = datetime(2026, 11, 30, 19, 29, tzinfo=timezone.utc).timestamp()
+    assert _ticker_close_timestamp(ticker) == expected_close
+    valid = _row(ticker, expected_close - 600.0, 600.0)
+    valid.pop("contract_close_ts")
+    report = evaluate_settlement_win_radar([valid])
+    assert report["accepted_observations"] == 1
+
+
+def test_backtest_rejects_contract_clock_mismatch_and_malformed_ticker():
+    from app.win_radar_backtest import evaluate_settlement_win_radar
+
+    mismatched = _row("KXBTC15M-26NOV301914-00", 1_000_000.0, 600.0)
+    mismatched["contract_close_ts"] += 1.5
+    malformed = _row("KXBTC15M-NOT-A-TICKER", 1_000_000.0, 600.0)
+    malformed.pop("contract_close_ts")
+    report = evaluate_settlement_win_radar([mismatched, malformed])
+    assert report["accepted_observations"] == 0
+    assert report["rejected_observations"] == 2
 
 
 def test_backtest_rejects_invalid_holdout_fraction():
@@ -180,3 +206,78 @@ def test_shadow_evaluation_accepts_generator_input_and_excludes_proxy_rows():
     report = evaluate_settlement_win_radar_shadow(iter(rows))
     assert report["comparison_cohort_observations"] == 1
     assert report["all_same_cohort"]["shadow"]["directional_calls"] == 1
+
+
+
+def test_checkpoint_arbitration_uses_baseline_on_conflict_and_waits_when_insufficient():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_arbitration
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600, outcome="UP", baseline_signal="UP", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-B", 200, 600, outcome="DOWN", baseline_signal="UP", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-C", 300, 600, outcome="UP", baseline_signal="DOWN", shadow_signal="UP"),
+        _shadow_row("KXBTC15M-D", 400, 600, outcome="DOWN", baseline_signal="DOWN", shadow_signal="DOWN"),
+    ]
+    rows[0]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "UP", "family_kalshi_market": "DOWN"
+    }
+    rows[1]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "DOWN", "family_kalshi_market": "UP"
+    }
+    rows[2]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "UP", "family_kalshi_market": "UP"
+    }
+    rows[3]["payload"]["intelligence_shadow"]["component_votes"] = {
+        "family_official_brti": "DOWN"
+    }
+
+    report = evaluate_settlement_win_radar_arbitration(rows, holdout_fraction=0.25)
+    checkpoint = report["checkpoint_metrics"]["10m"]["all"]
+    assert checkpoint["contracts"] == 4
+    assert checkpoint["family_cohorts"]["CONFLICT"] == 2
+    assert checkpoint["family_cohorts"]["UP_ALIGNED"] == 1
+    assert checkpoint["family_cohorts"]["INSUFFICIENT"] == 1
+    assert checkpoint["arbitration"]["directional_calls"] == 3
+    assert checkpoint["arbitration"]["waits"] == 1
+    paired = checkpoint["common_directional_comparison"]
+    assert paired["common_directional_calls"] == 3
+    assert paired["baseline_accuracy_pct"] == pytest.approx(33.33)
+    assert paired["arbitration_accuracy_pct"] == pytest.approx(66.67)
+    assert paired["accuracy_delta_percentage_points"] == pytest.approx(33.33)
+    assert report["holdout_contracts"] == ["KXBTC15M-D"]
+
+
+def test_checkpoint_arbitration_selects_nearest_observation_per_contract_and_adds_7m():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_arbitration
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600, outcome="UP"),
+        _shadow_row("KXBTC15M-A", 110, 570, outcome="UP"),
+        _shadow_row("KXBTC15M-B", 200, 420, outcome="DOWN", baseline_signal="DOWN", shadow_signal="DOWN"),
+        _shadow_row("KXBTC15M-C", 300, 300, outcome="UP"),
+        _shadow_row("KXBTC15M-D", 400, 60, outcome="DOWN", baseline_signal="DOWN", shadow_signal="DOWN"),
+    ]
+    for row in rows:
+        row["payload"]["intelligence_shadow"]["component_votes"] = {
+            "family_official_brti": row["payload"]["intelligence_shadow"]["signal"],
+            "family_kalshi_market": row["payload"]["intelligence_shadow"]["signal"],
+        }
+
+    report = evaluate_settlement_win_radar_arbitration(rows, holdout_fraction=0.25)
+    assert report["checkpoint_metrics"]["10m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["7m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["5m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["1m"]["all"]["contracts"] == 1
+    assert report["checkpoint_metrics"]["10m"]["all"]["baseline"]["contracts"] == 1
+
+
+def test_checkpoint_arbitration_rejects_proxy_settlements():
+    from app.win_radar_backtest import evaluate_settlement_win_radar_arbitration
+
+    rows = [
+        _shadow_row("KXBTC15M-A", 100, 600),
+        _shadow_row("KXBTC15M-PROXY", 200, 600, source="SPOT_CLOSE_PROXY"),
+    ]
+    report = evaluate_settlement_win_radar_arbitration(rows)
+    assert report["accepted_observations"] == 1
+    assert report["rejected_observations"] == 1

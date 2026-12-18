@@ -5,8 +5,8 @@ import app.main as main_module
 
 def test_shadow_backtest_endpoint_uses_persisted_shadow_payload(monkeypatch):
     rows = [{
-        "contract_ticker": "KXBTC15M-SHADOW-API-TEST",
-        "epoch_ts": 1800005001.0,
+        "contract_ticker": "KXBTC15M-27JAN150913-00",
+        "epoch_ts": 1800004680.0,
         "seconds_remaining": 600.0,
         "strike_price": 100000.0,
         "brti_price": 100100.0,
