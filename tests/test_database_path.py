@@ -71,17 +71,35 @@ def test_checkpoint_ledger_is_immutable_and_settles_against_official_outcome():
     assert rows["BACKUP_5M"]["won"] is None
 
 
-def test_storage_health_returns_cached_snapshot_without_second_database_query(monkeypatch):
+def test_storage_health_caches_metrics_but_still_checks_database_connection(monkeypatch):
     ledger = PredictionLedger()
     first = ledger.get_storage_health()
     assert first["status"] == "HEALTHY"
+    statements = []
 
-    def unexpected_connection(*args, **kwargs):
-        raise AssertionError("storage health cache should avoid a second database query")
+    class Cursor:
+        def fetchone(self):
+            return {"ok": 1}
 
-    monkeypatch.setattr(ledger, "_connection", unexpected_connection)
+    class PingOnlyConnection:
+        def execute(self, statement):
+            statements.append(statement)
+            assert statement == "SELECT 1"
+            return Cursor()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ledger, "_connect", lambda: PingOnlyConnection())
     second = ledger.get_storage_health()
     assert second == first
+    assert statements == ["SELECT 1"]
 
     # Returned dictionaries are isolated from the internal cache.
     second["record_counts"]["predictions"] = -999
