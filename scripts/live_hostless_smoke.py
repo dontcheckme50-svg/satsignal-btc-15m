@@ -31,10 +31,16 @@ def get_json(path):
         BASE + path,
         headers={"Accept": "application/json", "User-Agent": "SATSIGNAL-live-smoke/1.0"},
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        if response.status != 200:
-            raise RuntimeError(f"{path}: HTTP {response.status}")
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            if response.status != 200:
+                raise RuntimeError(f"{path}: HTTP {response.status}")
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read(500).decode("utf-8", "replace")
+        raise RuntimeError(f"{path}: HTTP {exc.code}: {body}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"{path}: {type(exc).__name__}: {exc}") from exc
 
 
 def check_once():
