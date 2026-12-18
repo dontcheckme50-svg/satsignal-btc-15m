@@ -128,6 +128,23 @@ def check_once():
         for key in spot_diagnostic_keys
         if key in spot_feed_diagnostics or key in spot_worker_diagnostics
     }
+    # Fail closed on an old Hostless build that predates explicit Binance
+    # stream subscriptions. Without these fields, the live probe cannot prove
+    # whether trade and depth channels were separately acknowledged/received.
+    required_binance_diagnostics = (
+        "binance_subscription_acknowledged",
+        "binance_subscription_streams",
+        "binance_agg_trade_frames_received",
+        "binance_depth_frames_received",
+    )
+    missing_binance_diagnostics = [
+        key for key in required_binance_diagnostics if key not in spot_diagnostics
+    ]
+    if missing_binance_diagnostics:
+        problems.append(
+            "deployed Hostless backend is missing Binance subscription diagnostics: "
+            + ", ".join(missing_binance_diagnostics)
+        )
     diagnostics = {
         "orchestrator_health": runtime.get("health"),
         "market_data_health": runtime.get("market_data_health"),
