@@ -117,6 +117,7 @@ class PredictionLedger:
                     confidence DOUBLE PRECISION NOT NULL,
                     up_prob DOUBLE PRECISION NOT NULL,
                     down_prob DOUBLE PRECISION NOT NULL,
+                    pre_calibration_up_prob DOUBLE PRECISION,
                     regime TEXT NOT NULL,
                     settled INTEGER NOT NULL DEFAULT 0,
                     settlement_source TEXT,
@@ -329,6 +330,8 @@ class PredictionLedger:
             if "evidence_snapshot_json" not in radar_columns:
                 conn.execute("ALTER TABLE radar_leadership_raw_observations ADD COLUMN evidence_snapshot_json TEXT NOT NULL DEFAULT '{}'")
             prediction_columns = {row["name"] for row in conn.execute("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", ("predictions",)).fetchall()}
+            if "pre_calibration_up_prob" not in prediction_columns:
+                conn.execute("ALTER TABLE predictions ADD COLUMN pre_calibration_up_prob DOUBLE PRECISION")
             if "brti_cohort" not in prediction_columns:
                 conn.execute("ALTER TABLE predictions ADD COLUMN brti_cohort TEXT NOT NULL DEFAULT 'UNKNOWN'")
             if "brti_side_at_lock" not in prediction_columns:
@@ -588,15 +591,15 @@ class PredictionLedger:
                 """INSERT INTO predictions (
                     contract_ticker, timestamp_iso, epoch_ts, strike_price,
                     btc_price_at_pred, seconds_remaining, main_signal, early_signal,
-                    final_signal, confidence, up_prob, down_prob, regime, is_official_lock,
+                    final_signal, confidence, up_prob, down_prob, pre_calibration_up_prob, regime, is_official_lock,
                     brti_cohort, brti_side_at_lock, spot_side_at_lock
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                 ON CONFLICT DO NOTHING
                 RETURNING id, timestamp_iso, epoch_ts""",
                 (rec.contract_ticker, rec.timestamp_iso, rec.epoch_ts, rec.strike_price,
                  rec.btc_price_at_pred, rec.seconds_remaining, rec.main_signal.value,
                  rec.early_signal.value, rec.final_signal.value, rec.confidence,
-                 rec.up_prob, rec.down_prob, rec.regime.value, rec.brti_cohort,
+                 rec.up_prob, rec.down_prob, rec.pre_calibration_up_prob, rec.regime.value, rec.brti_cohort,
                  rec.brti_side_at_lock, rec.spot_side_at_lock),
             )
             if cur.rowcount:
@@ -1929,8 +1932,9 @@ class PredictionLedger:
 
         with self._connection() as conn:
             rows = conn.execute(
-                """SELECT up_prob, actual_outcome FROM predictions
+                """SELECT pre_calibration_up_prob AS up_prob, actual_outcome FROM predictions
                    WHERE settled = 1 AND is_official_lock = 1
+                     AND pre_calibration_up_prob IS NOT NULL
                      AND settlement_source = 'KALSHI_VERIFIED'
                      AND contract_ticker ~ '^KXBTC15M-[0-9]{2}[A-Z]{3}[0-9]{6}-[0-9]{2}$'
                      AND final_signal IN ('UP', 'DOWN')

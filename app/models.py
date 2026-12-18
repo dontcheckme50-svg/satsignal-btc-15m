@@ -242,6 +242,8 @@ class FinalDecisionReport(BaseModel):
     # Raw per-cycle model probabilities retained for calibration/diagnostics.
     raw_up_probability: Optional[float] = None
     raw_down_probability: Optional[float] = None
+    # Probability after evidence shrinkage but before historical calibration.
+    pre_calibration_up_probability: Optional[float] = None
     # Temporally smoothed probabilities drive the stable dashboard presentation.
     stability_status: str = "UNINITIALIZED"
     stability_candidate_seconds: float = 0.0
@@ -304,6 +306,7 @@ class PredictionRecord(BaseModel):
     confidence: float
     up_prob: float
     down_prob: float
+    pre_calibration_up_prob: Optional[float] = None
     regime: MarketRegime
     brti_cohort: str = "UNKNOWN"
     brti_side_at_lock: Optional[str] = None
