@@ -1299,6 +1299,25 @@ class PredictorOrchestrator:
                         "official_contract_fresh": official_contract_fresh,
                         "official_brti_age_seconds": brti_age,
                         "official_brti_fresh": brti_is_fresh,
+                        # Preserve official BRTI source and receipt clocks in
+                        # immutable checkpoint records for later feed-integrity
+                        # validation. Historical values are never fabricated.
+                        "brti_source_timestamp_epoch": (
+                            float(market_state["last_brti_ts"])
+                            if market_state.get("last_brti_ts") else None
+                        ),
+                        "brti_received_timestamp_epoch": (
+                            float(market_state["last_brti_received_ts"])
+                            if market_state.get("last_brti_received_ts") else None
+                        ),
+                        "brti_source_to_receipt_delay_seconds": (
+                            round(
+                                float(market_state["last_brti_received_ts"])
+                                - float(market_state["last_brti_ts"]), 6
+                            )
+                            if market_state.get("last_brti_received_ts")
+                            and market_state.get("last_brti_ts") else None
+                        ),
                         "research_inputs_fresh": research_inputs_fresh,
                         "engine_inputs_fresh": engine_inputs_fresh,
                         "volatility_history_sufficient": ev.volatility_history_sufficient,
