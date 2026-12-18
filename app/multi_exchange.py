@@ -937,10 +937,20 @@ class MultiExchangeReference:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                self.kraken.update_state(
+                    trade_subscription_confirmed=False,
+                    trade_subscription_confirmed_ts=0.0,
+                    trade_subscription_error=f"Connection unavailable: {type(exc).__name__}: {exc}",
+                )
                 self.kraken.record_failure(f"{type(exc).__name__}: {exc}", clear_book=True)
                 await asyncio.sleep(1.5)
             else:
                 if self._running:
+                    self.kraken.update_state(
+                        trade_subscription_confirmed=False,
+                        trade_subscription_confirmed_ts=0.0,
+                        trade_subscription_error="WebSocket closed cleanly; reconnecting",
+                    )
                     self.kraken.record_failure("WebSocket closed cleanly; reconnecting", clear_book=True)
                     await asyncio.sleep(1.5)
     async def _bitstamp_poll_loop(self):
