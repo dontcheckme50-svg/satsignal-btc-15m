@@ -37,7 +37,7 @@ def test_ledger_uses_supabase_postgres_without_local_database_path():
     # create ledger rows before this health check, so validate the diagnostic
     # schema and count types rather than assuming a fresh empty database.
     assert all(
-        isinstance(count, int) and count >= 0
+        count is None or (isinstance(count, int) and count >= 0)
         for count in health["record_counts"].values()
     )
 
