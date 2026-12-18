@@ -169,13 +169,18 @@ class ForecastStabilityFilter:
 
 
 def gate_actionable_signal(raw_action_signal: Signal, stable_signal: Signal) -> Signal:
-    """Withhold UP/DOWN actionability until hysteresis confirms that direction.
+    """Block a reversal until hysteresis confirms it; preserve initial two-vote lock.
 
-    The raw model forecast remains available for diagnostics and immutable
-    research checkpoints; this gate controls only the actionable verdict.
+    Initial direction is still protected by the official two-consecutive-
+    evaluation lock. The time-based filter adds a separate, stronger safeguard
+    against flipping an already established direction on a brief counter-move.
     """
     raw_signal = Signal(raw_action_signal)
     confirmed_signal = Signal(stable_signal)
-    if raw_signal in (Signal.UP, Signal.DOWN) and confirmed_signal != raw_signal:
+    if (
+        raw_signal in (Signal.UP, Signal.DOWN)
+        and confirmed_signal in (Signal.UP, Signal.DOWN)
+        and confirmed_signal != raw_signal
+    ):
         return Signal.WAIT
     return raw_signal
