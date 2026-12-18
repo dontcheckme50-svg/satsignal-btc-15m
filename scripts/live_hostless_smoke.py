@@ -92,6 +92,38 @@ def check_once():
             age = item.get("age_seconds") if item else None
             problems.append(f"{name} status={status!r}, age_seconds={age!r}")
 
+    spot_feed = feed_map.get("Primary Spot Feed") or {}
+    spot_worker = feed_map.get("Spot Feed Worker") or {}
+    spot_feed_diagnostics = spot_feed.get("diagnostics") or {}
+    spot_worker_diagnostics = spot_worker.get("diagnostics") or {}
+    spot_diagnostic_keys = (
+        "active_stream",
+        "binance_attempts",
+        "binance_failures",
+        "last_binance_error",
+        "last_attempt_duration_seconds",
+        "binance_backoff_seconds",
+        "binance_frames_received",
+        "binance_last_frame_type",
+        "binance_last_stream",
+        "binance_last_payload_keys",
+        "binance_rejected_trade_count",
+        "last_valid_binance_trade_ts",
+        "coinbase_attempts",
+        "coinbase_failures",
+        "last_coinbase_error",
+        "coinbase_subscription_ack_channels",
+        "coinbase_subscription_pending_channels",
+        "coinbase_last_protocol_error",
+        "coinbase_trade_gap_count",
+        "coinbase_last_trade_gap",
+        "last_valid_coinbase_trade_ts",
+    )
+    spot_diagnostics = {
+        key: spot_feed_diagnostics.get(key, spot_worker_diagnostics.get(key))
+        for key in spot_diagnostic_keys
+        if key in spot_feed_diagnostics or key in spot_worker_diagnostics
+    }
     diagnostics = {
         "orchestrator_health": runtime.get("health"),
         "market_data_health": runtime.get("market_data_health"),
@@ -109,6 +141,7 @@ def check_once():
         "latest_trade_bar_age_seconds": runtime.get("latest_trade_bar_age_seconds"),
         "trade_stream_integrity_ok": runtime.get("trade_stream_integrity_ok"),
         "integrity_guard": runtime.get("integrity_guard"),
+        "spot_diagnostics": spot_diagnostics,
     }
     return problems, {
         "contract": ticker,
