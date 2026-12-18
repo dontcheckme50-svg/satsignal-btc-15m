@@ -9,7 +9,7 @@ from app.engines import AbsorptionReversalEngine, EarlyPredictionEngine, Evidenc
 from app.win_radar import SettlementWinRadarEngine
 from app.win_radar_intelligence import SettlementWinRadarIntelligenceEngine
 from app.structure_hold import StructureHoldEngine
-from app.forecast_stability import ForecastStabilityFilter
+from app.forecast_stability import ForecastStabilityFilter, gate_actionable_signal
 from app.checkpoint_shadow_policy import build_checkpoint_shadow_candidate
 from app.market_direction import MarketDirectionEngine
 from app.early_direction_persistence import EarlyDirectionPersistenceMonitor
@@ -1321,6 +1321,26 @@ class PredictorOrchestrator:
         except Exception as exc:
             self.last_checkpoint_error = f"{type(exc).__name__}: {exc}"
             logger.exception("Checkpoint persistence failed; live prediction cycle continues")
+
+        # Apply hysteresis only after immutable checkpoint capture. The raw
+        # directional forecast and checkpoint evidence remain unchanged, while
+        # the actionable verdict and official lock require a stable matching side.
+        raw_action_signal = final.signal
+        gated_action_signal = gate_actionable_signal(raw_action_signal, stability.signal)
+        if gated_action_signal != raw_action_signal:
+            final = final.model_copy(update={
+                "signal": gated_action_signal,
+                "agreement_status": "STABILITY_PENDING",
+                "agreement_details": list(final.agreement_details) + [
+                    "Actionability withheld until time-based direction stability confirms the model side."
+                ],
+                "rationale": (
+                    f"WAIT: {raw_action_signal.value} model direction has not passed "
+                    f"stability confirmation ({stability.status}; "
+                    f"candidate held {stability.candidate_seconds:.1f}s). "
+                    f"Raw model probabilities remain visible."
+                ),
+            })
 
         # Publish one actionable verdict across E and F. Keep F's raw model
         # vote separately for diagnostics; never present it as a second
