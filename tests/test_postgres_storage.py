@@ -675,3 +675,15 @@ def test_checkpoint_shadow_scoreboard_grades_only_kalshi_verified_candidate(tmp_
     assert score["shadow_wins"] == 0
     assert score["shadow_losses"] == 1
     assert score["shadow_accuracy_pct"] == 0.0
+
+
+def test_checkpoint_scoreboard_cache_avoids_repeated_database_aggregate(monkeypatch):
+    ledger = PredictionLedger()
+    first = ledger.get_checkpoint_scoreboard()
+
+    def unexpected_connection(*args, **kwargs):
+        raise AssertionError("checkpoint scoreboard should be served from its short cache")
+
+    monkeypatch.setattr(ledger, "_connection", unexpected_connection)
+    second = ledger.get_checkpoint_scoreboard()
+    assert second == first
