@@ -15,6 +15,7 @@ from app.market_direction import MarketDirectionEngine
 from app.early_direction_persistence import EarlyDirectionPersistenceMonitor
 from app.execution import ExecutionManager
 from app.feeds import MarketDataHub, iso_now, safe_age_seconds
+from app.resource_monitor import get_resource_metrics
 from app.models import AbsorptionReversalReport, CheckpointPrediction, CheckpointScoreboard, ContractInfo, DashboardSnapshot, EngineStatusSummary, ForecastReport, PredictionRecord, RadarLeadershipReport, Scoreboard, SettlementWinRadarIntelligenceReport, SettlementWinRadarReport, StructureHoldReport, EarlyDirectionPersistenceReport, Signal
 
 logger = logging.getLogger(__name__)
@@ -1839,6 +1840,7 @@ class PredictorOrchestrator:
             health = "HEALTHY"
         return {
             "running": self._running,
+            "resource_metrics": get_resource_metrics(),
             "has_snapshot": self.latest_snapshot is not None,
             "last_cycle_started_ts": self.last_cycle_started_ts,
             "last_cycle_success_ts": self.last_cycle_success_ts,
