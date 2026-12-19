@@ -551,3 +551,59 @@ def test_coinbase_snapshot_rejection_diagnostics_clear_for_valid_book():
 
     assert MarketDataHub._coinbase_level2_snapshot_rejection_reason(snapshot) is None
     assert MarketDataHub._parse_coinbase_level2_snapshot(snapshot) is not None
+
+@pytest.mark.asyncio
+async def test_coinbase_websocket_records_snapshot_rejection_details(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    frames = [
+        {
+            "type": "subscriptions",
+            "channels": [
+                {"name": "level2_batch", "product_ids": ["BTC-USD"]},
+                {"name": "matches", "product_ids": ["BTC-USD"]},
+                {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+            ],
+        },
+        {
+            "type": "snapshot",
+            "product_id": "BTC-USD",
+            "bids": [["60002", "1"]],
+            "asks": [["60001", "1"]],
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, _value):
+            return None
+
+        async def recv(self):
+            return json.dumps(frames.pop(0))
+
+    monkeypatch.setattr(
+        feeds_module,
+        "settings",
+        SimpleNamespace(coinbase_ws_url="wss://coinbase.test"),
+    )
+    monkeypatch.setattr(
+        feeds_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    with pytest.raises(RuntimeError, match="reason=crossed_book"):
+        await hub._run_coinbase_ws()
+
+    diagnostics = hub._spot_diagnostics_snapshot()
+    rejection = diagnostics["coinbase_last_snapshot_rejection"]
+    assert rejection["reason"] == "crossed_book"
+    assert rejection["best_bid"] == pytest.approx(60002.0)
+    assert rejection["best_ask"] == pytest.approx(60001.0)
+    assert rejection["valid_bid_levels"] == 1
+    assert rejection["valid_ask_levels"] == 1
