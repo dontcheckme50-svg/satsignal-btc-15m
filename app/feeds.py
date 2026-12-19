@@ -1267,14 +1267,34 @@ class MarketDataHub:
                 async with websockets.connect(connection_endpoint, ping_interval=20, open_timeout=8) as ws:
                     request = self._binance_subscription_request()
                     await ws.send(json.dumps(request))
-                    try:
-                        raw_ack = await asyncio.wait_for(ws.recv(), timeout=8)
-                        acknowledgement = json.loads(raw_ack) if raw_ack is not None else None
-                    except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
-                        raise RuntimeError(
-                            "Binance did not acknowledge the explicit aggTrade and depth subscriptions"
-                        ) from exc
-                    if not self._binance_subscription_acknowledged(acknowledgement, request["id"]):
+                    # Combined market-data frames can arrive while either control
+                    # response is in flight. Queue them until both subscription
+                    # acknowledgement and active-list verification are complete.
+                    pending_binance_frames = deque()
+                    ack_deadline = asyncio.get_running_loop().time() + 8.0
+                    acknowledgement = None
+                    while True:
+                        remaining = ack_deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise RuntimeError(
+                                "Binance did not acknowledge the explicit aggTrade and depth subscriptions"
+                            )
+                        try:
+                            raw_ack = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                            acknowledgement = json.loads(raw_ack) if raw_ack is not None else None
+                        except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
+                            raise RuntimeError(
+                                "Binance did not return a valid subscription acknowledgement"
+                            ) from exc
+                        if self._binance_subscription_acknowledged(acknowledgement, request["id"]):
+                            break
+                        if (
+                            isinstance(acknowledgement, dict)
+                            and isinstance(acknowledgement.get("stream"), str)
+                            and isinstance(acknowledgement.get("data"), dict)
+                        ):
+                            pending_binance_frames.append(raw_ack)
+                            continue
                         raise RuntimeError(
                             "Binance rejected or failed to acknowledge required streams "
                             f"(response={acknowledgement!r})"
@@ -1284,10 +1304,7 @@ class MarketDataHub:
                     # active stream list so a partial/misrouted subscription cannot
                     # be mistaken for a healthy two-stream feed.
                     await ws.send(json.dumps({"method": "LIST_SUBSCRIPTIONS", "id": 2}))
-                    # Market-data frames may be delivered while the query response
-                    # is in flight. Preserve them and wait specifically for id=2;
-                    # never mistake an ordinary stream event for the control reply.
-                    pending_binance_frames = deque()
+                    # Preserve any queued frames and wait specifically for id=2.
                     list_deadline = asyncio.get_running_loop().time() + 8.0
                     listed_streams = None
                     while True:
