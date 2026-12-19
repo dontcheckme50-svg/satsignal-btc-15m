@@ -201,6 +201,7 @@ class MarketDataHub:
             "last_valid_binance_trade_ts": None,
             "binance_subscription_acknowledged": False,
             "binance_subscription_streams": [],
+            "binance_listed_subscription_streams": [],
             "binance_agg_trade_frames_received": 0,
             "binance_depth_frames_received": 0,
             "binance_last_agg_trade_frame_received_ts": None,
@@ -1228,6 +1229,20 @@ class MarketDataHub:
             and message.get("result") is None
         )
 
+    @staticmethod
+    def _binance_listed_subscriptions(message, request_id: int = 2):
+        """Return the exact active stream set from Binance LIST_SUBSCRIPTIONS."""
+        if (
+            not isinstance(message, dict)
+            or message.get("id") != request_id
+            or "code" in message
+            or "msg" in message
+            or not isinstance(message.get("result"), list)
+            or any(not isinstance(item, str) for item in message["result"])
+        ):
+            return None
+        return set(message["result"])
+
     async def _run_binance_ws(self) -> None:
         # Binance documents both 443 and 9443. If one connection is accepted
         # but stays silent, try the alternate official endpoint before marking
@@ -1239,6 +1254,7 @@ class MarketDataHub:
                 self._update_spot_diagnostics(
                     binance_subscription_acknowledged=False,
                     binance_subscription_streams=[],
+                    binance_listed_subscription_streams=[],
                     binance_agg_trade_frames_received=0,
                     binance_depth_frames_received=0,
                     binance_last_agg_trade_frame_received_ts=None,
@@ -1262,6 +1278,28 @@ class MarketDataHub:
                         raise RuntimeError(
                             "Binance rejected or failed to acknowledge required streams "
                             f"(response={acknowledgement!r})"
+                        )
+                    # A successful SUBSCRIBE acknowledgement confirms the
+                    # request was accepted. Independently ask the server for its
+                    # active stream list so a partial/misrouted subscription cannot
+                    # be mistaken for a healthy two-stream feed.
+                    await ws.send(json.dumps({"method": "LIST_SUBSCRIPTIONS", "id": 2}))
+                    try:
+                        raw_list = await asyncio.wait_for(ws.recv(), timeout=8)
+                        listed_response = json.loads(raw_list) if raw_list is not None else None
+                    except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
+                        raise RuntimeError(
+                            "Binance did not return the active subscription list"
+                        ) from exc
+                    listed_streams = self._binance_listed_subscriptions(listed_response)
+                    required_streams = set(request["params"])
+                    self._update_spot_diagnostics(
+                        binance_listed_subscription_streams=sorted(listed_streams or []),
+                    )
+                    if listed_streams is None or not required_streams.issubset(listed_streams):
+                        raise RuntimeError(
+                            "Binance active subscriptions do not include both required streams "
+                            f"(listed={sorted(listed_streams) if listed_streams is not None else None!r})"
                         )
                     self._update_spot_diagnostics(
                         binance_subscription_acknowledged=True,
