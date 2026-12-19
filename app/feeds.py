@@ -135,6 +135,7 @@ class MarketDataHub:
         self.trade_stream_integrity_ok: bool = False
         self._last_binance_aggregate_trade_id: Optional[int] = None
         self._first_binance_aggregate_trade_ts: Optional[float] = None
+        self.trade_stream_baseline_ts: Optional[float] = None
         self.active_spot_source_since_ts: Optional[float] = None
         self.bars_1s: Deque[Tuple[int, float, float]] = deque(maxlen=3600)
         self._current_sec: int = 0
@@ -300,6 +301,7 @@ class MarketDataHub:
                 "last_binance_aggregate_trade_id": self._last_binance_aggregate_trade_id,
                 "active_spot_source_since_ts": self.active_spot_source_since_ts,
                 "first_binance_aggregate_trade_ts": self._first_binance_aggregate_trade_ts,
+                "trade_stream_baseline_ts": self.trade_stream_baseline_ts,
             }
 
     def snapshot_runtime_health(self) -> dict:
@@ -416,12 +418,27 @@ class MarketDataHub:
         with self._history_lock:
             self.trade_stream_source = str(source or "NONE")
             self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
-            # Only Binance aggregate-trade IDs are used as a strict sequence
-            # integrity check. Coinbase fallback remains usable market data,
-            # but is not labelled as fully verified contract CVD history.
-            self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
+            # A stream is not complete until its sequence baseline is observed.
+            self.trade_stream_integrity_ok = False
+            self.trade_stream_baseline_ts = None
             self._last_binance_aggregate_trade_id = None
             self._first_binance_aggregate_trade_ts = None
+
+    def mark_trade_stream_baseline_verified(self, source: str, baseline_ts: Optional[float] = None) -> bool:
+        """Mark a source continuous only after its sequence baseline is received."""
+        try:
+            candidate = time.time() if baseline_ts is None else float(baseline_ts)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(candidate) or candidate <= 0:
+            return False
+        with self._history_lock:
+            if self.trade_stream_source != source or self.trade_stream_connected_since_ts is None:
+                return False
+            if self.trade_stream_baseline_ts is None:
+                self.trade_stream_baseline_ts = candidate
+            self.trade_stream_integrity_ok = True
+            return True
 
     def mark_trade_stream_incomplete(self, source: str) -> None:
         with self._history_lock:
@@ -444,6 +461,7 @@ class MarketDataHub:
                     candidate = None
                 if candidate is not None and math.isfinite(candidate) and candidate > 0:
                     self._first_binance_aggregate_trade_ts = candidate
+                    self.trade_stream_baseline_ts = candidate
             return self.trade_stream_integrity_ok
 
     def mark_trade_stream_disconnected(self, source: str) -> None:
@@ -454,6 +472,7 @@ class MarketDataHub:
                 self.trade_stream_integrity_ok = False
                 self._last_binance_aggregate_trade_id = None
                 self._first_binance_aggregate_trade_ts = None
+                self.trade_stream_baseline_ts = None
 
     def is_trade_flow_window_complete(
         self, window_seconds: float = 60.0, now: Optional[float] = None,
@@ -518,6 +537,8 @@ class MarketDataHub:
         connected_since = state["trade_stream_connected_since_ts"]
         source_since = state["active_spot_source_since_ts"]
         first_trade_ts = state["first_binance_aggregate_trade_ts"]
+        baseline_ts = state.get("trade_stream_baseline_ts")
+        required_baseline_ts = first_trade_ts if state["trade_stream_source"] == "BINANCE_SPOT" else baseline_ts
         if (
             connected_since is None
             or not math.isfinite(float(connected_since))
@@ -527,9 +548,9 @@ class MarketDataHub:
             or source_since is None
             or not math.isfinite(float(source_since))
             or float(source_since) > opened
-            or first_trade_ts is None
-            or not math.isfinite(float(first_trade_ts))
-            or float(first_trade_ts) > opened
+            or required_baseline_ts is None
+            or not math.isfinite(float(required_baseline_ts))
+            or float(required_baseline_ts) > opened
         ):
             return False
         spot_age = safe_age_seconds(state["last_spot_ts"], current)
@@ -1612,7 +1633,7 @@ class MarketDataHub:
     async def _run_coinbase_ws(self) -> None:
         # Use real Level 2 depth, not the one-level ticker channel. Matches
         # supplies aggressor flow; heartbeat confirms the subscribed stream
-        # remains connected. Coinbase-derived CVD stays explicitly unverified.
+        # remains connected and checks match-ID continuity.
         required_channels = ("level2_batch", "matches", "heartbeat")
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
             try:
@@ -1684,9 +1705,11 @@ class MarketDataHub:
                                 f"(previous={last_heartbeat_sequence}, current={heartbeat_sequence})"
                             )
                         if last_trade_id is None:
-                            # Establish a baseline only when the initial
-                            # last_match message was not received.
+                            # Heartbeat's last_trade_id is a sequence baseline.
                             last_trade_id = heartbeat_trade_id
+                            self.mark_trade_stream_baseline_verified(
+                                "COINBASE_FALLBACK", baseline_ts=now
+                            )
                         else:
                             pending_heartbeat_trade_id, gap_confirmed = (
                                 self._coinbase_heartbeat_gap_state(
@@ -1722,7 +1745,12 @@ class MarketDataHub:
                         if baseline_trade_id is None:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
                             raise RuntimeError("Coinbase last_match message omitted a valid trade_id")
-                        if last_trade_id is None or baseline_trade_id > last_trade_id:
+                        if last_trade_id is None:
+                            last_trade_id = baseline_trade_id
+                            self.mark_trade_stream_baseline_verified(
+                                "COINBASE_FALLBACK", baseline_ts=now
+                            )
+                        elif baseline_trade_id > last_trade_id:
                             last_trade_id = baseline_trade_id
                         self._update_spot_diagnostics(
                             coinbase_last_trade_id=last_trade_id,
