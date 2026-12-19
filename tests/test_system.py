@@ -3010,6 +3010,10 @@ def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(
     )
 
     class FakeWebSocket:
+        def __init__(self):
+            self.recv_count = 0
+            self.sent = []
+
         async def __aenter__(self):
             return self
 
@@ -3018,15 +3022,23 @@ def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(
 
         async def send(self, value):
             request = json.loads(value)
-            assert request == MarketDataHub._binance_subscription_request()
-
-        def __init__(self):
-            self.acknowledged = False
+            self.sent.append(request)
+            if len(self.sent) == 1:
+                assert request == MarketDataHub._binance_subscription_request()
+            elif len(self.sent) == 2:
+                assert request == {"method": "LIST_SUBSCRIPTIONS", "id": 2}
+            else:
+                pytest.fail(f"Unexpected Binance WebSocket request: {request}")
 
         async def recv(self):
-            if not self.acknowledged:
-                self.acknowledged = True
+            self.recv_count += 1
+            if self.recv_count == 1:
                 return json.dumps({"result": None, "id": 1})
+            if self.recv_count == 2:
+                return json.dumps({
+                    "result": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"],
+                    "id": 2,
+                })
             await asyncio.sleep(0.005)
             return json.dumps({
                 "stream": "btcusdt@depth20@100ms",
