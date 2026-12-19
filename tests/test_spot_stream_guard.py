@@ -215,7 +215,6 @@ async def test_binance_socket_preserves_market_frames_before_list_subscriptions_
     hub._running = True
     now = time.time()
     frames = [
-        {"result": None, "id": 1},
         {
             "stream": "btcusdt@depth20@100ms",
             "data": {
@@ -224,6 +223,7 @@ async def test_binance_socket_preserves_market_frames_before_list_subscriptions_
                 "asks": [["60001", "1.5"]],
             },
         },
+        {"result": None, "id": 1},
         {"result": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"], "id": 2},
         {
             "stream": "btcusdt@aggTrade",
