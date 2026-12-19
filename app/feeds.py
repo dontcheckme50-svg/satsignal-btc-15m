@@ -222,6 +222,7 @@ class MarketDataHub:
             "coinbase_trade_gap_count": 0,
             "coinbase_last_trade_gap": None,
             "coinbase_level2_snapshot_ts": None,
+            "coinbase_last_snapshot_rejection": None,
             "coinbase_level2_bid_levels": 0,
             "coinbase_level2_ask_levels": 0,
             "coinbase_level2_update_count": 0,
@@ -1396,14 +1397,37 @@ class MarketDataHub:
         )
 
     @staticmethod
-    def _parse_coinbase_level2_snapshot(message: dict):
-        if not isinstance(message, dict) or message.get("type") != "snapshot" or message.get("product_id") != "BTC-USD":
-            return None
-        bids, asks = {}, {}
-        for raw_side, target in (("bids", bids), ("asks", asks)):
-            levels = message.get(raw_side)
+    def _coinbase_level2_snapshot_rejection_reason(message: dict):
+        """Return a safe, structured reason when a Coinbase L2 snapshot is unusable."""
+        if not isinstance(message, dict):
+            return {"reason": "not_object", "payload_type": type(message).__name__}
+        if message.get("type") != "snapshot":
+            return {
+                "reason": "unexpected_message_type",
+                "message_type": message.get("type"),
+                "product_id": message.get("product_id"),
+                "payload_keys": sorted(message.keys()),
+            }
+        if message.get("product_id") != "BTC-USD":
+            return {
+                "reason": "unexpected_product",
+                "message_type": message.get("type"),
+                "product_id": message.get("product_id"),
+                "payload_keys": sorted(message.keys()),
+            }
+
+        parsed_sides = {}
+        for side in ("bids", "asks"):
+            levels = message.get(side)
             if not isinstance(levels, list):
-                return None
+                return {
+                    "reason": f"{side}_not_list",
+                    "message_type": message.get("type"),
+                    "product_id": message.get("product_id"),
+                    "payload_keys": sorted(message.keys()),
+                    f"{side}_payload_type": type(levels).__name__,
+                }
+            parsed = {}
             for level in levels:
                 if not isinstance(level, (list, tuple)) or len(level) < 2:
                     continue
@@ -1412,9 +1436,44 @@ class MarketDataHub:
                 except (TypeError, ValueError, OverflowError):
                     continue
                 if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
-                    target[price] = qty
-        if not bids or not asks or max(bids) >= min(asks):
+                    parsed[price] = qty
+            parsed_sides[side] = parsed
+
+        bids, asks = parsed_sides["bids"], parsed_sides["asks"]
+        details = {
+            "message_type": message.get("type"),
+            "product_id": message.get("product_id"),
+            "payload_keys": sorted(message.keys()),
+            "bid_entries": len(message.get("bids", [])),
+            "ask_entries": len(message.get("asks", [])),
+            "valid_bid_levels": len(bids),
+            "valid_ask_levels": len(asks),
+            "best_bid": max(bids) if bids else None,
+            "best_ask": min(asks) if asks else None,
+        }
+        if not bids:
+            return {"reason": "no_valid_bid_levels", **details}
+        if not asks:
+            return {"reason": "no_valid_ask_levels", **details}
+        if max(bids) >= min(asks):
+            return {"reason": "crossed_book", **details}
+        return None
+
+    @staticmethod
+    def _parse_coinbase_level2_snapshot(message: dict):
+        if MarketDataHub._coinbase_level2_snapshot_rejection_reason(message) is not None:
             return None
+        bids, asks = {}, {}
+        for raw_side, target in (("bids", bids), ("asks", asks)):
+            for level in message[raw_side]:
+                if not isinstance(level, (list, tuple)) or len(level) < 2:
+                    continue
+                try:
+                    price, qty = float(level[0]), float(level[1])
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
+                    target[price] = qty
         return bids, asks
 
     @staticmethod
@@ -1570,8 +1629,19 @@ class MarketDataHub:
                     if typ == "snapshot":
                         parsed = self._parse_coinbase_level2_snapshot(msg)
                         if parsed is None:
-                            raise RuntimeError("Coinbase returned an invalid/crossed BTC-USD Level 2 snapshot")
+                            rejection = self._coinbase_level2_snapshot_rejection_reason(msg)
+                            self._update_spot_diagnostics(
+                                coinbase_last_snapshot_rejection=rejection
+                            )
+                            reason = rejection.get("reason", "unknown") if rejection else "unknown"
+                            raise RuntimeError(
+                                "Coinbase returned an unusable BTC-USD Level 2 snapshot "
+                                f"(reason={reason})"
+                            )
                         bids, asks = parsed
+                        self._update_spot_diagnostics(
+                            coinbase_last_snapshot_rejection=None
+                        )
                         if not self.ingest_book(
                             now, list(bids.items()), list(asks.items()), "COINBASE_FALLBACK"
                         ):
