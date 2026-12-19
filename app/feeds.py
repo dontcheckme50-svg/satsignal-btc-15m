@@ -203,6 +203,12 @@ class MarketDataHub:
             "binance_subscription_streams": [],
             "binance_agg_trade_frames_received": 0,
             "binance_depth_frames_received": 0,
+            "binance_last_agg_trade_frame_received_ts": None,
+            "binance_last_agg_trade_frame_type": None,
+            "binance_last_agg_trade_payload_keys": [],
+            "binance_last_depth_frame_received_ts": None,
+            "binance_last_depth_frame_type": None,
+            "binance_last_depth_payload_keys": [],
             "binance_frames_received": 0,
             "binance_last_frame_type": None,
             "binance_last_stream": None,
@@ -1235,6 +1241,12 @@ class MarketDataHub:
                     binance_subscription_streams=[],
                     binance_agg_trade_frames_received=0,
                     binance_depth_frames_received=0,
+                    binance_last_agg_trade_frame_received_ts=None,
+                    binance_last_agg_trade_frame_type=None,
+                    binance_last_agg_trade_payload_keys=[],
+                    binance_last_depth_frame_received_ts=None,
+                    binance_last_depth_frame_type=None,
+                    binance_last_depth_payload_keys=[],
                 )
                 async with websockets.connect(connection_endpoint, ping_interval=20, open_timeout=8) as ws:
                     request = self._binance_subscription_request()
@@ -1292,7 +1304,10 @@ class MarketDataHub:
                                 self._update_spot_diagnostics(
                                     binance_agg_trade_frames_received=(
                                         diagnostics.get("binance_agg_trade_frames_received", 0) + 1
-                                    )
+                                    ),
+                                    binance_last_agg_trade_frame_received_ts=now,
+                                    binance_last_agg_trade_frame_type=data.get("e"),
+                                    binance_last_agg_trade_payload_keys=sorted(data.keys()),
                                 )
                                 trade = self._parse_binance_agg_trade(data, now)
                                 if trade is None:
@@ -1321,7 +1336,10 @@ class MarketDataHub:
                                 self._update_spot_diagnostics(
                                     binance_depth_frames_received=(
                                         diagnostics.get("binance_depth_frames_received", 0) + 1
-                                    )
+                                    ),
+                                    binance_last_depth_frame_received_ts=now,
+                                    binance_last_depth_frame_type=data.get("e"),
+                                    binance_last_depth_payload_keys=sorted(data.keys()),
                                 )
                                 book = self._parse_binance_depth(data, received_at=now)
                                 if book is not None:
