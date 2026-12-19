@@ -25,7 +25,6 @@ DECLARE
     v_absorption bigint := 0;
     v_win_radar bigint := 0;
     v_multi bigint := 0;
-    v_count bigint;
 BEGIN
     IF p_retention_days IS NULL OR p_retention_days < 30 OR p_retention_days > 3650 THEN
         RAISE EXCEPTION 'retention_days must be between 30 and 3650';
