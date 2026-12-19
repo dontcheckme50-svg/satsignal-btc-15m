@@ -1284,14 +1284,39 @@ class MarketDataHub:
                     # active stream list so a partial/misrouted subscription cannot
                     # be mistaken for a healthy two-stream feed.
                     await ws.send(json.dumps({"method": "LIST_SUBSCRIPTIONS", "id": 2}))
-                    try:
-                        raw_list = await asyncio.wait_for(ws.recv(), timeout=8)
-                        listed_response = json.loads(raw_list) if raw_list is not None else None
-                    except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
+                    # Market-data frames may be delivered while the query response
+                    # is in flight. Preserve them and wait specifically for id=2;
+                    # never mistake an ordinary stream event for the control reply.
+                    pending_binance_frames = deque()
+                    list_deadline = asyncio.get_running_loop().time() + 8.0
+                    listed_streams = None
+                    while True:
+                        remaining = list_deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise RuntimeError(
+                                "Binance did not return the active subscription list"
+                            )
+                        try:
+                            raw_list = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                            listed_response = json.loads(raw_list) if raw_list is not None else None
+                        except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
+                            raise RuntimeError(
+                                "Binance did not return a valid active subscription list"
+                            ) from exc
+                        listed_streams = self._binance_listed_subscriptions(listed_response)
+                        if listed_streams is not None:
+                            break
+                        if (
+                            isinstance(listed_response, dict)
+                            and isinstance(listed_response.get("stream"), str)
+                            and isinstance(listed_response.get("data"), dict)
+                        ):
+                            pending_binance_frames.append(raw_list)
+                            continue
                         raise RuntimeError(
-                            "Binance did not return the active subscription list"
-                        ) from exc
-                    listed_streams = self._binance_listed_subscriptions(listed_response)
+                            "Binance returned an unexpected frame while verifying active subscriptions "
+                            f"(response={listed_response!r})"
+                        )
                     required_streams = set(request["params"])
                     self._update_spot_diagnostics(
                         binance_listed_subscription_streams=sorted(listed_streams or []),
@@ -1312,9 +1337,12 @@ class MarketDataHub:
                     try:
                         while self._running:
                             try:
-                                raw = await asyncio.wait_for(
-                                    ws.recv(), timeout=silence_limit
-                                )
+                                if pending_binance_frames:
+                                    raw = pending_binance_frames.popleft()
+                                else:
+                                    raw = await asyncio.wait_for(
+                                        ws.recv(), timeout=silence_limit
+                                    )
                             except asyncio.TimeoutError as exc:
                                 raise RuntimeError(
                                     "Binance WebSocket produced no frames before the feed-silence deadline"
