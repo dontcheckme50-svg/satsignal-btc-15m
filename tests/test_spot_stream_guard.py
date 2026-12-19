@@ -55,6 +55,22 @@ def test_binance_subscription_requires_successful_ack_for_both_streams():
     )
 
 
+def test_binance_list_subscriptions_requires_both_expected_streams():
+    required = {"btcusdt@aggTrade", "btcusdt@depth20@100ms"}
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"result": sorted(required), "id": 2}
+    ) == required
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"result": ["btcusdt@depth20@100ms"], "id": 2}
+    ) == {"btcusdt@depth20@100ms"}
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"result": ["btcusdt@depth20@100ms"], "id": 1}
+    ) is None
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"code": 2, "msg": "Invalid request", "id": 2}
+    ) is None
+
+
 @pytest.mark.asyncio
 async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch):
     hub = MarketDataHub()
@@ -64,6 +80,7 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     connected_urls = []
     frames = [
         {"result": None, "id": 1},
+        {"result": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"], "id": 2},
         {
             "stream": "btcusdt@aggTrade",
             "data": {
@@ -118,7 +135,10 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     state = hub.snapshot_market_state()
     diagnostics = hub._spot_diagnostics_snapshot()
     assert connected_urls == ["wss://stream.binance.com:443/stream"]
-    assert sent == [MarketDataHub._binance_subscription_request()]
+    assert sent == [
+        MarketDataHub._binance_subscription_request(),
+        {"method": "LIST_SUBSCRIPTIONS", "id": 2},
+    ]
     assert len(state["trades"]) == 1
     assert state["live_price"] == pytest.approx(60000.5)
     assert state["last_book_source"] == "BINANCE_SPOT"
@@ -126,6 +146,9 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     assert len(state["asks"]) == 2
     assert diagnostics["binance_subscription_acknowledged"] is True
     assert diagnostics["binance_subscription_streams"] == [
+        "btcusdt@aggTrade", "btcusdt@depth20@100ms"
+    ]
+    assert diagnostics["binance_listed_subscription_streams"] == [
         "btcusdt@aggTrade", "btcusdt@depth20@100ms"
     ]
     assert diagnostics["binance_agg_trade_frames_received"] == 1
