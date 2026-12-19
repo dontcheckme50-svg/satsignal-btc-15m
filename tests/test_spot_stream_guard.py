@@ -10,6 +10,17 @@ import app.feeds as feeds_module
 from app.feeds import MarketDataHub
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Binance did not return the active subscription list",
+        "Binance did not return a valid active subscription list",
+    ],
+)
+def test_binance_subscription_list_silence_tries_alternate_endpoint(message):
+    assert MarketDataHub._is_binance_silent_stream_error(RuntimeError(message))
+
+
 def test_binance_endpoint_candidates_use_both_documented_ports():
     primary_443 = "wss://stream.binance.com:443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
     primary_9443 = "wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
