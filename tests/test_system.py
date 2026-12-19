@@ -2903,14 +2903,34 @@ def test_cvd_completeness_requires_contiguous_binance_aggregate_trade_ids():
     assert hub.is_contract_cvd_history_complete(opened, now=now) is False
 
 
-def test_coinbase_fallback_is_never_mislabelled_as_sequence_verified_cvd():
-    hub = MarketDataHub()
+def test_coinbase_cvd_requires_pre_open_sequence_baseline_and_continuous_source():
     now = time.time()
     opened = now - 120.0
-    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
-    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "COINBASE_FALLBACK")
 
+    # A connected socket without its initial Coinbase sequence baseline is not verified.
+    hub = MarketDataHub()
+    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
+    hub.active_spot_source = "COINBASE_FALLBACK"
+    hub.active_spot_source_since_ts = opened - 5.0
+    hub.last_spot_ts = now - 1.0
     assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    # A valid pre-open last_match/heartbeat baseline permits full-contract CVD.
+    assert hub.mark_trade_stream_baseline_verified(
+        "COINBASE_FALLBACK", baseline_ts=opened - 1.0
+    ) is True
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is True
+
+    # A baseline received after contract open cannot certify missing earlier trades.
+    late = MarketDataHub()
+    late.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
+    late.active_spot_source = "COINBASE_FALLBACK"
+    late.active_spot_source_since_ts = opened - 5.0
+    late.last_spot_ts = now - 1.0
+    assert late.mark_trade_stream_baseline_verified(
+        "COINBASE_FALLBACK", baseline_ts=opened + 1.0
+    ) is True
+    assert late.is_contract_cvd_history_complete(opened, now=now) is False
 
 
 
@@ -3010,6 +3030,10 @@ def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(
     )
 
     class FakeWebSocket:
+        def __init__(self):
+            self.recv_count = 0
+            self.sent = []
+
         async def __aenter__(self):
             return self
 
@@ -3018,15 +3042,23 @@ def test_binance_depth_only_stream_switches_to_fallback_when_trade_price_stales(
 
         async def send(self, value):
             request = json.loads(value)
-            assert request == MarketDataHub._binance_subscription_request()
-
-        def __init__(self):
-            self.acknowledged = False
+            self.sent.append(request)
+            if len(self.sent) == 1:
+                assert request == MarketDataHub._binance_subscription_request()
+            elif len(self.sent) == 2:
+                assert request == {"method": "LIST_SUBSCRIPTIONS", "id": 2}
+            else:
+                pytest.fail(f"Unexpected Binance WebSocket request: {request}")
 
         async def recv(self):
-            if not self.acknowledged:
-                self.acknowledged = True
+            self.recv_count += 1
+            if self.recv_count == 1:
                 return json.dumps({"result": None, "id": 1})
+            if self.recv_count == 2:
+                return json.dumps({
+                    "result": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"],
+                    "id": 2,
+                })
             await asyncio.sleep(0.005)
             return json.dumps({
                 "stream": "btcusdt@depth20@100ms",

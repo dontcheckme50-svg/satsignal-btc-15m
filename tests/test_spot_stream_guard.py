@@ -10,6 +10,17 @@ import app.feeds as feeds_module
 from app.feeds import MarketDataHub
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Binance did not return the active subscription list",
+        "Binance did not return a valid active subscription list",
+    ],
+)
+def test_binance_subscription_list_silence_tries_alternate_endpoint(message):
+    assert MarketDataHub._is_binance_silent_stream_error(RuntimeError(message))
+
+
 def test_binance_endpoint_candidates_use_both_documented_ports():
     primary_443 = "wss://stream.binance.com:443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
     primary_9443 = "wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms"
@@ -55,6 +66,66 @@ def test_binance_subscription_requires_successful_ack_for_both_streams():
     )
 
 
+def test_binance_list_subscriptions_requires_both_expected_streams():
+    required = {"btcusdt@aggTrade", "btcusdt@depth20@100ms"}
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"result": sorted(required), "id": 2}
+    ) == required
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"result": ["btcusdt@depth20@100ms"], "id": 2}
+    ) == {"btcusdt@depth20@100ms"}
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"result": ["btcusdt@depth20@100ms"], "id": 1}
+    ) is None
+    assert MarketDataHub._binance_listed_subscriptions(
+        {"code": 2, "msg": "Invalid request", "id": 2}
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_binance_socket_rejects_partial_active_subscription_list(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    frames = [
+        {"result": None, "id": 1},
+        {"result": ["btcusdt@depth20@100ms"], "id": 2},
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, _value):
+            return None
+
+        async def recv(self):
+            return json.dumps(frames.pop(0))
+
+    monkeypatch.setattr(
+        feeds_module, "settings",
+        SimpleNamespace(
+            binance_ws_url="wss://stream.binance.com:443/stream",
+            stale_feed_threshold_sec=5.0,
+        ),
+    )
+    monkeypatch.setattr(
+        feeds_module.websockets, "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    with pytest.raises(RuntimeError, match="do not include both required streams"):
+        await hub._run_binance_ws()
+
+    diagnostics = hub._spot_diagnostics_snapshot()
+    assert diagnostics["binance_listed_subscription_streams"] == [
+        "btcusdt@depth20@100ms"
+    ]
+    assert hub.trade_stream_source == "NONE"
+
+
 @pytest.mark.asyncio
 async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch):
     hub = MarketDataHub()
@@ -64,6 +135,7 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     connected_urls = []
     frames = [
         {"result": None, "id": 1},
+        {"result": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"], "id": 2},
         {
             "stream": "btcusdt@aggTrade",
             "data": {
@@ -118,7 +190,10 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     state = hub.snapshot_market_state()
     diagnostics = hub._spot_diagnostics_snapshot()
     assert connected_urls == ["wss://stream.binance.com:443/stream"]
-    assert sent == [MarketDataHub._binance_subscription_request()]
+    assert sent == [
+        MarketDataHub._binance_subscription_request(),
+        {"method": "LIST_SUBSCRIPTIONS", "id": 2},
+    ]
     assert len(state["trades"]) == 1
     assert state["live_price"] == pytest.approx(60000.5)
     assert state["last_book_source"] == "BINANCE_SPOT"
@@ -128,8 +203,87 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     assert diagnostics["binance_subscription_streams"] == [
         "btcusdt@aggTrade", "btcusdt@depth20@100ms"
     ]
+    assert diagnostics["binance_listed_subscription_streams"] == [
+        "btcusdt@aggTrade", "btcusdt@depth20@100ms"
+    ]
     assert diagnostics["binance_agg_trade_frames_received"] == 1
     assert diagnostics["binance_depth_frames_received"] == 1
+    assert diagnostics["binance_last_agg_trade_frame_received_ts"] is not None
+    assert diagnostics["binance_last_agg_trade_frame_type"] == "aggTrade"
+    assert diagnostics["binance_last_agg_trade_payload_keys"] == [
+        "T", "a", "e", "m", "p", "q"
+    ]
+    assert diagnostics["binance_last_depth_frame_received_ts"] is not None
+    assert diagnostics["binance_last_depth_frame_type"] is None
+    assert diagnostics["binance_last_depth_payload_keys"] == [
+        "asks", "bids", "lastUpdateId"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_binance_socket_preserves_market_frames_before_list_subscriptions_reply(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    now = time.time()
+    frames = [
+        {
+            "stream": "btcusdt@depth20@100ms",
+            "data": {
+                "lastUpdateId": 500,
+                "bids": [["60000", "1.0"]],
+                "asks": [["60001", "1.5"]],
+            },
+        },
+        {"result": None, "id": 1},
+        {"result": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"], "id": 2},
+        {
+            "stream": "btcusdt@aggTrade",
+            "data": {
+                "e": "aggTrade", "a": 101, "p": "60000.5", "q": "0.25",
+                "T": int(now * 1000), "m": False,
+            },
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, _value):
+            return None
+
+        async def recv(self):
+            message = frames.pop(0)
+            if message.get("stream") == "btcusdt@aggTrade":
+                hub._running = False
+            return json.dumps(message)
+
+    monkeypatch.setattr(
+        feeds_module, "settings",
+        SimpleNamespace(
+            binance_ws_url="wss://stream.binance.com:443/stream",
+            stale_feed_threshold_sec=5.0,
+        ),
+    )
+    monkeypatch.setattr(
+        feeds_module.websockets, "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await hub._run_binance_ws()
+
+    state = hub.snapshot_market_state()
+    diagnostics = hub._spot_diagnostics_snapshot()
+    assert state["last_book_source"] == "BINANCE_SPOT"
+    assert state["bids"] == [(60000.0, 1.0)]
+    assert state["asks"] == [(60001.0, 1.5)]
+    assert state["live_price"] == pytest.approx(60000.5)
+    assert diagnostics["binance_depth_frames_received"] == 1
+    assert diagnostics["binance_agg_trade_frames_received"] == 1
+    assert diagnostics["binance_subscription_acknowledged"] is True
 
 
 @pytest.mark.parametrize(
@@ -507,3 +661,93 @@ async def test_spot_stream_circuit_breaker_prevents_rapid_source_flapping(monkey
     assert diagnostics["coinbase_failures"] == 1
     assert diagnostics["binance_backoff_seconds"] >= 0.0
     assert diagnostics["coinbase_backoff_seconds"] >= 0.0
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "expected_reason"),
+    [
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": [], "asks": [["60001", "1"]]},
+         "no_valid_bid_levels"),
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": [["60000", "1"]], "asks": []},
+         "no_valid_ask_levels"),
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": [["60002", "1"]], "asks": [["60001", "1"]]},
+         "crossed_book"),
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": "invalid", "asks": []},
+         "bids_not_list"),
+        ({"type": "snapshot", "product_id": "ETH-USD", "bids": [], "asks": []},
+         "unexpected_product"),
+    ],
+)
+def test_coinbase_snapshot_rejection_diagnostics_identify_exact_failure(snapshot, expected_reason):
+    reason = MarketDataHub._coinbase_level2_snapshot_rejection_reason(snapshot)
+
+    assert reason["reason"] == expected_reason
+    assert MarketDataHub._parse_coinbase_level2_snapshot(snapshot) is None
+
+
+def test_coinbase_snapshot_rejection_diagnostics_clear_for_valid_book():
+    snapshot = {
+        "type": "snapshot",
+        "product_id": "BTC-USD",
+        "bids": [["60000", "1.2"], ["59999", "2.3"]],
+        "asks": [["60001", "1.1"], ["60002", "2.2"]],
+    }
+
+    assert MarketDataHub._coinbase_level2_snapshot_rejection_reason(snapshot) is None
+    assert MarketDataHub._parse_coinbase_level2_snapshot(snapshot) is not None
+
+@pytest.mark.asyncio
+async def test_coinbase_websocket_records_snapshot_rejection_details(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    frames = [
+        {
+            "type": "subscriptions",
+            "channels": [
+                {"name": "level2_batch", "product_ids": ["BTC-USD"]},
+                {"name": "matches", "product_ids": ["BTC-USD"]},
+                {"name": "heartbeat", "product_ids": ["BTC-USD"]},
+            ],
+        },
+        {
+            "type": "snapshot",
+            "product_id": "BTC-USD",
+            "bids": [["60002", "1"]],
+            "asks": [["60001", "1"]],
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, _value):
+            return None
+
+        async def recv(self):
+            return json.dumps(frames.pop(0))
+
+    monkeypatch.setattr(
+        feeds_module,
+        "settings",
+        SimpleNamespace(coinbase_ws_url="wss://coinbase.test"),
+    )
+    monkeypatch.setattr(
+        feeds_module.websockets,
+        "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    with pytest.raises(RuntimeError, match="reason=crossed_book"):
+        await hub._run_coinbase_ws()
+
+    diagnostics = hub._spot_diagnostics_snapshot()
+    rejection = diagnostics["coinbase_last_snapshot_rejection"]
+    assert rejection["reason"] == "crossed_book"
+    assert rejection["best_bid"] == pytest.approx(60002.0)
+    assert rejection["best_ask"] == pytest.approx(60001.0)
+    assert rejection["valid_bid_levels"] == 1
+    assert rejection["valid_ask_levels"] == 1

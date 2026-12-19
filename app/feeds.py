@@ -135,6 +135,7 @@ class MarketDataHub:
         self.trade_stream_integrity_ok: bool = False
         self._last_binance_aggregate_trade_id: Optional[int] = None
         self._first_binance_aggregate_trade_ts: Optional[float] = None
+        self.trade_stream_baseline_ts: Optional[float] = None
         self.active_spot_source_since_ts: Optional[float] = None
         self.bars_1s: Deque[Tuple[int, float, float]] = deque(maxlen=3600)
         self._current_sec: int = 0
@@ -201,8 +202,15 @@ class MarketDataHub:
             "last_valid_binance_trade_ts": None,
             "binance_subscription_acknowledged": False,
             "binance_subscription_streams": [],
+            "binance_listed_subscription_streams": [],
             "binance_agg_trade_frames_received": 0,
             "binance_depth_frames_received": 0,
+            "binance_last_agg_trade_frame_received_ts": None,
+            "binance_last_agg_trade_frame_type": None,
+            "binance_last_agg_trade_payload_keys": [],
+            "binance_last_depth_frame_received_ts": None,
+            "binance_last_depth_frame_type": None,
+            "binance_last_depth_payload_keys": [],
             "binance_frames_received": 0,
             "binance_last_frame_type": None,
             "binance_last_stream": None,
@@ -222,6 +230,7 @@ class MarketDataHub:
             "coinbase_trade_gap_count": 0,
             "coinbase_last_trade_gap": None,
             "coinbase_level2_snapshot_ts": None,
+            "coinbase_last_snapshot_rejection": None,
             "coinbase_level2_bid_levels": 0,
             "coinbase_level2_ask_levels": 0,
             "coinbase_level2_update_count": 0,
@@ -292,6 +301,7 @@ class MarketDataHub:
                 "last_binance_aggregate_trade_id": self._last_binance_aggregate_trade_id,
                 "active_spot_source_since_ts": self.active_spot_source_since_ts,
                 "first_binance_aggregate_trade_ts": self._first_binance_aggregate_trade_ts,
+                "trade_stream_baseline_ts": self.trade_stream_baseline_ts,
             }
 
     def snapshot_runtime_health(self) -> dict:
@@ -408,12 +418,28 @@ class MarketDataHub:
         with self._history_lock:
             self.trade_stream_source = str(source or "NONE")
             self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
-            # Only Binance aggregate-trade IDs are used as a strict sequence
-            # integrity check. Coinbase fallback remains usable market data,
-            # but is not labelled as fully verified contract CVD history.
+            # Binance IDs are validated from the first aggregate-trade frame;
+            # Coinbase stays unverified until its initial last_match/heartbeat baseline.
             self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
+            self.trade_stream_baseline_ts = None
             self._last_binance_aggregate_trade_id = None
             self._first_binance_aggregate_trade_ts = None
+
+    def mark_trade_stream_baseline_verified(self, source: str, baseline_ts: Optional[float] = None) -> bool:
+        """Mark a source continuous only after its sequence baseline is received."""
+        try:
+            candidate = time.time() if baseline_ts is None else float(baseline_ts)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(candidate) or candidate <= 0:
+            return False
+        with self._history_lock:
+            if self.trade_stream_source != source or self.trade_stream_connected_since_ts is None:
+                return False
+            if self.trade_stream_baseline_ts is None:
+                self.trade_stream_baseline_ts = candidate
+            self.trade_stream_integrity_ok = True
+            return True
 
     def mark_trade_stream_incomplete(self, source: str) -> None:
         with self._history_lock:
@@ -436,6 +462,7 @@ class MarketDataHub:
                     candidate = None
                 if candidate is not None and math.isfinite(candidate) and candidate > 0:
                     self._first_binance_aggregate_trade_ts = candidate
+                    self.trade_stream_baseline_ts = candidate
             return self.trade_stream_integrity_ok
 
     def mark_trade_stream_disconnected(self, source: str) -> None:
@@ -446,6 +473,7 @@ class MarketDataHub:
                 self.trade_stream_integrity_ok = False
                 self._last_binance_aggregate_trade_id = None
                 self._first_binance_aggregate_trade_ts = None
+                self.trade_stream_baseline_ts = None
 
     def is_trade_flow_window_complete(
         self, window_seconds: float = 60.0, now: Optional[float] = None,
@@ -510,6 +538,8 @@ class MarketDataHub:
         connected_since = state["trade_stream_connected_since_ts"]
         source_since = state["active_spot_source_since_ts"]
         first_trade_ts = state["first_binance_aggregate_trade_ts"]
+        baseline_ts = state.get("trade_stream_baseline_ts")
+        required_baseline_ts = first_trade_ts if state["trade_stream_source"] == "BINANCE_SPOT" else baseline_ts
         if (
             connected_since is None
             or not math.isfinite(float(connected_since))
@@ -519,9 +549,9 @@ class MarketDataHub:
             or source_since is None
             or not math.isfinite(float(source_since))
             or float(source_since) > opened
-            or first_trade_ts is None
-            or not math.isfinite(float(first_trade_ts))
-            or float(first_trade_ts) > opened
+            or required_baseline_ts is None
+            or not math.isfinite(float(required_baseline_ts))
+            or float(required_baseline_ts) > opened
         ):
             return False
         spot_age = safe_age_seconds(state["last_spot_ts"], current)
@@ -1185,6 +1215,8 @@ class MarketDataHub:
             or "aggregate-trade stream is silent/stale" in message
             or "did not acknowledge the explicit aggtrade and depth subscriptions" in message
             or "rejected or failed to acknowledge required streams" in message
+            or "did not return the active subscription list" in message
+            or "did not return a valid active subscription list" in message
         )
 
     @staticmethod
@@ -1221,6 +1253,20 @@ class MarketDataHub:
             and message.get("result") is None
         )
 
+    @staticmethod
+    def _binance_listed_subscriptions(message, request_id: int = 2):
+        """Return the exact active stream set from Binance LIST_SUBSCRIPTIONS."""
+        if (
+            not isinstance(message, dict)
+            or message.get("id") != request_id
+            or "code" in message
+            or "msg" in message
+            or not isinstance(message.get("result"), list)
+            or any(not isinstance(item, str) for item in message["result"])
+        ):
+            return None
+        return set(message["result"])
+
     async def _run_binance_ws(self) -> None:
         # Binance documents both 443 and 9443. If one connection is accepted
         # but stays silent, try the alternate official endpoint before marking
@@ -1232,23 +1278,94 @@ class MarketDataHub:
                 self._update_spot_diagnostics(
                     binance_subscription_acknowledged=False,
                     binance_subscription_streams=[],
+                    binance_listed_subscription_streams=[],
                     binance_agg_trade_frames_received=0,
                     binance_depth_frames_received=0,
+                    binance_last_agg_trade_frame_received_ts=None,
+                    binance_last_agg_trade_frame_type=None,
+                    binance_last_agg_trade_payload_keys=[],
+                    binance_last_depth_frame_received_ts=None,
+                    binance_last_depth_frame_type=None,
+                    binance_last_depth_payload_keys=[],
                 )
                 async with websockets.connect(connection_endpoint, ping_interval=20, open_timeout=8) as ws:
                     request = self._binance_subscription_request()
                     await ws.send(json.dumps(request))
-                    try:
-                        raw_ack = await asyncio.wait_for(ws.recv(), timeout=8)
-                        acknowledgement = json.loads(raw_ack) if raw_ack is not None else None
-                    except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
-                        raise RuntimeError(
-                            "Binance did not acknowledge the explicit aggTrade and depth subscriptions"
-                        ) from exc
-                    if not self._binance_subscription_acknowledged(acknowledgement, request["id"]):
+                    # Combined market-data frames can arrive while either control
+                    # response is in flight. Queue them until both subscription
+                    # acknowledgement and active-list verification are complete.
+                    pending_binance_frames = deque()
+                    ack_deadline = asyncio.get_running_loop().time() + 8.0
+                    acknowledgement = None
+                    while True:
+                        remaining = ack_deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise RuntimeError(
+                                "Binance did not acknowledge the explicit aggTrade and depth subscriptions"
+                            )
+                        try:
+                            raw_ack = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                            acknowledgement = json.loads(raw_ack) if raw_ack is not None else None
+                        except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
+                            raise RuntimeError(
+                                "Binance did not return a valid subscription acknowledgement"
+                            ) from exc
+                        if self._binance_subscription_acknowledged(acknowledgement, request["id"]):
+                            break
+                        if (
+                            isinstance(acknowledgement, dict)
+                            and isinstance(acknowledgement.get("stream"), str)
+                            and isinstance(acknowledgement.get("data"), dict)
+                        ):
+                            pending_binance_frames.append(raw_ack)
+                            continue
                         raise RuntimeError(
                             "Binance rejected or failed to acknowledge required streams "
                             f"(response={acknowledgement!r})"
+                        )
+                    # A successful SUBSCRIBE acknowledgement confirms the
+                    # request was accepted. Independently ask the server for its
+                    # active stream list so a partial/misrouted subscription cannot
+                    # be mistaken for a healthy two-stream feed.
+                    await ws.send(json.dumps({"method": "LIST_SUBSCRIPTIONS", "id": 2}))
+                    # Preserve any queued frames and wait specifically for id=2.
+                    list_deadline = asyncio.get_running_loop().time() + 8.0
+                    listed_streams = None
+                    while True:
+                        remaining = list_deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise RuntimeError(
+                                "Binance did not return the active subscription list"
+                            )
+                        try:
+                            raw_list = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                            listed_response = json.loads(raw_list) if raw_list is not None else None
+                        except (asyncio.TimeoutError, json.JSONDecodeError, TypeError) as exc:
+                            raise RuntimeError(
+                                "Binance did not return a valid active subscription list"
+                            ) from exc
+                        listed_streams = self._binance_listed_subscriptions(listed_response)
+                        if listed_streams is not None:
+                            break
+                        if (
+                            isinstance(listed_response, dict)
+                            and isinstance(listed_response.get("stream"), str)
+                            and isinstance(listed_response.get("data"), dict)
+                        ):
+                            pending_binance_frames.append(raw_list)
+                            continue
+                        raise RuntimeError(
+                            "Binance returned an unexpected frame while verifying active subscriptions "
+                            f"(response={listed_response!r})"
+                        )
+                    required_streams = set(request["params"])
+                    self._update_spot_diagnostics(
+                        binance_listed_subscription_streams=sorted(listed_streams or []),
+                    )
+                    if listed_streams is None or not required_streams.issubset(listed_streams):
+                        raise RuntimeError(
+                            "Binance active subscriptions do not include both required streams "
+                            f"(listed={sorted(listed_streams) if listed_streams is not None else None!r})"
                         )
                     self._update_spot_diagnostics(
                         binance_subscription_acknowledged=True,
@@ -1261,9 +1378,12 @@ class MarketDataHub:
                     try:
                         while self._running:
                             try:
-                                raw = await asyncio.wait_for(
-                                    ws.recv(), timeout=silence_limit
-                                )
+                                if pending_binance_frames:
+                                    raw = pending_binance_frames.popleft()
+                                else:
+                                    raw = await asyncio.wait_for(
+                                        ws.recv(), timeout=silence_limit
+                                    )
                             except asyncio.TimeoutError as exc:
                                 raise RuntimeError(
                                     "Binance WebSocket produced no frames before the feed-silence deadline"
@@ -1291,7 +1411,10 @@ class MarketDataHub:
                                 self._update_spot_diagnostics(
                                     binance_agg_trade_frames_received=(
                                         diagnostics.get("binance_agg_trade_frames_received", 0) + 1
-                                    )
+                                    ),
+                                    binance_last_agg_trade_frame_received_ts=now,
+                                    binance_last_agg_trade_frame_type=data.get("e"),
+                                    binance_last_agg_trade_payload_keys=sorted(data.keys()),
                                 )
                                 trade = self._parse_binance_agg_trade(data, now)
                                 if trade is None:
@@ -1320,7 +1443,10 @@ class MarketDataHub:
                                 self._update_spot_diagnostics(
                                     binance_depth_frames_received=(
                                         diagnostics.get("binance_depth_frames_received", 0) + 1
-                                    )
+                                    ),
+                                    binance_last_depth_frame_received_ts=now,
+                                    binance_last_depth_frame_type=data.get("e"),
+                                    binance_last_depth_payload_keys=sorted(data.keys()),
                                 )
                                 book = self._parse_binance_depth(data, received_at=now)
                                 if book is not None:
@@ -1396,14 +1522,37 @@ class MarketDataHub:
         )
 
     @staticmethod
-    def _parse_coinbase_level2_snapshot(message: dict):
-        if not isinstance(message, dict) or message.get("type") != "snapshot" or message.get("product_id") != "BTC-USD":
-            return None
-        bids, asks = {}, {}
-        for raw_side, target in (("bids", bids), ("asks", asks)):
-            levels = message.get(raw_side)
+    def _coinbase_level2_snapshot_rejection_reason(message: dict):
+        """Return a safe, structured reason when a Coinbase L2 snapshot is unusable."""
+        if not isinstance(message, dict):
+            return {"reason": "not_object", "payload_type": type(message).__name__}
+        if message.get("type") != "snapshot":
+            return {
+                "reason": "unexpected_message_type",
+                "message_type": message.get("type"),
+                "product_id": message.get("product_id"),
+                "payload_keys": sorted(message.keys()),
+            }
+        if message.get("product_id") != "BTC-USD":
+            return {
+                "reason": "unexpected_product",
+                "message_type": message.get("type"),
+                "product_id": message.get("product_id"),
+                "payload_keys": sorted(message.keys()),
+            }
+
+        parsed_sides = {}
+        for side in ("bids", "asks"):
+            levels = message.get(side)
             if not isinstance(levels, list):
-                return None
+                return {
+                    "reason": f"{side}_not_list",
+                    "message_type": message.get("type"),
+                    "product_id": message.get("product_id"),
+                    "payload_keys": sorted(message.keys()),
+                    f"{side}_payload_type": type(levels).__name__,
+                }
+            parsed = {}
             for level in levels:
                 if not isinstance(level, (list, tuple)) or len(level) < 2:
                     continue
@@ -1412,9 +1561,44 @@ class MarketDataHub:
                 except (TypeError, ValueError, OverflowError):
                     continue
                 if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
-                    target[price] = qty
-        if not bids or not asks or max(bids) >= min(asks):
+                    parsed[price] = qty
+            parsed_sides[side] = parsed
+
+        bids, asks = parsed_sides["bids"], parsed_sides["asks"]
+        details = {
+            "message_type": message.get("type"),
+            "product_id": message.get("product_id"),
+            "payload_keys": sorted(message.keys()),
+            "bid_entries": len(message.get("bids", [])),
+            "ask_entries": len(message.get("asks", [])),
+            "valid_bid_levels": len(bids),
+            "valid_ask_levels": len(asks),
+            "best_bid": max(bids) if bids else None,
+            "best_ask": min(asks) if asks else None,
+        }
+        if not bids:
+            return {"reason": "no_valid_bid_levels", **details}
+        if not asks:
+            return {"reason": "no_valid_ask_levels", **details}
+        if max(bids) >= min(asks):
+            return {"reason": "crossed_book", **details}
+        return None
+
+    @staticmethod
+    def _parse_coinbase_level2_snapshot(message: dict):
+        if MarketDataHub._coinbase_level2_snapshot_rejection_reason(message) is not None:
             return None
+        bids, asks = {}, {}
+        for raw_side, target in (("bids", bids), ("asks", asks)):
+            for level in message[raw_side]:
+                if not isinstance(level, (list, tuple)) or len(level) < 2:
+                    continue
+                try:
+                    price, qty = float(level[0]), float(level[1])
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(price) and price > 0 and math.isfinite(qty) and qty > 0:
+                    target[price] = qty
         return bids, asks
 
     @staticmethod
@@ -1450,7 +1634,7 @@ class MarketDataHub:
     async def _run_coinbase_ws(self) -> None:
         # Use real Level 2 depth, not the one-level ticker channel. Matches
         # supplies aggressor flow; heartbeat confirms the subscribed stream
-        # remains connected. Coinbase-derived CVD stays explicitly unverified.
+        # remains connected and checks match-ID continuity.
         required_channels = ("level2_batch", "matches", "heartbeat")
         async with websockets.connect(settings.coinbase_ws_url, ping_interval=20, open_timeout=8) as ws:
             try:
@@ -1522,9 +1706,11 @@ class MarketDataHub:
                                 f"(previous={last_heartbeat_sequence}, current={heartbeat_sequence})"
                             )
                         if last_trade_id is None:
-                            # Establish a baseline only when the initial
-                            # last_match message was not received.
+                            # Heartbeat's last_trade_id is a sequence baseline.
                             last_trade_id = heartbeat_trade_id
+                            self.mark_trade_stream_baseline_verified(
+                                "COINBASE_FALLBACK", baseline_ts=now
+                            )
                         else:
                             pending_heartbeat_trade_id, gap_confirmed = (
                                 self._coinbase_heartbeat_gap_state(
@@ -1560,7 +1746,12 @@ class MarketDataHub:
                         if baseline_trade_id is None:
                             self.mark_trade_stream_incomplete("COINBASE_FALLBACK")
                             raise RuntimeError("Coinbase last_match message omitted a valid trade_id")
-                        if last_trade_id is None or baseline_trade_id > last_trade_id:
+                        if last_trade_id is None:
+                            last_trade_id = baseline_trade_id
+                            self.mark_trade_stream_baseline_verified(
+                                "COINBASE_FALLBACK", baseline_ts=now
+                            )
+                        elif baseline_trade_id > last_trade_id:
                             last_trade_id = baseline_trade_id
                         self._update_spot_diagnostics(
                             coinbase_last_trade_id=last_trade_id,
@@ -1570,8 +1761,19 @@ class MarketDataHub:
                     if typ == "snapshot":
                         parsed = self._parse_coinbase_level2_snapshot(msg)
                         if parsed is None:
-                            raise RuntimeError("Coinbase returned an invalid/crossed BTC-USD Level 2 snapshot")
+                            rejection = self._coinbase_level2_snapshot_rejection_reason(msg)
+                            self._update_spot_diagnostics(
+                                coinbase_last_snapshot_rejection=rejection
+                            )
+                            reason = rejection.get("reason", "unknown") if rejection else "unknown"
+                            raise RuntimeError(
+                                "Coinbase returned an unusable BTC-USD Level 2 snapshot "
+                                f"(reason={reason})"
+                            )
                         bids, asks = parsed
+                        self._update_spot_diagnostics(
+                            coinbase_last_snapshot_rejection=None
+                        )
                         if not self.ingest_book(
                             now, list(bids.items()), list(asks.items()), "COINBASE_FALLBACK"
                         ):
