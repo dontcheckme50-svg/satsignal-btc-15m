@@ -130,6 +130,16 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     ]
     assert diagnostics["binance_agg_trade_frames_received"] == 1
     assert diagnostics["binance_depth_frames_received"] == 1
+    assert diagnostics["binance_last_agg_trade_frame_received_ts"] is not None
+    assert diagnostics["binance_last_agg_trade_frame_type"] == "aggTrade"
+    assert diagnostics["binance_last_agg_trade_payload_keys"] == [
+        "T", "a", "e", "m", "p", "q"
+    ]
+    assert diagnostics["binance_last_depth_frame_received_ts"] is not None
+    assert diagnostics["binance_last_depth_frame_type"] is None
+    assert diagnostics["binance_last_depth_payload_keys"] == [
+        "asks", "bids", "lastUpdateId"
+    ]
 
 
 @pytest.mark.parametrize(
