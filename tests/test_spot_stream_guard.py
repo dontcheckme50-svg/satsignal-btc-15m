@@ -72,6 +72,50 @@ def test_binance_list_subscriptions_requires_both_expected_streams():
 
 
 @pytest.mark.asyncio
+async def test_binance_socket_rejects_partial_active_subscription_list(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    frames = [
+        {"result": None, "id": 1},
+        {"result": ["btcusdt@depth20@100ms"], "id": 2},
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, _value):
+            return None
+
+        async def recv(self):
+            return json.dumps(frames.pop(0))
+
+    monkeypatch.setattr(
+        feeds_module, "settings",
+        SimpleNamespace(
+            binance_ws_url="wss://stream.binance.com:443/stream",
+            stale_feed_threshold_sec=5.0,
+        ),
+    )
+    monkeypatch.setattr(
+        feeds_module.websockets, "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    with pytest.raises(RuntimeError, match="do not include both required streams"):
+        await hub._run_binance_ws()
+
+    diagnostics = hub._spot_diagnostics_snapshot()
+    assert diagnostics["binance_listed_subscription_streams"] == [
+        "btcusdt@depth20@100ms"
+    ]
+    assert hub.trade_stream_source == "NONE"
+
+
+@pytest.mark.asyncio
 async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch):
     hub = MarketDataHub()
     hub._running = True
