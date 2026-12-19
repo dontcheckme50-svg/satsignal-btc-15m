@@ -418,8 +418,9 @@ class MarketDataHub:
         with self._history_lock:
             self.trade_stream_source = str(source or "NONE")
             self.trade_stream_connected_since_ts = time.time() if now is None else float(now)
-            # A stream is not complete until its sequence baseline is observed.
-            self.trade_stream_integrity_ok = False
+            # Binance IDs are validated from the first aggregate-trade frame;
+            # Coinbase stays unverified until its initial last_match/heartbeat baseline.
+            self.trade_stream_integrity_ok = self.trade_stream_source == "BINANCE_SPOT"
             self.trade_stream_baseline_ts = None
             self._last_binance_aggregate_trade_id = None
             self._first_binance_aggregate_trade_ts = None
