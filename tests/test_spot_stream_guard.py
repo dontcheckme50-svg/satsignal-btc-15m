@@ -507,3 +507,37 @@ async def test_spot_stream_circuit_breaker_prevents_rapid_source_flapping(monkey
     assert diagnostics["coinbase_failures"] == 1
     assert diagnostics["binance_backoff_seconds"] >= 0.0
     assert diagnostics["coinbase_backoff_seconds"] >= 0.0
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "expected_reason"),
+    [
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": [], "asks": [["60001", "1"]]},
+         "no_valid_bid_levels"),
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": [["60000", "1"]], "asks": []},
+         "no_valid_ask_levels"),
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": [["60002", "1"]], "asks": [["60001", "1"]]},
+         "crossed_book"),
+        ({"type": "snapshot", "product_id": "BTC-USD", "bids": "invalid", "asks": []},
+         "bids_not_list"),
+        ({"type": "snapshot", "product_id": "ETH-USD", "bids": [], "asks": []},
+         "unexpected_product"),
+    ],
+)
+def test_coinbase_snapshot_rejection_diagnostics_identify_exact_failure(snapshot, expected_reason):
+    reason = MarketDataHub._coinbase_level2_snapshot_rejection_reason(snapshot)
+
+    assert reason["reason"] == expected_reason
+    assert MarketDataHub._parse_coinbase_level2_snapshot(snapshot) is None
+
+
+def test_coinbase_snapshot_rejection_diagnostics_clear_for_valid_book():
+    snapshot = {
+        "type": "snapshot",
+        "product_id": "BTC-USD",
+        "bids": [["60000", "1.2"], ["59999", "2.3"]],
+        "asks": [["60001", "1.1"], ["60002", "2.2"]],
+    }
+
+    assert MarketDataHub._coinbase_level2_snapshot_rejection_reason(snapshot) is None
+    assert MarketDataHub._parse_coinbase_level2_snapshot(snapshot) is not None
