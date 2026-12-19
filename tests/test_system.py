@@ -2903,14 +2903,34 @@ def test_cvd_completeness_requires_contiguous_binance_aggregate_trade_ids():
     assert hub.is_contract_cvd_history_complete(opened, now=now) is False
 
 
-def test_coinbase_fallback_is_never_mislabelled_as_sequence_verified_cvd():
-    hub = MarketDataHub()
+def test_coinbase_cvd_requires_pre_open_sequence_baseline_and_continuous_source():
     now = time.time()
     opened = now - 120.0
-    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
-    hub.ingest_trade(now - 1.0, 90000.0, 0.01, False, "COINBASE_FALLBACK")
 
+    # A connected socket without its initial Coinbase sequence baseline is not verified.
+    hub = MarketDataHub()
+    hub.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
+    hub.active_spot_source = "COINBASE_FALLBACK"
+    hub.active_spot_source_since_ts = opened - 5.0
+    hub.last_spot_ts = now - 1.0
     assert hub.is_contract_cvd_history_complete(opened, now=now) is False
+
+    # A valid pre-open last_match/heartbeat baseline permits full-contract CVD.
+    assert hub.mark_trade_stream_baseline_verified(
+        "COINBASE_FALLBACK", baseline_ts=opened - 1.0
+    ) is True
+    assert hub.is_contract_cvd_history_complete(opened, now=now) is True
+
+    # A baseline received after contract open cannot certify missing earlier trades.
+    late = MarketDataHub()
+    late.mark_trade_stream_connected("COINBASE_FALLBACK", now=opened - 5.0)
+    late.active_spot_source = "COINBASE_FALLBACK"
+    late.active_spot_source_since_ts = opened - 5.0
+    late.last_spot_ts = now - 1.0
+    assert late.mark_trade_stream_baseline_verified(
+        "COINBASE_FALLBACK", baseline_ts=opened + 1.0
+    ) is True
+    assert late.is_contract_cvd_history_complete(opened, now=now) is False
 
 
 
