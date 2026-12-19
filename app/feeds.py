@@ -1193,6 +1193,8 @@ class MarketDataHub:
             or "aggregate-trade stream is silent/stale" in message
             or "did not acknowledge the explicit aggtrade and depth subscriptions" in message
             or "rejected or failed to acknowledge required streams" in message
+            or "did not return the active subscription list" in message
+            or "did not return a valid active subscription list" in message
         )
 
     @staticmethod
