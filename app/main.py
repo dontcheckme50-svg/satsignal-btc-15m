@@ -1040,8 +1040,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const forecastSide = engineE.signal || d.final.directional_signal || d.final.signal || "WAIT";
     const actionability = engineE.actionability || d.final.signal || "WAIT";
     const forecastSource = engineE.forecast_source || "MODEL_DIRECTION";
-    const stableSignal = d.final.stability_signal || d.final.directional_signal || d.final.signal;
-    const displaySignal = forecastSide !== "WAIT" ? forecastSide : stableSignal;
+    const stableSignal = d.final.stability_signal || "WAIT";
+    const displaySignal = stableSignal;
     const modelConfidence = Number.isFinite(Number(d.final.confidence))
       ? Number(d.final.confidence) : 50;
     const stableUp = d.final.stability_up_probability != null
@@ -1055,12 +1055,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const upP = (stableUp*100).toFixed(1), dnP = (stableDown*100).toFixed(1);
     document.getElementById("up-prob").textContent = `${upP}%`; document.getElementById("down-prob").textContent = `${dnP}%`;
     document.getElementById("up-bar").style.width = `${upP}%`; document.getElementById("down-bar").style.width = `${dnP}%`;
-    const qualifiedSignal = forecastSide;
-    document.getElementById("directional-signal").textContent = `${qualifiedSignal} most likely · source: ${forecastSource} · stable: ${stableSignal} · action: ${actionability} · ${d.final.stability_status || "STABILITY_PENDING"}`;
+    const qualifiedSignal = stableSignal;
+    document.getElementById("directional-signal").textContent = `Decision: ${qualifiedSignal} · raw model: ${forecastSide} · source: ${forecastSource} · action: ${actionability} · ${d.final.stability_status || "STABILITY_PENDING"}`;
     const selectedProbability = qualifiedSignal === "UP"
-      ? Number(engineE.up_probability ?? d.final.up_probability)
+      ? stableUp
       : qualifiedSignal === "DOWN"
-        ? Number(engineE.down_probability ?? d.final.down_probability)
+        ? stableDown
         : null;
     const selectedProbabilityText = selectedProbability !== null && Number.isFinite(selectedProbability)
       ? `Most likely settlement side: ${qualifiedSignal} at ${(selectedProbability*100).toFixed(1)}% model probability. `

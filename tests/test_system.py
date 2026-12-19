@@ -324,6 +324,11 @@ def test_dashboard_countdown_uses_monotonic_server_clock_sync():
     assert 'id="sb-kalshi-market"' in DASHBOARD_HTML
     assert 'Independent research vote (not an actionable trade)' in DASHBOARD_HTML
     assert 'STALE / UNAVAILABLE' in DASHBOARD_HTML
+    assert 'const stableSignal = d.final.stability_signal || "WAIT"' in DASHBOARD_HTML
+    assert 'const displaySignal = stableSignal' in DASHBOARD_HTML
+    assert 'const qualifiedSignal = stableSignal' in DASHBOARD_HTML
+    assert '? stableUp' in DASHBOARD_HTML and '? stableDown' in DASHBOARD_HTML
+    assert 'Decision: ${qualifiedSignal} · raw model: ${forecastSide}' in DASHBOARD_HTML
 
 
 @pytest.mark.asyncio
