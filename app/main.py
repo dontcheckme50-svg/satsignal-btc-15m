@@ -9,7 +9,7 @@ from app.database import PredictionLedger
 from app.feeds import MarketDataHub, iso_now
 from app.models import DashboardSnapshot
 from app.orchestrator import PredictorOrchestrator
-from app.win_radar_backtest import evaluate_settlement_win_radar, evaluate_settlement_win_radar_shadow
+from app.win_radar_backtest import (evaluate_settlement_win_radar, evaluate_settlement_win_radar_shadow, evaluate_settlement_win_radar_arbitration)
 from app.engine_observation_backtest import evaluate_engine_observations
 from app.early_direction_persistence_backtest import evaluate_early_direction_persistence
 from app.brti_reversal_gate_backtest import evaluate_brti_reversal_gate
@@ -217,6 +217,13 @@ async def get_settlement_win_radar_shadow_backtest():
     """Compare persisted shadow decisions with baseline on the same verified cohort."""
     rows = await asyncio.to_thread(ledger.get_settlement_win_radar_backtest_rows)
     return evaluate_settlement_win_radar_shadow(rows)
+
+
+@app.get("/api/radar/win-probability/arbitration-backtest")
+async def get_settlement_win_radar_arbitration_backtest():
+    """Read-only checkpoint family-arbitration diagnostics; no live decision changes."""
+    rows = await asyncio.to_thread(ledger.get_settlement_win_radar_backtest_rows)
+    return evaluate_settlement_win_radar_arbitration(rows)
 
 
 @app.get("/api/engines/backtest")
