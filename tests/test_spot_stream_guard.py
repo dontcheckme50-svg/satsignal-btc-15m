@@ -209,6 +209,72 @@ async def test_binance_socket_subscribes_and_ingests_trade_and_depth(monkeypatch
     ]
 
 
+@pytest.mark.asyncio
+async def test_binance_socket_preserves_market_frames_before_list_subscriptions_reply(monkeypatch):
+    hub = MarketDataHub()
+    hub._running = True
+    now = time.time()
+    frames = [
+        {"result": None, "id": 1},
+        {
+            "stream": "btcusdt@depth20@100ms",
+            "data": {
+                "lastUpdateId": 500,
+                "bids": [["60000", "1.0"]],
+                "asks": [["60001", "1.5"]],
+            },
+        },
+        {"result": ["btcusdt@aggTrade", "btcusdt@depth20@100ms"], "id": 2},
+        {
+            "stream": "btcusdt@aggTrade",
+            "data": {
+                "e": "aggTrade", "a": 101, "p": "60000.5", "q": "0.25",
+                "T": int(now * 1000), "m": False,
+            },
+        },
+    ]
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, _value):
+            return None
+
+        async def recv(self):
+            message = frames.pop(0)
+            if message.get("stream") == "btcusdt@aggTrade":
+                hub._running = False
+            return json.dumps(message)
+
+    monkeypatch.setattr(
+        feeds_module, "settings",
+        SimpleNamespace(
+            binance_ws_url="wss://stream.binance.com:443/stream",
+            stale_feed_threshold_sec=5.0,
+        ),
+    )
+    monkeypatch.setattr(
+        feeds_module.websockets, "connect",
+        lambda *args, **kwargs: FakeWebSocket(),
+    )
+
+    await hub._run_binance_ws()
+
+    state = hub.snapshot_market_state()
+    diagnostics = hub._spot_diagnostics_snapshot()
+    assert state["last_book_source"] == "BINANCE_SPOT"
+    assert state["bids"] == [(60000.0, 1.0)]
+    assert state["asks"] == [(60001.0, 1.5)]
+    assert state["live_price"] == pytest.approx(60000.5)
+    assert diagnostics["binance_depth_frames_received"] == 1
+    assert diagnostics["binance_agg_trade_frames_received"] == 1
+    assert diagnostics["binance_subscription_acknowledged"] is True
+
+
 @pytest.mark.parametrize(
     "message",
     [
