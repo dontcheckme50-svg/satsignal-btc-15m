@@ -16,9 +16,8 @@ from app.postgres_compat import connect
 
 logger = logging.getLogger("storage_retention")
 
-# Only high-volume telemetry tables are eligible. Scored settlement radar rows
-# are retained; their oversized JSON payload is compacted after the retention
-# window while structured scoring columns remain available for backtests.
+# Only high-volume telemetry tables are eligible. Settlement radar rows and
+# their JSON payloads are preserved because the history API exposes that payload.
 DELETE_BATCHES = {
     "prediction_observations": (
         "id",
@@ -66,15 +65,6 @@ DELETE_BATCHES = {
     ),
 }
 
-COMPACT_SETTLEMENT_PAYLOAD = """SELECT s.id
-    FROM public.settlement_win_radar_observations s
-    WHERE s.settled = 1
-      AND s.payload_json <> '{}'
-      AND s.epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
-      AND s.epoch_ts <= extract(epoch FROM now())
-    ORDER BY s.epoch_ts, s.id LIMIT ?"""
-
-
 def _count_candidates(conn, table: str, retention_days: int) -> int:
     # Count every eligible row, not just one bounded deletion batch.
     predicates = {
@@ -91,9 +81,6 @@ def _count_candidates(conn, table: str, retention_days: int) -> int:
             AND NOT EXISTS (SELECT 1 FROM public.forecast_locks f
                 WHERE f.contract_ticker=radar_leadership_raw_observations.contract_ticker AND f.settled=0)""",
         "absorption_reversal_observations": """settled=1
-            AND epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
-            AND epoch_ts <= extract(epoch FROM now())""",
-        "settlement_win_radar_observations": """settled=1 AND payload_json <> '{}'
             AND epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
             AND epoch_ts <= extract(epoch FROM now())""",
     }
@@ -148,7 +135,6 @@ def run_retention(*, retention_days: int = 7, batch_size: int = 500,
         "retention_days": retention_days,
         "batch_size": batch_size,
         "deleted_rows": {},
-        "compacted_settlement_payload_rows": 0,
         "candidate_rows": {},
         "max_batches_per_table": max_batches,
     }
@@ -156,7 +142,7 @@ def run_retention(*, retention_days: int = 7, batch_size: int = 500,
         db_clock = conn.execute("SELECT extract(epoch FROM now()) AS now_epoch").fetchone()
         now_epoch = float(db_clock["now_epoch"])
         result["database_now_epoch"] = now_epoch
-        for table in (*DELETE_BATCHES.keys(), "settlement_win_radar_observations"):
+        for table in DELETE_BATCHES:
             result["candidate_rows"][table] = _count_candidates(conn, table, retention_days)
         if apply:
             for table in DELETE_BATCHES:
@@ -168,14 +154,6 @@ def run_retention(*, retention_days: int = 7, batch_size: int = 500,
                     if deleted < batch_size:
                         break
                 result["deleted_rows"][table] = total
-            compacted = 0
-            for _ in range(max_batches):
-                changed = _compact_settlement_payloads(conn, retention_days, batch_size)
-                conn.commit()
-                compacted += changed
-                if changed < batch_size:
-                    break
-            result["compacted_settlement_payload_rows"] = compacted
         else:
             result["deleted_rows"] = {table: 0 for table in DELETE_BATCHES}
         return result
