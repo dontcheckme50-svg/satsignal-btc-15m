@@ -76,38 +76,33 @@ COMPACT_SETTLEMENT_PAYLOAD = """SELECT s.id
 
 
 def _count_candidates(conn, table: str, retention_days: int) -> int:
-    if table == "settlement_win_radar_observations":
-        sql = """SELECT count(*) AS n FROM public.settlement_win_radar_observations
-                 WHERE settled = 1 AND payload_json <> '{}'
-                   AND epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
-                   AND epoch_ts <= extract(epoch FROM now())"""
-    else:
-        _, selector = DELETE_BATCHES[table]
-        # Count using the same eligibility predicate as the batch selector.
-        sql = f"SELECT count(*) AS n FROM public.{table} WHERE id IN ({selector})" if table != "radar_leadership_raw_observations" else None
-        if table == "radar_leadership_raw_observations":
-            sql = """SELECT count(*) AS n FROM public.radar_leadership_raw_observations r
-                     WHERE r.epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
-                       AND r.epoch_ts <= extract(epoch FROM now())
-                       AND NOT EXISTS (SELECT 1 FROM public.forecast_locks f
-                         WHERE f.contract_ticker=r.contract_ticker AND f.settled=0)"""
-        elif table == "absorption_reversal_observations":
-            sql = """SELECT count(*) AS n FROM public.absorption_reversal_observations
-                     WHERE settled=1 AND epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
-                       AND epoch_ts <= extract(epoch FROM now())"""
-        elif table == "prediction_observations":
-            sql = """SELECT count(*) AS n FROM public.prediction_observations p
-                     WHERE epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
-                       AND epoch_ts <= extract(epoch FROM now())
-                       AND NOT EXISTS (SELECT 1 FROM public.forecast_locks f
-                         WHERE f.contract_ticker=p.contract_ticker AND f.settled=0)"""
-        elif table == "multi_exchange_reference":
-            sql = """SELECT count(*) AS n FROM public.multi_exchange_reference m
-                     WHERE epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
-                       AND epoch_ts <= extract(epoch FROM now())
-                       AND NOT EXISTS (SELECT 1 FROM public.forecast_locks f
-                         WHERE f.contract_ticker=m.contract_ticker AND f.settled=0)"""
-    row = conn.execute(sql, (retention_days,)).fetchone()
+    # Count every eligible row, not just one bounded deletion batch.
+    predicates = {
+        "prediction_observations": """epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
+            AND epoch_ts <= extract(epoch FROM now())
+            AND NOT EXISTS (SELECT 1 FROM public.forecast_locks f
+                WHERE f.contract_ticker=prediction_observations.contract_ticker AND f.settled=0)""",
+        "multi_exchange_reference": """epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
+            AND epoch_ts <= extract(epoch FROM now())
+            AND NOT EXISTS (SELECT 1 FROM public.forecast_locks f
+                WHERE f.contract_ticker=multi_exchange_reference.contract_ticker AND f.settled=0)""",
+        "radar_leadership_raw_observations": """epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
+            AND epoch_ts <= extract(epoch FROM now())
+            AND NOT EXISTS (SELECT 1 FROM public.forecast_locks f
+                WHERE f.contract_ticker=radar_leadership_raw_observations.contract_ticker AND f.settled=0)""",
+        "absorption_reversal_observations": """settled=1
+            AND epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
+            AND epoch_ts <= extract(epoch FROM now())""",
+        "settlement_win_radar_observations": """settled=1 AND payload_json <> '{}'
+            AND epoch_ts < extract(epoch FROM now() - (? * interval '1 day'))
+            AND epoch_ts <= extract(epoch FROM now())""",
+    }
+    if table not in predicates:
+        raise ValueError(f"Unsupported retention table: {table}")
+    row = conn.execute(
+        f"SELECT count(*) AS n FROM public.{table} WHERE {predicates[table]}",
+        (retention_days,),
+    ).fetchone()
     return int(row["n"] or 0)
 
 
