@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import time
-from typing import Callable
 
 from app.config import settings
 from app.postgres_compat import connect
@@ -94,7 +92,7 @@ def _count_candidates(conn, table: str, retention_days: int) -> int:
 
 
 def _delete_batch(conn, table: str, retention_days: int, batch_size: int) -> int:
-    key, selector = DELETE_BATCHES[table]
+    _, selector = DELETE_BATCHES[table]
     if table == "radar_leadership_raw_observations":
         sql = f"""WITH victims AS ({selector})
                   DELETE FROM public.{table} AS target
@@ -105,15 +103,6 @@ def _delete_batch(conn, table: str, retention_days: int, batch_size: int) -> int
         sql = f"""WITH victims AS ({selector})
                   DELETE FROM public.{table} AS target
                   USING victims WHERE target.id=victims.id"""
-    cursor = conn.execute(sql, (retention_days, batch_size))
-    return max(0, int(cursor.rowcount))
-
-
-def _compact_settlement_payloads(conn, retention_days: int, batch_size: int) -> int:
-    sql = f"""WITH victims AS ({COMPACT_SETTLEMENT_PAYLOAD})
-              UPDATE public.settlement_win_radar_observations AS target
-              SET payload_json='{{}}'
-              FROM victims WHERE target.id=victims.id"""
     cursor = conn.execute(sql, (retention_days, batch_size))
     return max(0, int(cursor.rowcount))
 
