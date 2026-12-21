@@ -20,10 +20,8 @@ The default policy keeps seven days of detailed observations:
   forecast lock.
 - Only settled `absorption_reversal_observations` are eligible for deletion.
   Unsettled rows are always retained.
-- `settlement_win_radar_observations` rows are never deleted by this tool.
-  For settled rows older than the retention window, only the large
-  `payload_json` field is replaced with an empty JSON object. Structured
-  probability, direction, outcome, correctness, and Brier-score fields remain.
+- `settlement_win_radar_observations` rows and their JSON payloads are never
+  changed. The history API exposes those payloads, so this tool preserves them.
 - Predictions, checkpoint predictions, forecast locks, early checkpoints,
   trades, and verified contract settlements are not touched.
 - Rows with future timestamps are excluded from cleanup.
